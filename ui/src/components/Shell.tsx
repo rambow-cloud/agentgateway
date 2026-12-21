@@ -83,6 +83,7 @@ export function Shell() {
 		!access.platformAdmin &&
 		!(access.audit && router.location.pathname === '/access/audit');
 	const navGroups = navigationGroups({
+		fleet: runtime.data?.ui.fleet?.name,
 		access,
 		hasLlm: !dumpMode && (sections?.llm ?? true),
 		hasMcp: !dumpMode && (sections?.mcp ?? true),
@@ -254,6 +255,7 @@ function UserMenu({ user }: { user: RuntimeUser }) {
 }
 
 function navigationGroups(options: {
+	fleet?: string;
 	access?: { platformAdmin: boolean; audit?: boolean };
 	hasBinds: boolean;
 	hasLlm: boolean;
@@ -273,7 +275,12 @@ function navigationGroups(options: {
 	const groups: Array<{ title: string; items: readonly NavItemConfig[] }> = [
 		{
 			title: 'Gateway',
-			items: [{ to: '/', label: 'Overview', icon: Home }]
+			items: [
+				{ to: '/', label: 'Overview', icon: Home },
+				...(options.fleet
+					? [{ to: '/fleet', label: 'Fleet · ' + options.fleet, icon: Network }]
+					: [])
+			]
 		}
 	];
 	if (!options.dumpMode) {

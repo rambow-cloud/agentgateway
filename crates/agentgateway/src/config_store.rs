@@ -19,6 +19,7 @@ pub struct ConfigResourceStore {
 	pool: DatabasePool,
 	change_tx: watch::Sender<()>,
 	notification_id: Option<String>,
+	directory_write: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -281,6 +282,7 @@ impl ConfigResourceStore {
 					pool: DatabasePool::Sqlite(pool.clone()),
 					change_tx,
 					notification_id: None,
+					directory_write: false,
 				})
 			},
 			DatabasePool::Postgres(pool) => {
@@ -337,11 +339,16 @@ impl ConfigResourceStore {
 					pool: DatabasePool::Postgres(pool.clone()),
 					change_tx,
 					notification_id: Some(notification_id),
+					directory_write: false,
 				})
 			},
 		}
 	}
 
+	pub(crate) fn for_directory(mut self) -> Self {
+		self.directory_write = true;
+		self
+	}
 	pub fn pool(&self) -> DatabasePool {
 		self.pool.clone()
 	}
@@ -452,6 +459,7 @@ impl ConfigResourceStore {
 			DatabasePool::Postgres(pool) => {
 				upsert_postgres(
 					pool,
+					self.directory_write,
 					prepared,
 					expected_generation,
 					self
@@ -526,6 +534,7 @@ impl ConfigResourceStore {
 			DatabasePool::Postgres(pool) => {
 				delete_postgres(
 					pool,
+					self.directory_write,
 					kind,
 					id,
 					expected_generation,
@@ -2538,7 +2547,7 @@ async fn bump_generation_sqlite(
 	}
 }
 
-async fn bump_generation_postgres(
+pub(crate) async fn bump_generation_postgres(
 	tx: &mut Transaction<'_, Postgres>,
 	expected: Option<i64>,
 ) -> anyhow::Result<i64> {
@@ -2632,12 +2641,18 @@ async fn upsert_sqlite(
 
 async fn upsert_postgres(
 	pool: &PgPool,
+	directory_write: bool,
 	prepared: Vec<PreparedResource>,
 	expected_generation: Option<i64>,
 	notification_id: &str,
 ) -> anyhow::Result<(Vec<ConfigResource>, i64)> {
 	let mut tx = pool.begin().await?;
 	let generation = bump_generation_postgres(&mut tx, expected_generation).await?;
+	if directory_write {
+		sqlx::query("SET LOCAL agentgateway.directory_write = 'on'")
+			.execute(&mut *tx)
+			.await?;
+	}
 	let mut changed = Vec::with_capacity(prepared.len());
 	let mut wrote = false;
 	for PreparedResource { kind, id, value } in prepared {
@@ -2864,6 +2879,7 @@ async fn soft_delete_sqlite(
 
 async fn delete_postgres(
 	pool: &PgPool,
+	directory_write: bool,
 	kind: ConfigResourceKind,
 	id: &str,
 	expected_generation: Option<i64>,
@@ -2871,6 +2887,11 @@ async fn delete_postgres(
 ) -> anyhow::Result<Option<i64>> {
 	let mut tx = pool.begin().await?;
 	let generation = bump_generation_postgres(&mut tx, expected_generation).await?;
+	if directory_write {
+		sqlx::query("SET LOCAL agentgateway.directory_write = 'on'")
+			.execute(&mut *tx)
+			.await?;
+	}
 	let now = Utc::now();
 	if soft_delete_postgres(&mut tx, kind, id, now)
 		.await?
@@ -2904,7 +2925,7 @@ async fn soft_delete_postgres(
 	)
 }
 
-async fn notify_postgres(
+pub(crate) async fn notify_postgres(
 	tx: &mut Transaction<'_, Postgres>,
 	notification_id: &str,
 ) -> anyhow::Result<()> {
@@ -3026,6 +3047,12 @@ async fn setup_postgres_schema(pool: &PgPool) -> anyhow::Result<()> {
 		.run_direct(None, &mut *connection, false)
 		.await
 		.context("failed to migrate Postgres enterprise tables")?;
+	let mut fleet = sqlx_macros::migrate!("./src/config_store/fleet_migrations");
+	fleet.dangerous_set_table_name("_agentgateway_fleet_migrations");
+	fleet
+		.run_direct(None, &mut *connection, false)
+		.await
+		.context("failed to migrate PostgreSQL fleet tables")?;
 	Ok(())
 }
 

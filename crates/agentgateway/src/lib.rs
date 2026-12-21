@@ -34,6 +34,7 @@ pub mod config_store;
 pub mod control;
 pub mod crypto;
 pub mod database;
+pub mod fleet;
 pub mod http;
 pub mod import;
 pub mod json;
@@ -184,6 +185,9 @@ pub struct RawConfig {
 	storage: Option<RawStorageConfig>,
 	/// Enable scoped Standalone management. Requires hybrid storage and a trusted UI JWT/OIDC issuer.
 	rbac: Option<rbac::ManagementRbac>,
+	/// Enable approved configuration releases for a PostgreSQL-backed Standalone fleet.
+	#[serde(default)]
+	fleet: Option<fleet::Fleet>,
 	/// Restricts which resource files configuration API validation and xDS backend TLS may use.
 	/// The longest matching prefix wins. A tie goes to `deny`.
 	file_access: Option<resource_manager::FileAccess>,
@@ -830,6 +834,7 @@ pub struct Config {
 	pub database: Option<database::DatabaseConfig>,
 	pub storage: StorageConfig,
 	pub rbac: Option<rbac::ManagementRbac>,
+	pub fleet: Option<fleet::Fleet>,
 	pub file_access: resource_manager::FileAccess,
 	#[serde_as(as = "Vec<serde_with::DisplayFromStr>")]
 	pub sensitive_headers: Vec<::http::HeaderName>,

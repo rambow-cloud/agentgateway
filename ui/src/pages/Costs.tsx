@@ -178,17 +178,19 @@ export function CostsPage() {
 	);
 	const loading = runtime.isLoading || rawConfig.isLoading || stored.isLoading;
 	const configError = runtime.error ?? rawConfig.error ?? stored.error;
-	const readOnly = configError
-		? configError.message
-		: stored.forbidden
-			? 'Your access does not include the database catalog.'
-			: !hybrid &&
-					(inline.length > 1 ||
-						typeof overlay === 'string' ||
-						custom.metadata ||
-						(inline.length && files.at(-1) !== inline[0]))
-				? 'Edit the catalog in the configuration file to preserve its source order and metadata.'
-				: null;
+	const readOnly = runtime.data?.ui.fleet
+		? 'Cost catalog changes are disabled on production fleet gateways.'
+		: configError
+			? configError.message
+			: stored.forbidden
+				? 'Your access does not include the database catalog.'
+				: !hybrid &&
+						(inline.length > 1 ||
+							typeof overlay === 'string' ||
+							custom.metadata ||
+							(inline.length && files.at(-1) !== inline[0]))
+					? 'Edit the catalog in the configuration file to preserve its source order and metadata.'
+					: null;
 	const update = useUpdateConfig();
 	const upsert = useUpsertConfigResource();
 	const [refreshing, setRefreshing] = useState(false);

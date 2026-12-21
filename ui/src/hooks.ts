@@ -390,6 +390,8 @@ async function requireWritableRuntime(queryClient: ReturnType<typeof useQueryCli
 	const runtime =
 		queryClient.getQueryData<Awaited<ReturnType<typeof getRuntimeInfo>>>(['runtime']) ??
 		(await getRuntimeInfo());
+	if (runtime.ui.fleet)
+		throw new Error('Submit a proposal from the Fleet page to change production configuration.');
 	if (runtime.ui.configReadOnly || runtime.ui.configStoreMode === 'readOnly') {
 		throw new Error('The UI is configured as read-only.');
 	}

@@ -94,6 +94,10 @@ def verify(tmp):
             }
         )
     )
+    if "--fleet" in sys.argv:
+        import fleet_check
+
+        return fleet_check.check(tmp, binary, issuer, jwks, auth)
     base = Path(__file__).with_name("config.yaml").read_text()
     # Keep even a mistakenly allowed test call off the provider network.
     base = base.replace('apiKey: "${OPENAI_API_KEY}"', "baseUrl: http://127.0.0.1:1/v1")

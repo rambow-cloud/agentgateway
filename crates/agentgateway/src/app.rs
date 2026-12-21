@@ -23,6 +23,9 @@ pub async fn run_with_ui_assets(
 	config_resource_store: Option<config_store::ConfigResourceStore>,
 	ui_assets: &'static include_dir::Dir<'static>,
 ) -> anyhow::Result<Bound> {
+	if let Some(store) = &config_resource_store {
+		crate::fleet::start(&config, store).await?;
+	}
 	crate::transport::tls::warn_if_key_log_enabled();
 	crate::proxy::policy_host::install_policy_trace();
 	let (data_plane_handle, data_plane_pool) = new_data_plane_pool(config.num_worker_threads);

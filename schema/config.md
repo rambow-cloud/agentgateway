@@ -87,6 +87,9 @@
 |`config.rbac.policies[].grants[].access`|enum|Possible values: `view`, `export`.|
 |`config.rbac.policies[].grants[].scope`|object|Required for personal logs and budgets. Only owner: self is supported.|
 |`config.rbac.policies[].grants[].scope.owner`|enum|Possible values: `self`.|
+|`config.fleet`|object|Enable approved configuration releases for a PostgreSQL-backed Standalone fleet.|
+|`config.fleet.name`|string|DNS label identifying this PostgreSQL configuration store. FLEET_NAME overrides the file.|
+|`config.fleet.gateway`|string|DNS label shared by replicas of this deployment. FLEET_GATEWAY_NAME overrides the file.|
 |`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
 |`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
 |`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|

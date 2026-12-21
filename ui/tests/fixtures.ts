@@ -579,6 +579,7 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 	const mcpHeaders: Array<Record<string, string>> = [];
 	let configStoreMode: 'file' | 'hybrid' = 'file';
 	let access: {
+		fleet?: { name: string; gateway: string };
 		configReadOnly?: boolean;
 		fileReadOnly?: boolean;
 		access?: {

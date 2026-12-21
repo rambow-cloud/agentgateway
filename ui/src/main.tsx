@@ -18,6 +18,7 @@ import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
 import { CostsPage } from '@/pages/Costs';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
+import { FleetPage } from '@/pages/Fleet';
 import { LlmGetStartedPage, McpGetStartedPage, TrafficGetStartedPage } from '@/pages/GetStarted';
 import { GuardrailsPage } from '@/pages/Guardrails';
 import { HomePage } from '@/pages/Home';
@@ -147,6 +148,11 @@ const legacyKeysRoute = createRoute({
 	beforeLoad: () => {
 		throw redirect({ to: '/access/api-keys', replace: true });
 	}
+});
+const fleetRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/fleet',
+	component: FleetPage
 });
 const auditRoute = createRoute({
 	getParentRoute: () => appRoute,
@@ -314,6 +320,7 @@ const router = createRouter({
 			analyticsRoute,
 			legacyKeysRoute,
 			directoryRoute,
+			fleetRoute,
 			auditRoute,
 			keysRoute,
 			playgroundRoute,

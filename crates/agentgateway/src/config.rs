@@ -502,9 +502,19 @@ pub fn parse_config(
 		);
 	}
 
+	let fleet = crate::fleet::settings(raw.fleet)?;
+	if fleet.is_some() {
+		anyhow::ensure!(
+			raw.rbac.is_some()
+				&& database
+					.as_ref()
+					.is_some_and(|db| crate::database::is_postgres_url(&db.url)),
+			"config.fleet requires management RBAC and hybrid PostgreSQL storage"
+		);
+	}
 	let hbone_defaults = agent_hbone::Config::default();
 	Ok(crate::Config {
-		rbac: raw.rbac,
+		rbac: raw.rbac, fleet,
 		ipv6_enabled,
 		network: network.clone().into(),
 		self_identity,

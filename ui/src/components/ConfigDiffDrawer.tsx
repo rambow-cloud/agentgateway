@@ -34,7 +34,10 @@ export function ConfigSaveButton(props: {
 	const overrideKeysActive = useHybridFileWriteOverrideKeys();
 	const readOnly =
 		runtime.data?.ui.configReadOnly || runtime.data?.ui.configStoreMode === 'readOnly';
-	const locked = readOnly || (runtime.data?.ui.fileReadOnly && !props.allowHybridWrite);
+	const locked =
+		!!runtime.data?.ui.fleet ||
+		readOnly ||
+		(runtime.data?.ui.fileReadOnly && !props.allowHybridWrite);
 	const fileWriteDisabled =
 		runtime.data?.ui.configStoreMode === 'hybrid' && !props.allowHybridWrite;
 	// Blocked saves look disabled without hover colours; the override keys make them clickable.
