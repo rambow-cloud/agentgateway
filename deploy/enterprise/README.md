@@ -31,12 +31,12 @@ deploy/enterprise/images.sh build
 | local/agentgateway-controller:local-dev | 原生 Gateway API 控制器 |
 | local/agentgateway-enterprise:local-dev | 企业 CRD 调谐和 Kubernetes 管理 UI |
 
-[Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。在已审核的 main 提交上创建新标签。例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
+[Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。选取已审核并通过测试的 dev 提交创建新标签。打标签不会把 dev 合入 main。例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
 
 ```bash
-git switch main
-git pull --ff-only
-git tag enterprise-v1.0.0
+git fetch origin dev
+git log -1 origin/dev
+git tag enterprise-v1.0.0 origin/dev
 git push origin refs/tags/enterprise-v1.0.0
 ```
 
@@ -194,7 +194,7 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
 
 ## 个人预算和报表
 
-先在各副本按[计量配置](../../examples/standalone-rbac/README.md#shared-metering-and-statements)设置独立 outbox、网关标识和价格版本。在所有副本的 `config.metering.budgets` 添加相同规则。以下示例限制组织 a 的 alice 在 eng 中所有个人密钥每月累计使用 10 万 tokens。
+先在各副本按[计量配置](../../examples/standalone-rbac/README.md#shared-metering-and-statements)设置独立 outbox、网关标识和价格版本。在所有副本的 `config.metering.budgets` 添加相同规则。以下示例为组织 a 的 alice 在 eng 中的所有个人密钥设置共享月度预算 10 万 tokens。
 
 ```yaml
 - name: monthly
@@ -205,6 +205,6 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
   onBudgetExceeded: Block
 ```
 
-使用登录 subject。省略 workspace 时，组织内所有工作空间共享这个人的额度。匹配的组织、工作空间和个人预算同时预留。每次请求需要有 2048 tokens 可用额度，否则返回 429。平台管理员可在 **Accounting → Reconciliation** 选择 **User**，查看用量、供应商成本和分摊金额，在 **Budgets** 查看各用户余额和预留，在明细和 CSV 核对工作空间与用户。
+使用登录 subject。省略 workspace 时，组织内所有工作空间共享这个人的额度。匹配的组织、工作空间和个人预算同时预留。每次请求需要有 2048 tokens 可用额度，否则返回 429。实际消耗可能超过预留量，超额会影响后续请求准入。平台管理员可在 **Usage & statements → Reconciliation** 选择 **User**，查看用量、供应商成本和分摊金额，在 **Budgets** 查看各用户的已用量、上限、预留和超额，在明细和 CSV 核对工作空间与用户。
 
 Gateway API 使用[命名空间中的预算与角色绑定](../../examples/kubernetes-enterprise/README.md)。个人预算的 scope 设为 User，同一用户的不同 virtualKey 填写相同 user。首次升级到含 0003 的版本前必须排空旧写入、备份数据库和各独立队列，再一起升级，详见[迁移步骤](../../examples/standalone-rbac/OPERATIONS.md#personal-budgets-and-allocation)。上线前按[压测与生产验收清单](ACCEPTANCE.md)核对结果。

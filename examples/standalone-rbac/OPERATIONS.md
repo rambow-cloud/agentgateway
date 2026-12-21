@@ -135,7 +135,7 @@ Use the immutable directory subject, never the display name or key name.
 
 Omit workspace for a per-user limit across that organization. All matching limits
 reserve together. Rotating or adding keys does not reset usage. Platform admins
-can group **Accounting → Reconciliation** by **User**, inspect workspace and user
+can group **Usage & statements → Reconciliation** by **User**, inspect workspace and user
 on line items, export CSV, and see each monthly bucket under **Budgets**.
 Unattributed adjustments remain unassigned. Closed statements from older versions
 retain their original totals without retrospective user attribution.
