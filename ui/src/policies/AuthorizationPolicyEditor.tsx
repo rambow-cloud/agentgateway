@@ -121,7 +121,11 @@ export function AuthorizationRules(props: {
 					<strong>
 						{rules.length} {rules.length === 1 ? 'rule' : 'rules'}
 					</strong>
-					<small>Each CEL expression is saved under allow, deny, or require.</small>
+					<small>
+						Each CEL expression is saved under allow, deny, or require. Use{' '}
+						<code>ent.has_role("ai-user")</code> to check a traffic role from the gateway file’s{' '}
+						<code>roleBindings</code>.
+					</small>
 				</div>
 				<Button icon={<Plus size={16} />} onClick={addRule}>
 					Add rule

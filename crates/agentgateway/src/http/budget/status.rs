@@ -74,13 +74,22 @@ impl BudgetPolicy {
 	/// Returns a point-in-time status snapshot, optionally filtered by API key display name.
 	/// Expired counters are reported with zero usage even if no request has advanced their window.
 	pub fn status(&self, api_key_name: Option<&str>) -> anyhow::Result<BudgetStatusResponse> {
+		self.filtered_status(|d| api_key_name.is_none_or(|name| d.api_key == name))
+	}
+	pub(crate) fn status_for_key(&self, id: &str) -> anyhow::Result<BudgetStatusResponse> {
+		self.filtered_status(|d| d.api_key_id == id)
+	}
+	fn filtered_status(
+		&self,
+		include: impl Fn(&super::BudgetDefinition) -> bool,
+	) -> anyhow::Result<BudgetStatusResponse> {
 		let observed_at = Utc::now();
 		let mut budgets = self
 			.counters
 			.iter()
 			.filter_map(|counter| {
 				let definition = counter.definition.as_ref()?;
-				if !api_key_name.is_none_or(|name| definition.api_key == name) {
+				if !include(definition) {
 					return None;
 				}
 				let limit = definition.budget.limit.amount.decimal();

@@ -693,3 +693,23 @@ INSERT INTO request_logs VALUES (
 		Ok(())
 	}
 }
+
+#[cfg(test)]
+mod activity_tests {
+	use super::*;
+
+	#[tokio::test]
+	async fn personal_log_filter_only_reads_server_field() {
+		let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+		let key = crate::telemetry::log::ACTIVITY_OWNER;
+		let mut qb = QueryBuilder::<Sqlite>::new("SELECT ");
+		push_attr_extract_query(&mut qb, key);
+		qb.push(" FROM (SELECT ")
+			.push_bind(serde_json::json!({"agw":{"key":{"scope":"forged"}}}).to_string())
+			.push(" AS attributes_json UNION ALL SELECT ")
+			.push_bind(serde_json::json!({(key):"trusted"}).to_string())
+			.push(")");
+		let found: Vec<Option<String>> = qb.build_query_scalar().fetch_all(&pool).await.unwrap();
+		assert_eq!(found, vec![None, Some("trusted".into())]);
+	}
+}

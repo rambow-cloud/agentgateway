@@ -21,6 +21,7 @@ import {
 	changeDirectory,
 	type Directory,
 	getDirectory,
+	getKeyActivity,
 	type Organization,
 	type Place,
 	type Role,
@@ -79,7 +80,7 @@ export function AccessPage() {
 	// keys from the previous session cannot be rendered for its successor.
 	return (
 		<DirectoryPage
-			key={JSON.stringify([access.subject, access.platformAdmin])}
+			key={JSON.stringify(access)}
 			access={access}
 			readOnly={!!runtime.data.ui.configReadOnly}
 		/>
@@ -99,9 +100,10 @@ function DirectoryPage({
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	const [filter, setFilter] = useState<string>();
+	const [activity, setActivity] = useState<string>();
 	const [tab, setTab] = useState('organizations');
 	const query = useQuery({
-		queryKey: ['accessDirectory', access?.subject, access?.platformAdmin],
+		queryKey: ['accessDirectory', access],
 		queryFn: async () => {
 			const directory = await getDirectory();
 			if (
@@ -128,6 +130,7 @@ function DirectoryPage({
 			/>
 		);
 	if (!data) return <Table loading columns={[]} />;
+	const activeKey = data.keys.find(k => k.id === activity && k.activity);
 	const p = data.permissions;
 	const managedOrgs = new Set(p.manageWorkspaces);
 	const managedPlaces = new Set(p.manageMembers.map(placeId));
@@ -421,12 +424,19 @@ function DirectoryPage({
 										},
 										{ title: 'Key ID', dataIndex: 'id' },
 										{
-											render: (_, k) =>
-												writable &&
-												remove(`${scopeName(k.scope)} · ${k.name} (${k.id})`, {
-													action: 'revokeKey',
-													id: k.id
-												})
+											render: (_, k) => (
+												<Space>
+													{k.activity && (
+														<Button onClick={() => setActivity(k.id)}>Activity</Button>
+													)}
+													{writable &&
+														k.revoke !== false &&
+														remove(`${scopeName(k.scope)} · ${k.name} (${k.id})`, {
+															action: 'revokeKey',
+															id: k.id
+														})}
+												</Space>
+											)
 										}
 									]}
 								/>
@@ -435,6 +445,9 @@ function DirectoryPage({
 					]}
 				/>
 			</Panel>
+			{activeKey && (
+				<ActivityDialog key={activeKey.id} entry={activeKey} close={() => setActivity(undefined)} />
+			)}
 			{editor && (
 				<AccessEditor
 					editor={editor.form}
@@ -685,6 +698,69 @@ function AccessEditor({
 					</Form.Item>
 				)}
 			</Form>
+		</Modal>
+	);
+}
+
+function ActivityDialog({ entry, close }: { entry: Directory['keys'][number]; close: () => void }) {
+	const query = useQuery({
+		queryKey: ['keyActivity', entry.scope, entry.id],
+		queryFn: () => getKeyActivity(entry.id),
+		gcTime: 0,
+		retry: false,
+		refetchInterval: 15000
+	});
+	const data = query.isError ? undefined : query.data;
+	return (
+		<Modal open width={780} onCancel={close} footer={null} title={`Activity · ${entry.name}`}>
+			<p>{scopeName(entry.scope)}</p>
+			{query.isError && <Alert type="error" message={query.error.message} />}
+			{query.isPending && <Table loading columns={[]} />}
+			{data?.budgets && (
+				<>
+					<Typography.Title level={5}>Current budgets</Typography.Title>
+					<Table
+						size="small"
+						rowKey="name"
+						dataSource={data.budgets}
+						pagination={false}
+						locale={{ emptyText: 'No budgets configured for this key.' }}
+						columns={[
+							{ title: 'Budget', dataIndex: 'name' },
+							{
+								title: 'Used / limit',
+								render: (_, b) => (
+									<Tag color={b.usage.exceeded ? 'red' : 'default'}>
+										{b.usage.used} / {b.limit.amount} {b.limit.unit}
+									</Tag>
+								)
+							},
+							{ title: 'Remaining', render: (_, b) => b.usage.remaining },
+							{ title: 'When exceeded', dataIndex: 'onBudgetExceeded' }
+						]}
+					/>
+				</>
+			)}
+			{data?.logs === null && <Alert type="info" message="Request logging is disabled." />}
+			{data?.logs && (
+				<>
+					<Typography.Title level={5}>Last 50 requests</Typography.Title>
+					<Table
+						size="small"
+						rowKey="id"
+						dataSource={data.logs}
+						scroll={{ x: true }}
+						pagination={{ pageSize: 10, showSizeChanger: false }}
+						columns={[
+							{ title: 'Completed', render: (_, r) => new Date(r.completedAt).toLocaleString() },
+							{ title: 'Model', render: (_, r) => r.model ?? '—' },
+							{ title: 'Status', render: (_, r) => r.status ?? '—' },
+							{ title: 'Tokens', render: (_, r) => r.usage.totalTokens ?? '—' },
+							{ title: 'USD', render: (_, r) => r.cost ?? '—' }
+						]}
+					/>
+				</>
+			)}
 		</Modal>
 	);
 }

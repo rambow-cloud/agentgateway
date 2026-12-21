@@ -43,6 +43,23 @@ pub enum Subject {
 pub struct Grant {
 	pub resource: Resource,
 	pub access: Access,
+	/// Required for personal logs and budgets. Only owner: self is supported.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub scope: Option<GrantScope>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GrantScope {
+	pub owner: Owner,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Owner {
+	#[serde(rename = "self")]
+	CurrentUser,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -50,6 +67,9 @@ pub struct Grant {
 #[serde(rename_all = "camelCase")]
 pub enum Resource {
 	Audit,
+	Logs,
+	#[serde(rename = "llm.budget")]
+	LlmBudget,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -64,9 +84,14 @@ impl ManagementPolicy {
 	pub(crate) fn matches(&self, user: &str, groups: Option<&Value>) -> bool {
 		self.subjects.iter().any(|subject| match subject {
 			Subject::User(id) => id == user,
-			Subject::Group(id) => groups
-				.and_then(Value::as_array)
-				.is_some_and(|values| values.iter().any(|g| g.as_str() == Some(id.as_str()))),
+			Subject::Group(id) => match groups {
+				Some(Value::String(g)) => g == id,
+				Some(Value::Array(gs)) => {
+					gs.iter().all(|g| g.as_str().is_some_and(valid))
+						&& gs.iter().any(|g| g.as_str() == Some(id.as_str()))
+				},
+				_ => false,
+			},
 		})
 	}
 }
@@ -86,6 +111,17 @@ impl ManagementRbac {
 		);
 		let mut names = HashSet::new();
 		for policy in &self.policies {
+			for grant in &policy.grants {
+				ensure!(
+					match grant.resource {
+						Resource::Audit => grant.scope.is_none(),
+						Resource::Logs | Resource::LlmBudget =>
+							grant.scope.is_some() && grant.access == Access::View,
+					},
+					"invalid grant in {}: logs and llm.budget require view with owner: self, audit requires global scope",
+					policy.name
+				);
+			}
 			ensure!(
 				valid(&policy.name)
 					&& names.insert(&policy.name)

@@ -13,6 +13,8 @@ pub(super) struct Principal {
 	pub(super) subject: Option<String>,
 	pub(super) audit: bool,
 	pub(super) audit_export: bool,
+	own_logs: bool,
+	own_budgets: bool,
 	pub(super) platform_admin: bool,
 }
 
@@ -34,6 +36,8 @@ pub(super) fn authenticate(
 			platform_admin: true,
 			audit: true,
 			audit_export: true,
+			own_logs: false,
+			own_budgets: false,
 		});
 	}
 	// Consume verified claims only. Neither request headers nor the editable
@@ -53,6 +57,7 @@ pub(super) fn authenticate(
 	let path = req.uri().path();
 	let mut audit = platform_admin;
 	let mut audit_export = platform_admin;
+	let (mut own_logs, mut own_budgets) = (false, false);
 	for policy in cfg
 		.policies
 		.iter()
@@ -63,12 +68,16 @@ pub(super) fn authenticate(
 			match (grant.resource, grant.access) {
 				(Resource::Audit, Access::View) => audit = true,
 				(Resource::Audit, Access::Export) => audit_export = true,
+				(Resource::Logs, Access::View) if grant.scope.is_some() => own_logs = true,
+				(Resource::LlmBudget, Access::View) if grant.scope.is_some() => own_budgets = true,
+				_ => return Err(denied()),
 			}
 		}
 	}
 	if !platform_admin {
 		require(
-			(audit && path == "/api/audit")
+			((own_logs || own_budgets) && path == "/api/config/access/activity")
+				|| (audit && path == "/api/audit")
 				|| (audit_export && path == "/api/audit/export")
 				|| matches!(
 					path,
@@ -80,11 +89,18 @@ pub(super) fn authenticate(
 		subject: Some(sub.into()),
 		audit,
 		audit_export,
+		own_logs,
+		own_budgets,
 		platform_admin,
 	})
 }
 
 impl Principal {
+	fn can_read_activity(&self, dir: &Directory, scope: &TenantScope) -> bool {
+		(self.own_logs || self.own_budgets)
+			&& self.is(&scope.user)
+			&& dir.bindings.iter().any(|b| b.scope == *scope)
+	}
 	fn is(&self, id: &str) -> bool {
 		self.subject.as_deref() == Some(id)
 	}
@@ -183,7 +199,9 @@ impl Principal {
 			.filter(|r| r.kind == Kind::LlmApiKey)
 			.filter_map(|r| {
 				let scope: TenantScope = serde_json::from_value(r.value.get("scope")?.clone()).ok()?;
-				if !p.can_revoke(&scope) {
+				let revoke = p.can_revoke(&scope);
+				let activity = self.can_read_activity(dir, &scope);
+				if !revoke && !activity {
 					return None;
 				}
 				// Generic key metadata may contain arbitrary JSON. The directory
@@ -194,7 +212,7 @@ impl Principal {
 					.and_then(Value::as_str)
 					.filter(|name| !name.trim().is_empty())
 					.unwrap_or(&r.id);
-				Some(json!({"id":r.id,"scope":scope,"name":name}))
+				Some(json!({"id":r.id,"scope":scope,"name":name,"activity":activity,"revoke":revoke}))
 			})
 			.collect();
 		json!({
@@ -433,6 +451,75 @@ async fn load(
 	Ok((store, snapshot, dir))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ActivityQuery {
+	key_id: String,
+}
+
+pub(super) async fn activity(
+	State(app): State<App>,
+	principal: Option<Extension<Principal>>,
+	Query(query): Query<ActivityQuery>,
+) -> Result<impl IntoResponse, ErrorResponse> {
+	use crate::telemetry::log_store;
+	let Extension(who) = principal.ok_or_else(denied)?;
+	let (_, snap, dir) = load(&app, false).await?;
+	let id = &query.key_id;
+	let scope: TenantScope = snap
+		.resources
+		.iter()
+		.find(|row| row.kind == Kind::LlmApiKey && &row.id == id)
+		.and_then(|row| row.value.get("scope"))
+		.and_then(|v| serde_json::from_value(v.clone()).ok())
+		.ok_or_else(denied)?;
+	require(who.can_read_activity(&dir, &scope))?;
+	let mut result = json!({});
+	if who.own_budgets {
+		result["budgets"] = json!(app.state.budget_policy.status_for_key(id)?.budgets);
+	}
+	if who.own_logs {
+		result["logs"] = Value::Null;
+		if log_store::enabled() {
+			let filter = crate::telemetry::log::activity_owner(id, &scope);
+			let page = log_store::search(log_store::SearchRequest {
+				limit: Some(50),
+				cursor: None,
+				time_range: None,
+				include_attributes: false,
+				filters: log_store::LogFilters {
+					attributes: std::collections::BTreeMap::from([(
+						crate::telemetry::log::ACTIVITY_OWNER.into(),
+						json!(filter),
+					)]),
+					..Default::default()
+				},
+			})
+			.await
+			.map_err(|_| {
+				ErrorResponse::Status(
+					StatusCode::SERVICE_UNAVAILABLE,
+					"Request logs unavailable".into(),
+				)
+			})?;
+			// Whitelist summary fields. LogEntry itself includes prompt previews.
+			result["logs"] = Value::Array(
+				page
+					.logs
+					.into_iter()
+					.map(|row| {
+						json!({
+								"id":row.id,"completedAt":row.completed_at,"model":row.gen_ai.request_model,
+								"status":row.http_status,"usage":row.usage,"cost":row.cost
+						})
+					})
+					.collect(),
+			);
+		}
+	}
+	Ok(([("cache-control", "no-store")], Json(result)))
+}
+
 pub(super) async fn list(
 	State(app): State<App>,
 	principal: Option<Extension<Principal>>,
@@ -593,6 +680,8 @@ mod tests {
 			platform_admin: false,
 			audit: false,
 			audit_export: false,
+			own_logs: false,
+			own_budgets: false,
 		}
 	}
 
@@ -729,6 +818,8 @@ mod tests {
 			platform_admin: true,
 			audit: true,
 			audit_export: true,
+			own_logs: false,
+			own_budgets: false,
 		};
 		assert!(
 			edit(

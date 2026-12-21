@@ -113,6 +113,7 @@ struct PendingBudgetUsage {
 
 #[derive(Debug, Clone)]
 struct BudgetDefinition {
+	api_key_id: String,
 	api_key: String,
 	budget: Budget,
 	/// Id this budget was stored under by releases that keyed budgets by the key hash; see
@@ -406,6 +407,7 @@ impl BudgetPolicy {
 			for budget in &budgets.budgets {
 				let budget_id = budget_id(&budgets.api_key_id, budget);
 				let definition = BudgetDefinition {
+					api_key_id: budgets.api_key_id.clone(),
 					api_key: budgets.api_key.clone(),
 					budget: budget.clone(),
 					// Releases before the key id was used keyed budgets by the key hash.
@@ -575,6 +577,7 @@ mod tests {
 
 	fn definition(api_key: &str, budget: &Budget) -> BudgetDefinition {
 		BudgetDefinition {
+			api_key_id: api_key.to_owned(),
 			api_key: api_key.to_owned(),
 			budget: budget.clone(),
 			legacy_id: None,

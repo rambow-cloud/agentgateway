@@ -3,6 +3,13 @@
   "title": "LocalConfig",
   "type": "object",
   "properties": {
+    "roleBindings": {
+      "description": "File-owned bindings used by ent.has_role in HTTP and MCP authorization rules.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RoleBinding"
+      }
+    },
     "config": {
       "description": "config defines top-level settings for DNS, admin, networking, observability, and session\nmanagement. Unlike other sections, these are applied only at startup, except modelCatalog and\nstandardAttributes, which are dynamically reloaded.",
       "anyOf": [
@@ -129,6 +136,33 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "RoleBinding": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "description": "Traffic roles granted to a caller matching any one subject.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "subjects": {
+          "description": "All standard attributes in a single subject must match.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "roles",
+        "subjects"
+      ]
+    },
     "RawConfig": {
       "type": "object",
       "properties": {
@@ -1191,6 +1225,17 @@
         },
         "access": {
           "$ref": "#/$defs/Access"
+        },
+        "scope": {
+          "description": "Required for personal logs and budgets. Only owner: self is supported.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GrantScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1202,7 +1247,9 @@
     "Resource": {
       "type": "string",
       "enum": [
-        "audit"
+        "audit",
+        "logs",
+        "llm.budget"
       ]
     },
     "Access": {
@@ -1210,6 +1257,24 @@
       "enum": [
         "view",
         "export"
+      ]
+    },
+    "GrantScope": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/Owner"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "owner"
+      ]
+    },
+    "Owner": {
+      "type": "string",
+      "enum": [
+        "self"
       ]
     },
     "FileAccess": {
@@ -1281,7 +1346,9 @@
           ]
         }
       },
-      "additionalProperties": false
+      "additionalProperties": {
+        "type": "string"
+      }
     },
     "OtelAttributeNames": {
       "description": "Attribute names for request spans, OTLP access logs and the `otel` stdout access log preset.",

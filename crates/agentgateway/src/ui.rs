@@ -108,6 +108,7 @@ pub fn router(
 		model_catalog,
 	};
 	let router = Router::new()
+		.route("/api/config/access/activity", get(access::activity))
 		.route("/api/config/access", get(access::list).put(access::update))
 		.route("/api/config", get(get_config).post(write_config))
 		.route(
@@ -812,6 +813,28 @@ async fn write_validated_config(
 	yaml_file_content: String,
 ) -> Result<(), ErrorResponse> {
 	let expanded = crate::types::local::expand_env(&yaml_file_content)?;
+	if app.state.storage.mode == ConfigStoreMode::Hybrid {
+		let original = fs_err::tokio::read_to_string(file_path)
+			.await
+			.map_err(anyhow::Error::from)?;
+		let expanded_original = crate::types::local::expand_env(&original)?;
+		for (current, candidate) in [
+			(&original, &yaml_file_content),
+			(&expanded_original, &expanded),
+		] {
+			let old: Value = yaml::from_str(current)?;
+			let new: Value = yaml::from_str(candidate)?;
+			if old.get("roleBindings") != new.get("roleBindings")
+				|| (old.get("roleBindings").is_some()
+					&& old.pointer("/config/standardAttributes") != new.pointer("/config/standardAttributes"))
+			{
+				return Err(ErrorResponse::Status(
+					StatusCode::FORBIDDEN,
+					"Manage traffic role bindings and their attributes in the gateway file".into(),
+				));
+			}
+		}
+	}
 	if let Err(e) = validate_config_in_task(app, expanded).await {
 		return Err(ErrorResponse::String(e.to_string()));
 	}
@@ -2243,6 +2266,42 @@ false,
 	}
 
 	#[tokio::test]
+	async fn hybrid_file_writes_cannot_change_traffic_roles() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("config.yaml");
+		let mut app = test_app(false);
+		let cfg = Arc::get_mut(&mut app.state).unwrap();
+		cfg.xds.local_config = Some(ConfigSource::File(path.clone()));
+		cfg.storage.mode = ConfigStoreMode::Hybrid;
+		let original = "roleBindings: [{roles: [ops], subjects: [{user: alice}]}]";
+		fs_err::write(&path, "{}").unwrap();
+		let templated = original.replace("roleBindings", "${AGW_MISSING_ROLE_FIELD:-roleBindings}");
+		assert!(matches!(
+			write_raw_config(State(app.clone()), yaml_headers(), templated).await,
+			Err(ErrorResponse::Status(StatusCode::FORBIDDEN, _))
+		));
+		fs_err::write(&path, original).unwrap();
+		assert!(
+			write_config(State(app.clone()), Json(serde_json::json!({})))
+				.await
+				.is_err()
+		);
+		assert!(
+			write_raw_config(
+				State(app.clone()),
+				yaml_headers(),
+				original.replace("alice", "other")
+			)
+			.await
+			.is_err()
+		);
+		assert_eq!(fs_err::read_to_string(&path).unwrap(), original);
+		let _ = write_raw_config(State(app), yaml_headers(), format!("{original}\nbinds: []"))
+			.await
+			.unwrap();
+	}
+
+	#[tokio::test]
 	async fn raw_config_round_trips_file_text_and_validates_before_writing() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("config.yaml");
@@ -2386,6 +2445,7 @@ false,
 			// Reuse the app to verify updates replace the mapping used by the handler.
 			app.state.logging.standard_attributes.store(Arc::new(
 				crate::config::standard_attributes(Some(&crate::RawStandardAttributes {
+					custom: Default::default(),
 					user: expression.map(str::to_owned),
 					group: None,
 					session: None,

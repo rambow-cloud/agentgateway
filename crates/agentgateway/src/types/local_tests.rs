@@ -158,6 +158,7 @@ async fn normalize_test_policies(
 		},
 		&test_config(),
 		super::LocalConfig {
+			role_bindings: vec![],
 			config: Arc::new(None),
 			binds: vec![],
 			frontend_policies: Default::default(),

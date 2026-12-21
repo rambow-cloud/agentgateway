@@ -235,3 +235,49 @@ including WAL, any external tablespaces, the matching YAML revision and secret r
 Restore into an isolated directory with the same PostgreSQL major version. Verify the issuer,
 admin bindings, model discovery and revoked keys before admitting traffic. Reapply revocations
 made after the backup. The drill explicitly checks that a later test write is excluded.
+
+### Personal activity and traffic roles
+
+Add grants under `config.rbac.policies`. The UI shows **Activity** under
+**Personal keys** only for the verified owner who still has that workspace
+membership. A viewer can inspect a key without permission to revoke it.
+The two grants are independent.
+
+```yaml
+- name: personal
+  subjects: [{group: developers}]
+  grants:
+  - {resource: logs, access: view, scope: {owner: self}}
+  - {resource: llm.budget, access: view, scope: {owner: self}}
+```
+
+Enable `config.logging.database.enabled` for the most recent 50 request
+summaries. The gateway stamps new rows with the active key ID and tenant
+scope. Old rows without this marker remain unavailable here. The response
+excludes prompts, completions, raw attributes and error text. Budget counters
+are those currently visible to the serving instance. Revoking the key
+removes personal access to both views. Use the platform APIs for investigations.
+
+Traffic authorization uses separate top-level bindings, managed in the file
+in hybrid mode. For example, merge the following with the existing configuration.
+
+```yaml
+config:
+  standardAttributes:
+    groups: jwt.groups
+roleBindings:
+- roles: [ai-user]
+  subjects:
+  - groups: finance
+  - user: alice
+    group: support
+```
+
+Use strict authentication. Only use verified identity fields in subject mappings.
+A subject must match every listed attribute. Any matching subject grants all
+listed roles. The default group uses API key group metadata or the first JWT
+group. The custom groups attribute above matches any list element.
+Use an allow rule such as `ent.has_role("ai-user")` for HTTP, or
+`ent.has_role("ai-user") && mcp.tool.name == "echo"` for MCP. Missing roles
+evaluate to false. A deny-only policy allows unmatched callers. Run
+`agentgateway --validate-only -f config.yaml` before projecting the file.

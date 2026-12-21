@@ -105,6 +105,7 @@ pub struct RuleSet {
 
 #[derive(Clone, Debug, Default)]
 pub struct PolicySet {
+	bindings: Option<Arc<crate::roles::Bindings>>,
 	allow: Vec<Arc<cel::Expression>>,
 	deny: Vec<Arc<cel::Expression>>,
 	require: Vec<Arc<cel::Expression>>,
@@ -140,12 +141,16 @@ enum RuleTypeSerde {
 }
 
 impl PolicySet {
+	fn evaluate(&self, exec: &Executor, expr: &cel::Expression) -> bool {
+		exec.eval_authorization(expr, self.bindings.as_deref())
+	}
 	pub fn new(
 		allow: Vec<Arc<cel::Expression>>,
 		deny: Vec<Arc<cel::Expression>>,
 		require: Vec<Arc<cel::Expression>>,
 	) -> Self {
 		Self {
+			bindings: crate::roles::current(),
 			allow,
 			deny,
 			require,
@@ -176,6 +181,7 @@ where
 {
 	let raw = Vec::<RuleSerde>::deserialize(deserializer)?;
 	let mut res = PolicySet {
+		bindings: crate::roles::current(),
 		allow: vec![],
 		deny: vec![],
 		require: vec![],
@@ -273,21 +279,21 @@ impl RuleSets {
 				for rule in &rule_set.rules.allow {
 					rules.push(AuthorizationRuleResult {
 						name: rule.original_expression.clone(),
-						matched: exec.eval_bool(rule.as_ref()),
+						matched: rule_set.rules.evaluate(exec, rule),
 						mode: AuthorizationRuleMode::Allow,
 					});
 				}
 				for rule in &rule_set.rules.deny {
 					rules.push(AuthorizationRuleResult {
 						name: rule.original_expression.clone(),
-						matched: exec.eval_bool(rule.as_ref()),
+						matched: rule_set.rules.evaluate(exec, rule),
 						mode: AuthorizationRuleMode::Deny,
 					});
 				}
 				for rule in &rule_set.rules.require {
 					rules.push(AuthorizationRuleResult {
 						name: rule.original_expression.clone(),
-						matched: exec.eval_bool(rule.as_ref()),
+						matched: rule_set.rules.evaluate(exec, rule),
 						mode: AuthorizationRuleMode::Require,
 					});
 				}
@@ -324,6 +330,7 @@ impl RuleSet {
 			.chain(self.rules.deny.iter())
 			.chain(self.rules.require.iter())
 			.map(AsRef::as_ref)
+			.chain(self.rules.bindings.iter().flat_map(|b| b.expressions()))
 	}
 
 	pub fn has_rules(&self) -> bool {
@@ -341,7 +348,7 @@ impl RuleSet {
 				.rules
 				.deny
 				.iter()
-				.any(|rule| exec.eval_bool(rule.as_ref()))
+				.any(|rule| self.rules.evaluate(exec, rule))
 		}
 	}
 
@@ -353,7 +360,7 @@ impl RuleSet {
 				.rules
 				.allow
 				.iter()
-				.any(|rule| exec.eval_bool(rule.as_ref()))
+				.any(|rule| self.rules.evaluate(exec, rule))
 		}
 	}
 
@@ -362,7 +369,7 @@ impl RuleSet {
 			.rules
 			.require
 			.iter()
-			.all(|rule| exec.eval_bool(rule.as_ref()))
+			.all(|rule| self.rules.evaluate(exec, rule))
 	}
 }
 

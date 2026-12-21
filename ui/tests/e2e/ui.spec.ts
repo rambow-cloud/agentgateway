@@ -3046,3 +3046,63 @@ test('audit grant shows denied changes and separates viewing from export', async
 	await expect(page.getByText('Denied', { exact: true })).toHaveCount(0);
 	await expect(page.getByRole('heading', { name: 'Audit log' })).toHaveCount(0);
 });
+
+test('personal activity is read-only after demotion and scoped to the selected key', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	const access = { subject: 'alice', platformAdmin: false };
+	gateway.useHybridStore({ access });
+	const scope = { organization: 'acme', workspace: 'eng', user: 'alice' };
+	await page.route('**/api/config/access', route =>
+		route.fulfill({
+			json: {
+				principal: access,
+				generation: 7,
+				organizations: [],
+				workspaces: [],
+				users: [],
+				bindings: [],
+				keys: [{ id: 'my-key', name: 'Trial', scope, activity: true, revoke: false }],
+				permissions: {
+					manageOrganizations: false,
+					manageWorkspaces: [],
+					manageMembers: [],
+					editBindings: [],
+					issueKeys: []
+				}
+			}
+		})
+	);
+	await page.route('**/api/config/access/activity?keyId=my-key', route =>
+		route.fulfill({
+			json: {
+				budgets: [
+					{
+						name: 'Daily',
+						limit: { unit: 'Tokens', amount: '90' },
+						usage: { used: '23', remaining: '67', exceeded: false },
+						onBudgetExceeded: 'Block'
+					}
+				],
+				logs: [
+					{
+						id: 'request',
+						completedAt: '2026-11-05T12:00:00Z',
+						model: 'team/fast',
+						usage: { totalTokens: 23 },
+						cost: 0.03,
+						status: 200
+					}
+				]
+			}
+		})
+	);
+	await page.goto('/access/directory');
+	await page.getByRole('tab', { name: 'Personal keys' }).click();
+	await expect(page.getByRole('button', { name: 'Revoke' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Activity' }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toContainText('23 / 90 Tokens');
+	await expect(dialog).toContainText('team/fast');
+});
