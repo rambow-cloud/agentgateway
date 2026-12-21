@@ -33,6 +33,9 @@ spec:
             - window
             - onBudgetExceeded
             properties:
+              scope:
+                type: string
+                enum: [Namespace, User]
               limit:
                 type: object
                 required:

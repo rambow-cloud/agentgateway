@@ -126,14 +126,18 @@ func TestNamespaceController(t *testing.T) {
 	const policy = `{"roleBindingRef":"engineers","role":"developer","budgetRef":"shared"}`
 	for _, n := range ns {
 		create(n, "access", "manager", `{"subjects":[{"kind":"User","name":"system:serviceaccount:red:manager"}],"grants":[{"resource":"roles","verbs":["get","list","update","create","delete"]},{"resource":"policies","verbs":["get","list","update","create"]}]}`)
-		create(n, "budgets", "shared", budget)
+		spec := budget
+		if n == "red" {
+			spec = strings.Replace(budget, "{", `{"scope":"User",`, 1)
+		}
+		create(n, "budgets", "shared", spec)
 	}
 	call("blue", "GET", "policies", "", "", 403)
 	call("red", "POST", "access/self", `{"spec":{}}`, "", 403)
 	call("red", "POST", "policies/invalid", `{"spec":{"roleBindingRef":"blue/engineers","role":"developer"}}`, "", 400)
 	call("red", "POST", "policies/invalid", `{"spec":{"namespace":"blue","roleBindingRef":"engineers","role":"developer"}}`, "", 400)
 	hash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("test-virtual-key")))
-	role := `{"roles":["developer"],"subjects":[{"virtualKey":"alice","keyHash":"` + hash + `"}]}`
+	role := `{"roles":["developer"],"subjects":[{"virtualKey":"alice","user":"staff","keyHash":"` + hash + `"}]}`
 	managed := create("red", "roles", "git", role)
 	call("red", "DELETE", "roles/git", "", managed.GetResourceVersion(), 403)
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
@@ -191,6 +195,9 @@ func TestNamespaceController(t *testing.T) {
 				}
 				key := auth.ApiKeys[0]
 				claims := key.Metadata.AsMap()["agwNative"].(fields)
+				if n == "red" && claims["user"] != "staff" || n == "blue" && claims["user"] != nil {
+					t.Fatal("unexpected budget user")
+				}
 				if claims["namespace"] != n || claims["budget"].(fields)["name"] != "shared" || key.Key != "" {
 					t.Fatal("invalid xDS scope")
 				}

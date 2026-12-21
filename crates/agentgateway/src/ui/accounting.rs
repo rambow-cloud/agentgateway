@@ -88,6 +88,8 @@ struct Line {
 	id: String,
 	attempt: i32,
 	gateway: String,
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	user: String,
 	workspace: String,
 	center: String,
 	model: String,
@@ -134,10 +136,10 @@ async fn report(
 	let mut total = Total::default();
 	let mut groups: BTreeMap<String, BTreeMap<String, Total>> = Default::default();
 	let mut lines = Vec::new();
-	let rows=sqlx::query("SELECT e.id,c.attempt,e.gateway,e.workspace,e.cost_center,c.model,c.provider,c.kind,c.service_month,concat_ws('@',e.price_version,nullif(c.catalog,'')) price_version,
+	let rows=sqlx::query("SELECT e.id,c.attempt,e.gateway,e.principal,e.workspace,e.cost_center,c.model,c.provider,c.kind,c.service_month,concat_ws('@',e.price_version,nullif(c.catalog,'')) price_version,
         c.tokens,c.cached_tokens,c.supplier_nanos,c.allocation_nanos,NULL::bigint subscription,c.interrupted,c.streaming,c.status,'' reason
         FROM agw_charges c JOIN agw_usage_events e ON e.id=c.event_id WHERE e.organization=$1 AND c.book_month=$2
-        UNION ALL SELECT id,0,'',workspace,cost_center,'','',category,period,'',NULL,NULL,
+        UNION ALL SELECT id,0,'','',workspace,cost_center,'','',category,period,'',NULL,NULL,
           CASE WHEN category='supplier' THEN amount_nanos END,CASE WHEN category='allocation' THEN amount_nanos END,
           CASE WHEN category='subscription' THEN amount_nanos END,false,false,NULL,reason
           FROM agw_adjustments WHERE organization=$1 AND period=$2 ORDER BY 1,2")
@@ -150,6 +152,7 @@ async fn report(
 			id: r.get("id"),
 			attempt: r.get("attempt"),
 			gateway: r.get("gateway"),
+			user: r.get("principal"),
 			workspace: r.get("workspace"),
 			center: r.get("cost_center"),
 			model: r.get("model"),
@@ -182,6 +185,7 @@ async fn report(
 		for (dim, key) in [
 			("model", &line.model),
 			("workspace", &line.workspace),
+			("user", &line.user),
 			("costCenter", &line.center),
 			("gateway", &line.gateway),
 		] {
@@ -225,11 +229,11 @@ pub(super) async fn read(
 	let organizations:Vec<String>=sqlx::query_scalar("SELECT organization FROM agw_usage_events UNION SELECT organization FROM agw_statements UNION SELECT organization FROM agw_adjustments UNION SELECT organization FROM agw_team_months ORDER BY 1").fetch_all(&mut *tx).await.map_err(busy)?;
 	let mut budgets = Vec::new();
 	for row in sqlx::query("SELECT m.*,ARRAY(SELECT threshold FROM agw_team_alerts a WHERE a.bucket=m.id ORDER BY threshold) alerts
-        FROM agw_team_months m WHERE organization=$1 AND period=$2 ORDER BY workspace,name")
+        FROM agw_team_months m WHERE organization=$1 AND period=$2 ORDER BY workspace,principal,name")
         .bind(&q.organization).bind(&q.period).fetch_all(&mut *tx).await.map_err(busy)?{
         let unit:&str=row.get("unit");
         let amount=|key:&str|{let n:i64=row.get(key);if unit=="USD"{dollars(n.into())}else{n.to_string()}};
-        budgets.push(json!({"name":row.get::<String,_>("name"),"workspace":row.get::<String,_>("workspace"),"unit":unit,
+        budgets.push(json!({"user":row.get::<String,_>("principal"),"name":row.get::<String,_>("name"),"workspace":row.get::<String,_>("workspace"),"unit":unit,
             "mode":row.get::<String,_>("mode"),"zone":row.get::<String,_>("zone"),"limit":amount("ceiling"),"used":amount("used"),"reserved":amount("reserved"),
             "overflow":amount("overflow"),"unknown":row.get::<i64,_>("unknown"),"alerts":row.get::<Vec<i16>,_>("alerts")}));
     }
@@ -256,7 +260,7 @@ fn cell(value: &str) -> String {
 
 fn csv(statement: &Statement) -> String {
 	let mut text = String::from(
-		"Organization,Period,Service month,Event,Attempt,Gateway,Workspace,Cost center,Kind,Provider,Model,Price version,Currency,Tokens,Cached,Provider cost,Internal allocation,Subscription,Interrupted,Reason\r\n",
+		"Organization,Period,Service month,Event,Attempt,Gateway,Workspace,User,Cost center,Kind,Provider,Model,Price version,Currency,Tokens,Cached,Provider cost,Internal allocation,Subscription,Interrupted,Reason\r\n",
 	);
 	for l in &statement.lines {
 		let cells = [
@@ -267,6 +271,7 @@ fn csv(statement: &Statement) -> String {
 			&l.attempt.to_string(),
 			&l.gateway,
 			&l.workspace,
+			&l.user,
 			&l.center,
 			&l.kind,
 			&l.provider,

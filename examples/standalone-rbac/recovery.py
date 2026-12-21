@@ -1,5 +1,6 @@
 """Exercise an isolated PostgreSQL cluster. Never connects to a supplied database."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ from verify import WAIT, Gateway, eventually, request
 ACCESS = "/api/config/access"
 BASE = Path(__file__).with_name("config.yaml").read_text()
 BINARY = os.environ.get("AGENTGATEWAY_BIN", "target/debug/agentgateway")
-PREVIOUS = os.environ["AGENTGATEWAY_PREVIOUS_BIN"]
+PREVIOUS = os.environ.get("AGENTGATEWAY_PREVIOUS_BIN")
 
 
 def fingerprint(binary):
@@ -46,11 +47,14 @@ def build(node, previous=False):
     return runtime["build"]
 
 
-def run(cluster, service):
-    # Local incremental builds can share the same dirty gitRevision.
-    old, current = fingerprint(PREVIOUS), fingerprint(BINARY)
-    assert old != current, "Upgrade requires two different gateway builds"
-    print(f"Gateway SHA-256 before {old}, after {current}")
+def run(cluster, service, args):
+    if not args.load_seconds and not PREVIOUS:
+        sys.exit("Set AGENTGATEWAY_PREVIOUS_BIN for the upgrade drill")
+    current = fingerprint(BINARY)
+    if not args.load_seconds:
+        old = fingerprint(PREVIOUS)
+        assert old != current, "Upgrade requires two different gateway builds"
+        print(f"Gateway SHA-256 before {old}, after {current}")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -79,9 +83,6 @@ def run(cluster, service):
     os.environ["AGW_TEST_TENANT_DATABASE_URL"] = (
         f"postgresql://tester:{password}@127.0.0.1:{port}/postgres"
     )
-    previous = cluster / "previous"
-    previous.mkdir()
-    legacy = w = Gateway(previous, False, BASE)
     base = BASE.replace(
         'apiKey: "${OPENAI_API_KEY}"',
         f"baseUrl: http://127.0.0.1:{service.server_port}/v1",
@@ -93,6 +94,18 @@ def run(cluster, service):
     priceVersion: restore
   rbac:""",
     )
+    if args.load_seconds:
+        base = base.replace(
+            "  rbac:",
+            """    budgets:
+    - name: personal
+      subject: {organization: north, user: alice}
+      limit: {unit: Tokens, amount: 1000000000}
+      reserve: 10
+      timeZone: UTC
+      onBudgetExceeded: Block
+  rbac:""",
+        )
     period = datetime.now(UTC).strftime("%Y-%m")
 
     def statement(node, organization):
@@ -201,12 +214,16 @@ def run(cluster, service):
 
     start()
     try:
-        with legacy.running(PREVIOUS):
-            old_build = build(legacy, previous=True)
-            assert directory(legacy)["principal"]["platformAdmin"]
-            grant, key = provision("north", "alice", "team/fast")
-            assert legacy.models(key) == ["team/fast"]
-            generation = legacy.generation()
+        if not args.load_seconds:
+            previous = cluster / "previous"
+            previous.mkdir()
+            legacy = w = Gateway(previous, False, BASE)
+            with legacy.running(PREVIOUS):
+                old_build = build(legacy, previous=True)
+                assert directory(legacy)["principal"]["platformAdmin"]
+                grant, key = provision("north", "alice", "team/fast")
+                assert legacy.models(key) == ["team/fast"]
+                generation = legacy.generation()
 
         w = Gateway(cluster, False, base)
         r = Gateway(cluster, True, base)
@@ -214,6 +231,23 @@ def run(cluster, service):
             node.env.update(NODE=name, OUTBOX=str(cluster / name))
 
         with w.running(BINARY), r.running(BINARY):
+            if args.load_seconds:
+                from load_check import measure
+
+                grant, key = provision("north", "alice", "team/fast")
+                second = write("issueKey", scope=grant["scope"], name="Load")["key"]
+                eventually(lambda: w.generation() == r.generation())
+                r.models("invalid", 401)
+                return measure(
+                    args,
+                    current,
+                    drained,
+                    period,
+                    [
+                        lambda: call(w, key, "team/fast"),
+                        lambda: call(r, second, "team/fast"),
+                    ],
+                )
             new_build = build(w)
             assert build(r) == new_build
             assert request(w.admin, "/api/audit")["events"] == [], (
@@ -354,6 +388,23 @@ def run(cluster, service):
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Recovery checks require Python assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--load-seconds",
+        type=int,
+        default=0,
+        help="Run the load drill instead of the upgrade drill",
+    )
+    parser.add_argument("--clients", type=int, default=4)
+    parser.add_argument("--max-p95-ms", type=int, default=300)
+    parser.add_argument("--min-rps", type=int, default=10)
+    args = parser.parse_args()
+    if (
+        args.load_seconds < 0
+        or not 2 <= args.clients <= 128
+        or min(args.max_p95_ms, args.min_rps) <= 0
+    ):
+        parser.error("Expected positive SLOs, nonnegative duration and 2–128 clients")
     Model.pause.set()
     with (
         tempfile.TemporaryDirectory() as directory,
@@ -361,6 +412,6 @@ if __name__ == "__main__":
     ):
         threading.Thread(target=service.serve_forever, daemon=True).start()
         try:
-            run(Path(directory).resolve(), service)
+            run(Path(directory).resolve(), service, args)
         finally:
             service.shutdown()
