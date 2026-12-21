@@ -154,8 +154,22 @@ k rollout status deploy/access-access --timeout=120s
 forward_to ingress-ha
 probe "$key" '^200$'
 settled 'red-ingress|330' 'red-ingress-ha|330'
+# Ready=False records the companion decision, not the native controller's
+# reconciliation after reconnect. Check both parents at the deny generation.
+revoked_at=$SECONDS
 k delete enterpriseagentgatewayrolebinding engineers
-k wait --for=condition=Ready=false enterpriseagentgatewaypolicy/chat --timeout=60s
+k wait --for=jsonpath='{.status.conditions[0].reason}'=MissingRoleBinding enterpriseagentgatewaypolicy/chat --timeout=60s
+for attempt in {1..60}; do
+  if k get agentgatewaypolicy agw-access-chat -o json | jq -e '
+    .metadata.generation as $current |
+    .spec.traffic.authorization.policy.matchExpressions == ["false"] and
+    ([.status.ancestors[]? | select(.controllerName=="agentgateway.dev/agentgateway"
+      and any(.conditions[]?; .observedGeneration==$current and .type=="Accepted"))
+      | .ancestorRef.name] | sort == ["ingress","ingress-ha"])' >/dev/null; then break; fi
+  if [[ $attempt == 60 ]]; then exit 1; fi
+  sleep 1
+done
 probe "$key" '^(401|403)$'
 forward_to ingress
 probe "$key" '^(401|403)$'
+echo "Both gateways denied the revoked credential within $((SECONDS-revoked_at))s"
