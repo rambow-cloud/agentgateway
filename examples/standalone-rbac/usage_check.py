@@ -12,7 +12,6 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-import psycopg
 from fleet_check import port
 from verify import WAIT, Gateway, eventually, request
 
@@ -95,6 +94,8 @@ class Model(BaseHTTPRequestHandler):
 
 
 def check(tmp, binary, issuer, jwks, auth):
+    import psycopg
+
     db = psycopg.connect(os.environ["AGW_TEST_TENANT_DATABASE_URL"], autocommit=True)
     service = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=service.serve_forever, daemon=True).start()
