@@ -151,6 +151,8 @@ pub(crate) struct Directory {
 	pub bindings: Vec<Binding>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub groups: Vec<Group>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub provisioned: Vec<Provisioned>,
 	// Derived grants must never be saved as direct memberships.
 	#[serde(skip)]
 	pub resolved: Option<Vec<Binding>>,
@@ -160,11 +162,23 @@ pub(crate) struct Directory {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Provisioned {
+	pub organization: String,
+	pub id: String,
+	pub external_id: Option<String>,
+	// A group uses its server-assigned ID directly. Users have a separate OIDC subject.
+	pub subject: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Organization {
 	pub id: String,
 	pub name: String,
 	pub allowed_models: Vec<String>,
 	pub admins: Vec<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub provisioner: Option<String>,
 	pub members: Vec<String>,
 }
 
@@ -279,6 +293,12 @@ impl Directory {
 				valid(&org.id) && valid(&org.name) && orgs.insert(&org.id),
 				"Invalid or duplicate organization"
 			);
+			if let Some(id) = &org.provisioner {
+				ensure!(
+					valid(id) && !users.contains(id),
+					"SCIM requires a dedicated service subject"
+				);
+			}
 			for id in org.members.iter().chain(&org.admins) {
 				ensure!(
 					users.contains(id),
@@ -312,6 +332,19 @@ impl Directory {
 				"Assign the user to the organization first, or remove their workspace memberships before removing them"
 			);
 			exact_models(&b.allowed_models)?;
+		}
+		for record in &self.provisioned {
+			ensure!(
+				orgs.contains(&record.organization)
+					&& match &record.subject {
+						Some(user) => users.contains(user),
+						None => self
+							.groups
+							.iter()
+							.any(|g| g.organization == record.organization && g.id == record.id),
+					},
+				"Remove the SCIM assignment first"
+			);
 		}
 		self.inherited.clear();
 		if self.groups.is_empty() {

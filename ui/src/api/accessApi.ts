@@ -8,6 +8,7 @@ export interface User {
 export interface Organization extends User {
 	allowedModels: string[];
 	admins: string[];
+	provisioner?: string;
 	members: string[];
 }
 export interface Workspace extends User {
@@ -44,6 +45,7 @@ export interface Directory {
 	directBindings?: Binding[];
 	inherited?: Scope[];
 	groups?: Group[];
+	provisioned?: { organization: string; id: string; subject: string | null }[];
 	keys: { id: string; name: string; scope: Scope; revoke?: boolean; activity?: boolean }[];
 	permissions: {
 		manageOrganizations: boolean;

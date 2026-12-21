@@ -1,4 +1,5 @@
 //! Dedicated scoped API. The generic config and telemetry APIs remain platform-only.
+pub(super) mod scim;
 use super::*;
 use crate::config_store::{self, ConfigResourceKind as Kind};
 use crate::http::apikey::TenantScope;
@@ -81,6 +82,7 @@ pub(super) fn authenticate(
 	if !platform_admin {
 		require(
 			((own_logs || own_budgets) && path == "/api/config/access/activity")
+				|| path.starts_with("/api/scim/")
 				|| (audit && path == "/api/audit")
 				|| ((audit || audit_delete) && path == "/api/audit/archive")
 				|| (audit_export && path == "/api/audit/export")
@@ -199,9 +201,14 @@ impl Principal {
 			if p.org_admin(&o.id) {
 				managed_orgs.push(&o.id);
 				subjects.extend(o.members.iter().chain(&o.admins).map(String::as_str));
-				organizations.push(o.clone());
+				let mut visible = o.clone();
+				if !self.platform_admin {
+					visible.provisioner = None;
+				}
+				organizations.push(visible);
 			} else if orgs.contains(o.id.as_str()) {
 				organizations.push(Organization {
+					provisioner: None,
 					id: o.id.clone(),
 					name: o.name.clone(),
 					allowed_models: o.allowed_models.clone(),
@@ -210,6 +217,13 @@ impl Principal {
 				});
 			}
 		}
+		subjects.extend(
+			dir
+				.provisioned
+				.iter()
+				.filter(|r| p.org_admin(&r.organization))
+				.filter_map(|r| r.subject.as_deref()),
+		);
 		let users: Vec<_> = dir
 			.users
 			.iter()
@@ -241,6 +255,7 @@ impl Principal {
 				"principal": self,
 				"generation":generation, "organizations":organizations, "workspaces":workspaces,
 				"users":users, "bindings":bindings, "keys":keys,
+				"provisioned":dir.provisioned.iter().filter(|r|p.org_admin(&r.organization)).map(|r|json!({"organization":r.organization,"id":r.id,"subject":r.subject})).collect::<Vec<_>>(),
 				"directBindings":direct,"inherited":inherited,
 				"groups":dir.groups.iter().filter(|g|p.org_admin(&g.organization)).collect::<Vec<_>>(),
 				"permissions":{
@@ -471,6 +486,19 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	match change {
 		SaveGroup { value } => {
 			require(who.permissions(dir).org_admin(&value.organization))?;
+			if dir
+				.provisioned
+				.iter()
+				.any(|r| r.subject.is_none() && r.organization == value.organization && r.id == value.id)
+			{
+				require(dir.groups.iter().any(|g| {
+					g.organization == value.organization
+						&& g.id == value.id
+						&& g.members == value.members
+						&& g.name == value.name
+						&& g.kind == value.kind
+				}))?;
+			}
 			if !who.platform_admin {
 				// Protect each grant source even when an equal direct role masks a change.
 				let groups: std::collections::HashMap<_, _> = dir
@@ -817,7 +845,6 @@ pub(super) async fn update(
 			));
 		}
 	}
-	let expected = Some(snap.generation);
 	let mut secret = None;
 	let mut delete = None;
 	let mut writes = Vec::new();
@@ -879,30 +906,54 @@ pub(super) async fn update(
 			};
 			edit(&mut dir, &who, other)?;
 			if let Some(org) = affected_org {
-				let retained: HashSet<_> = dir.effective().iter().map(|b| &b.scope).collect();
-				for row in snap.resources.iter().filter(|r| r.kind == Kind::LlmApiKey) {
-					if let Some(scope) = row
-						.value
-						.get("scope")
-						.and_then(|v| serde_json::from_value::<TenantScope>(v.clone()).ok())
-						&& scope.organization == org
-						&& !retained.contains(&scope)
-					{
-						revoked.push(row.id.clone());
-					}
-				}
-				audit::summary(format!(
-					"Revoke {} keys with no remaining membership",
-					revoked.len()
-				));
+				revoked = orphan_keys(&dir, &snap, &org);
 			}
-			writes.push(PreparedResource {
-				kind: Kind::AccessDirectory,
-				id: "default".into(),
-				value: serde_json::to_value(&dir).map_err(anyhow::Error::from)?,
-			});
+			writes.push(directory_write(&dir)?);
 		},
 	}
+	let generation = commit(&app, &who, store, snap, writes, delete, revoked).await?;
+	Ok((
+		[("cache-control", "no-store")],
+		Json(json!({"generation": generation,"key":secret})),
+	))
+}
+
+fn orphan_keys(dir: &Directory, snap: &config_store::Snapshot, org: &str) -> Vec<String> {
+	let retained: HashSet<_> = dir.effective().iter().map(|b| &b.scope).collect();
+	let revoked: Vec<_> = snap
+		.resources
+		.iter()
+		.filter(|r| r.kind == Kind::LlmApiKey)
+		.filter_map(|row| {
+			let scope: TenantScope = serde_json::from_value(row.value.get("scope")?.clone()).ok()?;
+			(scope.organization == org && !retained.contains(&scope)).then(|| row.id.clone())
+		})
+		.collect();
+	audit::summary(format!(
+		"Revoke {} keys with no remaining membership",
+		revoked.len()
+	));
+	revoked
+}
+
+fn directory_write(dir: &Directory) -> Result<PreparedResource, ErrorResponse> {
+	Ok(PreparedResource {
+		kind: Kind::AccessDirectory,
+		id: "default".into(),
+		value: serde_json::to_value(dir).map_err(anyhow::Error::from)?,
+	})
+}
+
+async fn commit(
+	app: &App,
+	who: &Principal,
+	store: ConfigResourceStore,
+	snap: config_store::Snapshot,
+	writes: Vec<PreparedResource>,
+	delete: Option<String>,
+	revoked: Vec<String>,
+) -> Result<i64, ErrorResponse> {
+	let expected = Some(snap.generation);
 	let mut resources = snap.resources;
 	if !revoked.is_empty() {
 		resources.retain(|row| row.kind != Kind::LlmApiKey || !revoked.contains(&row.id));
@@ -913,7 +964,7 @@ pub(super) async fn update(
 		config_store::apply_prepared_upsert(resources, &writes).map_err(resource_api_error)?
 	};
 	// Never disclose unrelated provider configuration through validation diagnostics.
-	if let Err(err) = validate_materialized_config(&app, &candidate).await {
+	if let Err(err) = validate_materialized_config(app, &candidate).await {
 		if who.platform_admin {
 			return Err(err);
 		}
@@ -922,7 +973,7 @@ pub(super) async fn update(
 			"Configuration rejected. Revoke any dependent keys before removing membership.".into(),
 		));
 	}
-	let pending = PendingWrite::begin(&app).await;
+	let pending = PendingWrite::begin(app).await;
 	let generation = if let Some(id) = delete {
 		let generation = store
 			.delete(Kind::LlmApiKey, &id, expected)
@@ -941,10 +992,7 @@ pub(super) async fn update(
 		result.generation.unwrap_or(snap.generation)
 	};
 	audit::version(Some(generation));
-	Ok((
-		[("cache-control", "no-store")],
-		Json(json!({"generation": generation,"key":secret})),
-	))
+	Ok(generation)
 }
 
 #[cfg(test)]
@@ -981,6 +1029,7 @@ mod tests {
 				vec!["outside", "member"]
 			};
 			d.organizations.push(Organization {
+				provisioner: None,
 				id: id.into(),
 				name: id.into(),
 				admins: if id == "a" {

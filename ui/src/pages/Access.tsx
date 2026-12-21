@@ -69,6 +69,10 @@ const option = (u: User) => ({
 	value: u.id
 });
 
+const managedGroup = (data: Directory, g?: Group) =>
+	data.provisioned?.some(
+		r => r.subject === null && r.organization === g?.organization && r.id === g?.id
+	);
 function groupTree(groups: Group[]) {
 	type Row = Group & { children?: Row[] };
 	const key = (org: string, id: string) => JSON.stringify([org, id]);
@@ -295,7 +299,7 @@ function DirectoryPage({
 											title: 'Organization',
 											render: (_, o) => (
 												<>
-													<strong>{o.name}</strong> · {o.id}
+													<strong>{o.name}</strong> · {o.id} {o.provisioner && <Tag>SCIM</Tag>}
 												</>
 											)
 										},
@@ -397,7 +401,26 @@ function DirectoryPage({
 										[u.id, u.name].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))
 									)}
 									columns={[
-										{ title: 'Name', dataIndex: 'name' },
+										{
+											title: 'Name',
+											render: (_, u) => (
+												<>
+													{u.name}{' '}
+													{data.provisioned
+														?.filter(r => r.subject === u.id)
+														.map(r => (
+															<Tag key={r.id}>
+																SCIM · {r.organization} ·{' '}
+																{data.organizations
+																	.find(o => o.id === r.organization)
+																	?.members.includes(u.id)
+																	? 'Active'
+																	: 'Inactive'}
+															</Tag>
+														))}
+												</>
+											)
+										},
 										{ title: 'Identity subject', dataIndex: 'id' },
 										{
 											title: 'Status',
@@ -467,7 +490,8 @@ function DirectoryPage({
 											title: 'Department / group',
 											render: (_, g) => (
 												<>
-													<strong>{g.name}</strong> · {g.id} <Tag>{g.kind}</Tag>
+													<strong>{g.name}</strong> · {g.id} <Tag>{g.kind}</Tag>{' '}
+													{managedGroup(data, g) && <Tag>SCIM</Tag>}
 												</>
 											)
 										},
@@ -487,11 +511,12 @@ function DirectoryPage({
 												writable && (
 													<Space>
 														{edit({ kind: 'group', organization: g.organization, value: g })}
-														{remove(g.name, {
-															action: 'removeGroup',
-															organization: g.organization,
-															id: g.id
-														})}
+														{!managedGroup(data, g) &&
+															remove(g.name, {
+																action: 'removeGroup',
+																organization: g.organization,
+																id: g.id
+															})}
 													</Space>
 												)
 										}
@@ -661,6 +686,7 @@ type Fields = {
 	name: string;
 	id: string;
 	admins?: string[];
+	provisioner?: string;
 	members?: string[];
 	allowedModels?: string[];
 	role: Role;
@@ -690,6 +716,7 @@ function AccessEditor({
 			: e.kind === 'remove' && e.change.action === 'removeBinding'
 				? e.change.scope
 				: undefined;
+	const synced = e.kind === 'group' && managedGroup(data, e.value);
 	const existing = 'value' in e && !!e.value;
 	const org =
 		e.kind === 'membership'
@@ -756,7 +783,14 @@ function AccessEditor({
 			case 'organization':
 				return save({
 					action: 'saveOrganization',
-					value: { id, name, allowedModels, admins, members }
+					value: {
+						id,
+						name,
+						allowedModels,
+						admins,
+						members,
+						provisioner: fields.provisioner?.trim() || undefined
+					}
 				});
 			case 'workspace':
 				return save({
@@ -941,13 +975,14 @@ function AccessEditor({
 					e.kind !== 'onboard' &&
 					e.kind !== 'lifecycle' && (
 						<Form.Item label="Name" name="name" rules={required}>
-							<Input maxLength={e.kind === 'key' ? 128 : 256} />
+							<Input disabled={synced} maxLength={e.kind === 'key' ? 128 : 256} />
 						</Form.Item>
 					)}
 				{e.kind === 'group' && groupOrg && (
 					<>
 						<Form.Item name="kind" label="Type" rules={required}>
 							<Select
+								disabled={synced}
 								options={[
 									{ value: 'department', label: 'Department' },
 									{ value: 'group', label: 'Group' }
@@ -973,6 +1008,7 @@ function AccessEditor({
 						</Form.Item>
 						<Form.Item name="members" label="Direct members">
 							<Select
+								disabled={synced}
 								mode="multiple"
 								options={users.filter(
 									u => groupOrg.members.includes(u.value) || groupOrg.admins.includes(u.value)
@@ -1027,6 +1063,13 @@ function AccessEditor({
 				)}
 				{e.kind === 'organization' && (
 					<>
+						<Form.Item
+							name="provisioner"
+							label="SCIM service subject"
+							extra="Use the dedicated OIDC subject of your provisioning service. Leave empty to disable sync."
+						>
+							<Input maxLength={256} />
+						</Form.Item>
 						<Form.Item name="admins" label="Organization administrators">
 							<Select mode="multiple" options={users} />
 						</Form.Item>

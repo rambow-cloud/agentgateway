@@ -115,6 +115,17 @@ pub fn router(
 			"/api/config/fleet",
 			get(releases::list).post(releases::change),
 		)
+		.route(
+			"/api/scim/{organization}/v2/{kind}",
+			get(access::scim::serve).post(access::scim::serve),
+		)
+		.route(
+			"/api/scim/{organization}/v2/{kind}/{id}",
+			get(access::scim::serve)
+				.put(access::scim::serve)
+				.patch(access::scim::serve)
+				.delete(access::scim::serve),
+		)
 		.route("/api/config/access/activity", get(access::activity))
 		.route("/api/config/access", get(access::list).put(access::update))
 		.route("/api/config", get(get_config).post(write_config))
@@ -238,7 +249,7 @@ async fn wait_for_reload(
 	use axum::http::Method;
 	if !matches!(
 		*request.method(),
-		Method::POST | Method::PUT | Method::DELETE
+		Method::POST | Method::PUT | Method::PATCH | Method::DELETE
 	) || request.uri().query().is_none()
 	{
 		return Ok(next.run(request).await);
