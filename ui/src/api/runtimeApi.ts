@@ -29,12 +29,15 @@ export interface RuntimeInfo {
 		buildTarget: string;
 	};
 	ui: {
+		access?: { subject: string | null; platformAdmin: boolean };
 		clientSetup?: {
 			llm?: { baseUrl?: string; oauth?: ClientOAuthDefaults };
 			mcp?: { baseUrl?: string };
 		};
 		gatewayMode: 'standalone' | 'xds';
 		configStoreMode: 'file' | 'hybrid' | 'readOnly';
+		configReadOnly?: boolean;
+		fileReadOnly?: boolean;
 	};
 	/** Summary of the last successfully loaded local config. */
 	config?: {
@@ -54,6 +57,8 @@ export interface RuntimeInfo {
 	};
 	/** Standalone config reload state; mirrors the config_synchronized metric. */
 	configReload: {
+		/** Snapshot applied on this instance. Other replicas may still be reloading. */
+		appliedDatabaseGeneration?: number;
 		/** False when the most recent reload failed and the runtime kept the previous config. */
 		synchronized: boolean;
 		/** Error of the most recent failed reload, if any. */

@@ -22,12 +22,11 @@ fn test_apikey_equality() {
 
 #[tokio::test]
 async fn shared_api_keys_are_reused_and_reject_local_conflicts() {
-	let globals = CompiledAPIKeys::compile(
+	let globals = CompiledAPIKeys::global(
 		serde_json::from_value(serde_json::json!([
 			{"keyHash": APIKeyHash::from_raw_key("shared"), "metadata": {"name": "global"}}
 		]))
 		.unwrap(),
-		None,
 	)
 	.unwrap();
 	let policy = |keys| {
@@ -440,4 +439,147 @@ async fn test_apikey_permissive_valid_key_inserts_claims_and_removes_header() {
 			.is_none()
 	);
 	assert!(req.extensions().get::<Claims>().is_some());
+}
+
+#[test]
+fn offline_rbac_checks_scopes_without_granting_access() {
+	use serde_json::json;
+	let scope = json!({"organization":"a","workspace":"eng","user":"alice"});
+	let check = |key: serde_json::Value| -> anyhow::Result<APIKeyAuthentication> {
+		let mut keys: LocalAPIKeys = serde_json::from_value(json!({"mode":"strict","keys":[key]}))?;
+		keys.preflight_scopes()?;
+		keys.compile_with_globals(&CompiledAPIKeys::global(vec![])?)
+	};
+	assert!(check(json!({"key":"test"})).is_err());
+	assert!(
+		check(json!({"key":"test","scope":{"organization":"a","workspace":"","user":"alice"}}))
+			.is_err()
+	);
+	let auth = check(json!({"key":"test","scope":scope})).unwrap();
+	assert!(
+		!auth
+			.users
+			.values()
+			.next()
+			.unwrap()
+			.allowed_models
+			.allows("team/fast")
+	);
+}
+
+fn tenant_policy(keys: serde_json::Value, mode: &str) -> anyhow::Result<APIKeyAuthentication> {
+	let mut local: LocalAPIKeys =
+		serde_json::from_value(serde_json::json!({"keys":keys, "mode":mode}))?;
+	let tenancy: LLMTenancy = serde_json::from_value(serde_json::json!({
+		"organizations": [{
+			"id": "acme", "allowedModels": ["gpt-*"],
+			"workspaces": [{
+				"id":"dev", "allowedModels":["*-small"],
+				"users":[
+					{"id":"alice", "allowedModels":["gpt-a-small", "gpt-b-small", "gpt-large", "other-small"]},
+					{"id":"bob", "allowedModels":[]}
+				]
+			}]
+		}]
+	}))?;
+	tenancy.attach(&mut local)?;
+	let globals = CompiledAPIKeys::global(serde_json::from_value(
+		serde_json::json!([{"key":"global"}]),
+	)?)?;
+	local.compile_with_globals(&globals)
+}
+
+#[tokio::test]
+async fn scoped_key_uses_verified_membership_and_intersects_all_grants() {
+	use serde_json::json;
+	let scope = json!({"organization":"acme","workspace":"dev","user":"alice"});
+	let auth = tenant_policy(json!([
+		{"keyHash": APIKeyHash::from_raw_key("personal"), "scope":scope, "metadata":{"name":"laptop"}, "allowedModels":["gpt-a*", "other-*", "gpt-large"]},
+		{"key":"revoked", "scope":{"organization":"acme","workspace":"dev","user":"bob"}}
+	]), "strict").unwrap();
+	let request = |key: &str| {
+		::http::Request::builder()
+			.header("authorization", format!("Bearer {key}"))
+			.header("x-organization", "other")
+			.header("x-workspace", "admin")
+			.header("x-user", "bob")
+			.body(crate::http::Body::empty())
+			.unwrap()
+	};
+	let mut req = request("personal");
+	let _ = crate::test_helpers::test_policy(&auth, &mut req)
+		.await
+		.unwrap();
+	let claims = req.extensions().get::<Claims>().unwrap();
+	assert_eq!(claims.metadata["tenant"], scope);
+	assert_eq!(claims.metadata["agentgateway.dev/owner"], "alice");
+	assert_eq!(claims.metadata["name"], "laptop");
+	let access = req.extensions().get::<ModelAccessPolicy>().unwrap();
+	assert!(access.allows("gpt-a-small"));
+	for denied in [
+		"other-small",
+		"gpt-large",
+		"gpt-a-hidden-small",
+		"gpt-b-small",
+	] {
+		assert!(!access.allows(denied), "{denied}");
+	}
+	assert_eq!(
+		discoverable_models(Some(access), "*").collect::<Vec<_>>(),
+		["gpt-a-small"]
+	);
+	let revoked = auth.verify(&mut request("revoked")).await.unwrap().unwrap();
+	assert!(!revoked.model_access.allows("gpt-a-small"));
+	for key in ["global", "unknown"] {
+		assert!(auth.verify(&mut request(key)).await.is_err());
+	}
+}
+
+#[test]
+fn scoped_keys_reject_ambiguous_or_missing_memberships() {
+	use serde_json::json;
+	let scope = json!({"organization":"acme","workspace":"dev","user":"alice"});
+	let key = json!({"key":"personal","scope":scope});
+	for mode in ["optional", "permissive"] {
+		assert!(tenant_policy(json!([key]), mode).is_err());
+	}
+	for field in ["organization", "workspace", "user"] {
+		let mut invalid = key.clone();
+		invalid["scope"][field] = json!("unknown");
+		assert!(tenant_policy(json!([invalid]), "strict").is_err());
+	}
+	for keys in [
+		json!([{"key":"unbound"}]),
+		json!([key, {"keyHash":APIKeyHash::from_raw_key("personal"),"scope":{"organization":"acme","workspace":"dev","user":"bob"}}]),
+		json!([{"key":"personal","scope":scope,"metadata":{"tenant":{"user":"bob"}}}]),
+	] {
+		assert!(tenant_policy(keys, "strict").is_err());
+	}
+	let unscoped: LocalAPIKeys =
+		serde_json::from_value(json!({"keys":[key],"mode":"strict"})).unwrap();
+	assert!(unscoped.compile().is_err());
+}
+
+#[test]
+fn tenancy_requires_unique_ids_and_concrete_user_grants() {
+	use serde_json::json;
+	let user = json!({"id":"alice", "allowedModels":["a"]});
+	let workspace = json!({"id":"dev", "allowedModels":["*"], "users":[user]});
+	let org = json!({"id":"acme", "allowedModels":["*"], "workspaces":[workspace]});
+	for (path, replacement) in [
+		("/organizations", json!([org, org])),
+		("/organizations/0/workspaces", json!([workspace, workspace])),
+		("/organizations/0/workspaces/0/users", json!([user, user])),
+		("/organizations/0/workspaces/0/users/0/id", json!(" ")),
+		(
+			"/organizations/0/workspaces/0/users/0/allowedModels",
+			json!(["*"]),
+		),
+	] {
+		let mut value = json!({"organizations":[org]});
+		*value.pointer_mut(path).unwrap() = replacement;
+		let tenancy: LLMTenancy = serde_json::from_value(value).unwrap();
+		let mut keys = serde_json::from_value(json!({"mode":"strict","keys":[]})).unwrap();
+		assert!(tenancy.attach(&mut keys).is_err(), "{path}");
+	}
 }

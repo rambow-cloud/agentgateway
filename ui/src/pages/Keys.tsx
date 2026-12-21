@@ -44,10 +44,11 @@ import {
 	hasKeyValue,
 	keyDisplay,
 	keyHintMetadata,
-	requiresMoreThanApiKey
+	requiresMoreThanApiKey,
+	scopeLabel
 } from '@/credentialDisplay';
 import { useStickyQueryParam } from '@/drawerRouteState';
-import type { AuthCredential } from '@/gateway-config';
+import type { AuthCredential, LLMTenancy, TenantScope } from '@/gateway-config';
 import {
 	useBudgetStatus,
 	useConfigResourcesByKind,
@@ -83,6 +84,14 @@ const credentialLabels: Record<AuthCredential, string> = {
 const featureLabels: Record<FeatureKey, string> = { llm: 'LLM', mcp: 'MCP', ui: 'UI' };
 
 function keyAccess(feature: Feature) {
+	if (feature.key === 'llm' && feature.policies.tenancy)
+		return {
+			configured: true,
+			usable: false,
+			label: 'Scoped keys only',
+			color: 'default',
+			text: 'Global keys cannot access this LLM router.'
+		};
 	const { all, any } = featureAccess(feature);
 	const configured = Boolean(
 		feature.policies.apiKey || feature.listeners.some(listener => listener.apiKey)
@@ -132,6 +141,18 @@ function keyAccess(feature: Feature) {
 
 function useKeyAccess() {
 	const { features, loading, unavailable } = useAuthentication();
+	const tenancy = features.find(feature => feature.key === 'llm')?.policies.tenancy as
+		| LLMTenancy
+		| undefined;
+	const scopes = tenancy?.organizations.flatMap(org =>
+		org.workspaces.flatMap(workspace =>
+			workspace.users.map(user => ({
+				organization: org.id,
+				workspace: workspace.id,
+				user: user.id
+			}))
+		)
+	);
 	const known = !loading && !unavailable;
 	const rows = known
 		? (['llm', 'mcp', 'ui'] as const).flatMap(key => {
@@ -141,6 +162,7 @@ function useKeyAccess() {
 		: [];
 	return {
 		rows,
+		scopes,
 		usableIn: rows.filter(row => row.usable).map(row => featureLabels[row.key]),
 		llmUsable: !known || rows.some(row => row.key === 'llm' && row.configured)
 	};
@@ -210,7 +232,7 @@ export function KeysPage() {
 	});
 	const help = useSchemaHelp();
 	const [deleteKey, setDeleteKey] = useState<KeyResource | null>(null);
-	const [createdKey, setCreatedKey] = useState<string | null>(null);
+	const [createdKey, setCreatedKey] = useState<{ value: string; scoped: boolean } | null>(null);
 	const [keyDrawer, setKeyDrawer] = useStickyQueryParam('key');
 	const kind = keyDrawer?.startsWith('llm.apiKey:') ? 'llm.apiKey' : 'identity.apiKey';
 	const current = useLoadedRow(
@@ -218,7 +240,10 @@ export function KeysPage() {
 		kind,
 		keyDrawer?.startsWith(`${kind}:`) ? keyDrawer.slice(kind.length + 1) : undefined
 	);
-	const creating = keyDrawer === 'new' && !keyQuery.forbidden;
+	const creatingScoped =
+		keyDrawer === 'new-scoped' && !!access.scopes?.length && !llmQuery.forbidden;
+	const creating = (keyDrawer === 'new' && !keyQuery.forbidden) || creatingScoped;
+	const llmOnly = creatingScoped || current?.kind === 'llm.apiKey';
 	const saving = upsertResource.isPending || deleteResource.isPending;
 	const saveError = upsertResource.error?.message ?? deleteResource.error?.message;
 	const databaseBacked = hybrid && (!current || current.source === 'database');
@@ -234,7 +259,12 @@ export function KeysPage() {
 			value.metadata = withoutServerMetadata(metadataObject(value.metadata));
 		}
 		upsertResource.mutate(
-			{ kind: current?.kind ?? 'identity.apiKey', value, previousId: current?.id, row: current },
+			{
+				kind: llmOnly ? 'llm.apiKey' : 'identity.apiKey',
+				value,
+				previousId: current?.id,
+				row: current
+			},
 			{
 				onSuccess: response => {
 					setSearch('');
@@ -244,21 +274,31 @@ export function KeysPage() {
 					const generated =
 						saved && hasKeyValue(saved) && 'keyHash' in saved ? saved.key : undefined;
 					const created = createdRawKey ?? generated;
-					if (created) setCreatedKey(created);
+					if (created) setCreatedKey({ value: created, scoped: !!key.scope });
 				}
 			}
 		);
 	}
 
 	const newButton = (
-		<Button
-			type="primary"
-			icon={<Plus size={16} />}
-			disabled={saving || isLoading || !!error || keyQuery.forbidden}
-			onClick={() => setKeyDrawer('new')}
-		>
-			New key
-		</Button>
+		<>
+			{access.scopes && (
+				<Button
+					disabled={saving || isLoading || !!error || llmQuery.forbidden || !access.scopes.length}
+					onClick={() => setKeyDrawer('new-scoped')}
+				>
+					New scoped LLM key
+				</Button>
+			)}
+			<Button
+				type="primary"
+				icon={<Plus size={16} />}
+				disabled={saving || isLoading || !!error || keyQuery.forbidden}
+				onClick={() => setKeyDrawer('new')}
+			>
+				{access.scopes ? 'New global key' : 'New key'}
+			</Button>
+		</>
 	);
 	return (
 		<div className="page-stack">
@@ -335,6 +375,7 @@ export function KeysPage() {
 											{keyName(item) || <span className="muted">Unnamed key</span>}
 											{kind === 'llm.apiKey' && <Tag>LLM only</Tag>}
 										</strong>
+										{item.scope && <div className="muted">{scopeLabel(item.scope)}</div>}
 										<VirtualKeyValue apiKey={item} compact />
 									</>
 								)
@@ -345,8 +386,10 @@ export function KeysPage() {
 								hidden: !showModels,
 								width: '18%',
 								render: (_, { kind, value: item }) =>
-									llmEnabled || kind === 'llm.apiKey' ? (
-										<AllowedModelsSummary value={item.allowedModels} />
+									kind === 'identity.apiKey' && access.scopes ? (
+										'No LLM access'
+									) : llmEnabled || kind === 'llm.apiKey' ? (
+										<AllowedModelsSummary value={item.allowedModels} scoped={!!item.scope} />
 									) : (
 										'—'
 									)
@@ -419,9 +462,12 @@ export function KeysPage() {
 					databaseConfigured={Boolean(runtime.data?.config?.database)}
 					modelSuggestions={modelSuggestions}
 					previousId={current?.id}
-					llmOnly={current?.kind === 'llm.apiKey'}
+					llmOnly={llmOnly}
+					scopes={creatingScoped ? access.scopes : undefined}
 					help={help}
-					existingKeys={(keyQuery.data?.resources ?? []).map(row => row.value)}
+					existingKeys={((llmOnly ? llmQuery : keyQuery).data?.resources ?? []).map(
+						row => row.value
+					)}
 					databaseBacked={databaseBacked}
 					saving={saving}
 					saveError={saveError}
@@ -444,7 +490,7 @@ export function KeysPage() {
 					}}
 				>
 					<p>
-						Delete <strong>{virtualKeyDeleteLabel(deleteKey.value)}</strong>?{' '}
+						Delete <strong>{virtualKeyDeleteLabel(deleteKey)}</strong>?{' '}
 						{deleteKey.kind === 'llm.apiKey'
 							? 'This affects LLM requests only.'
 							: 'This affects every policy using this global key.'}{' '}
@@ -461,8 +507,10 @@ export function KeysPage() {
 					onConfirm={() => setCreatedKey(null)}
 				>
 					<p>This key will not be shown again. Copy it now.</p>
-					<VirtualKeyValue apiKey={{ key: createdKey }} revealed />
-					{access.rows.length ? (
+					<VirtualKeyValue apiKey={{ key: createdKey.value }} revealed />
+					{createdKey.scoped ? (
+						<p>This key is bound to the selected LLM membership.</p>
+					) : access.rows.length ? (
 						<p>
 							{access.usableIn.length ? (
 								`Works with ${access.usableIn.join(' and ')}.`
@@ -498,6 +546,7 @@ function keyFieldsFrom(key: VirtualApiKey) {
 	const allowedModels = key.allowedModels ?? undefined;
 	return {
 		name: String(metadata.name ?? ''),
+		scope: key.scope,
 		metadataValues: stringMetadata(withoutManagedMetadata(metadata)),
 		modelAccess: (allowedModels === undefined
 			? 'unrestricted'
@@ -514,6 +563,7 @@ function KeyEditor(props: {
 	config?: GatewayConfig | null;
 	previousId?: string;
 	llmOnly: boolean;
+	scopes?: TenantScope[];
 	help: SchemaHelp;
 	existingKeys: VirtualApiKey[];
 	databaseConfigured: boolean;
@@ -527,7 +577,7 @@ function KeyEditor(props: {
 	const isNew = !props.previousId;
 	const initialMetadata = metadataObject(props.initial.metadata);
 	const [fields, setFields] = useState(() => keyFieldsFrom(props.initial));
-	const { name, metadataValues, modelAccess, allowedModels, budgets } = fields;
+	const { name, scope, metadataValues, modelAccess, allowedModels, budgets } = fields;
 	const [keyMode, setKeyMode] = useState<'auto' | 'custom'>(isNew ? 'auto' : 'custom');
 	const [key, setKey] = useState(isNew || !hasKeyValue(props.initial) ? '' : props.initial.key);
 	const [replaceKey, setReplaceKey] = useState(false);
@@ -551,6 +601,7 @@ function KeyEditor(props: {
 	}, [generate, storeRaw, rawKey]);
 	const draft = JSON.stringify({
 		name,
+		scope,
 		keyMode,
 		key,
 		replaceKey,
@@ -619,6 +670,7 @@ function KeyEditor(props: {
 			}
 			value = { keyHash: hashed?.hash ?? '', metadata };
 		}
+		if (scope) value.scope = scope;
 		if (modelAccess === 'unrestricted') delete value.allowedModels;
 		else value.allowedModels = modelAccess === 'deny' ? [] : allowedModels;
 		if (budgets.length) value.budgets = budgets;
@@ -628,10 +680,22 @@ function KeyEditor(props: {
 
 	// Checked on the saved value, which raw edits can change.
 	const hashError = keyHashError(merged.value);
+	const scopeChanged =
+		!isNew &&
+		(props.initial.scope?.organization !== merged.value.scope?.organization ||
+			props.initial.scope?.workspace !== merged.value.scope?.workspace ||
+			props.initial.scope?.user !== merged.value.scope?.user);
 
 	function nextVirtualKey() {
 		setSubmitted(true);
-		return nameRequired || modelError || invalidBudgets || hashError ? null : merged.value;
+		return scopeChanged ||
+			(props.scopes && !merged.value.scope) ||
+			nameRequired ||
+			modelError ||
+			invalidBudgets ||
+			hashError
+			? null
+			: merged.value;
 	}
 
 	function update(patch: Partial<KeyFields>) {
@@ -675,13 +739,19 @@ function KeyEditor(props: {
 		<Drawer
 			title={
 				props.llmOnly
-					? 'Edit LLM-only API key'
+					? isNew
+						? 'Create scoped LLM key'
+						: 'Edit LLM-only API key'
 					: props.previousId
 						? 'Edit global API key'
 						: 'Create global API key'
 			}
 			onClose={props.onCancel}
-			error={props.saveError}
+			error={
+				scopeChanged
+					? 'Key membership cannot change. Revoke this key and issue a new one.'
+					: props.saveError
+			}
 			dirty={draft !== initialDraft}
 			saving={props.saving}
 			raw={{
@@ -715,7 +785,7 @@ function KeyEditor(props: {
 					diffTitle={props.databaseBacked ? 'API key resource diff' : 'API key config diff'}
 					saveLabel="Save key"
 					saving={props.saving}
-					saveDisabled={hashPending}
+					saveDisabled={hashPending || scopeChanged}
 					onCancel={requestClose}
 					onSave={save}
 					beforeDiff={() => Boolean(nextVirtualKey())}
@@ -729,6 +799,27 @@ function KeyEditor(props: {
 			)}
 		>
 			<LostFieldsWarning lost={merged.lost} />
+			{props.scopes ? (
+				<FieldGroup label="Organization / workspace / user">
+					<Dropdown
+						ariaLabel="Tenant membership"
+						allowEmpty
+						searchable
+						placeholder="Select a membership"
+						options={props.scopes.map(item => ({
+							value: JSON.stringify(item),
+							label: scopeLabel(item)
+						}))}
+						value={scope ? JSON.stringify(scope) : ''}
+						onChange={value =>
+							update({ scope: props.scopes?.find(item => JSON.stringify(item) === value) })
+						}
+					/>
+					{submitted && !scope && <span role="alert">Select a membership.</span>}
+				</FieldGroup>
+			) : scope ? (
+				<FieldGroup label="Organization / workspace / user">{scopeLabel(scope)}</FieldGroup>
+			) : null}
 			<Field label="Name">
 				<Input
 					value={name}
@@ -748,8 +839,8 @@ function KeyEditor(props: {
 			) : null}
 			{duplicateName ? (
 				<StatusBanner state="warn" title="Name already exists">
-					Another global key already uses this name. The key will still be created with a unique
-					metadata id.
+					Another key already uses this name. The key will still be created with a unique metadata
+					id.
 				</StatusBanner>
 			) : null}
 			{isNew ? (
@@ -851,7 +942,11 @@ function KeyEditor(props: {
 					submitted && modelError ? (
 						<Tag color="error">Invalid</Tag>
 					) : modelAccess === 'unrestricted' ? (
-						'Unrestricted'
+						scope ? (
+							'Inherited'
+						) : (
+							'Unrestricted'
+						)
 					) : modelAccess === 'deny' ? (
 						<Tag color="error">Deny all</Tag>
 					) : (
@@ -864,7 +959,9 @@ function KeyEditor(props: {
 					tooltip={props.help.field<VirtualApiKey>('LocalAPIKey', 'allowedModels')}
 					hint={
 						modelAccess === 'unrestricted'
-							? 'This key can request any model.'
+							? scope
+								? 'This key inherits the selected user’s model access.'
+								: 'This key can request any model.'
 							: modelAccess === 'restricted'
 								? 'Requests may only use models matching the patterns below.'
 								: 'This key cannot request any model.'
@@ -874,7 +971,7 @@ function KeyEditor(props: {
 						ariaLabel="Model access"
 						value={modelAccess}
 						options={[
-							{ value: 'unrestricted', label: 'Unrestricted' },
+							{ value: 'unrestricted', label: scope ? 'Inherited' : 'Unrestricted' },
 							{ value: 'restricted', label: 'Selected models' },
 							{ value: 'deny', label: 'Deny all' }
 						]}
@@ -1165,9 +1262,9 @@ function keyName(key: VirtualApiKey) {
 	return typeof metadata.name === 'string' ? metadata.name : '';
 }
 
-function virtualKeyDeleteLabel(key: VirtualApiKey) {
-	const name = keyName(key).trim();
-	return name || keyDisplay(key);
+function virtualKeyDeleteLabel({ id, value: key }: KeyResource) {
+	const label = keyName(key).trim() || keyDisplay(key);
+	return key.scope ? `${scopeLabel(key.scope)} · ${label} (${id})` : label;
 }
 
 function duplicateKeyName(name: string, keys: VirtualApiKey[]) {
@@ -1221,9 +1318,9 @@ function VirtualKeyValue(props: { apiKey: VirtualApiKey; revealed?: boolean; com
 	);
 }
 
-function AllowedModelsSummary(props: { value?: string[] | null }) {
+function AllowedModelsSummary(props: { value?: string[] | null; scoped: boolean }) {
 	if (props.value == null || props.value.includes('*'))
-		return <span className="muted">All models</span>;
+		return <span className="muted">{props.scoped ? 'Inherited' : 'All models'}</span>;
 	if (!props.value.length) return <Tag color="error">Deny all</Tag>;
 	return (
 		<div className="key-models">

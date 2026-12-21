@@ -95,10 +95,13 @@ export function runtimeConfigError(runtime: RuntimeInfo | undefined) {
 	);
 }
 
-export function useRuntimeInfo() {
+export function useRuntimeInfo(options?: { watchAccess?: boolean }) {
 	return useQuery({
 		queryKey: ['runtime'],
 		queryFn: getRuntimeInfo,
+		refetchInterval: query => (options?.watchAccess && query.state.data?.ui.access ? 10000 : false),
+		refetchOnWindowFocus: query =>
+			options?.watchAccess && query.state.data?.ui.access ? 'always' : false,
 		retry: false
 	});
 }
@@ -168,6 +171,7 @@ export function useLlmClientAuth(options?: { enabled?: boolean }) {
 	);
 	return {
 		queries: [policyQuery, settingsQuery, gateways],
+		scopedKeys: Boolean(policies?.some(row => row.id === 'tenancy' && row.value)),
 		readyForTest:
 			policyQuery.isSuccess && settingsQuery.isSuccess && gateways.isSuccess && !requiresOidc,
 		local,
@@ -191,6 +195,7 @@ export function useLlmClientData(options?: { enabled?: boolean; loadKeys?: boole
 	const apiKeyQuery = useConfigResourcesByKind('llm.apiKey', { enabled: loadKeys });
 	const {
 		queries: authQueries,
+		scopedKeys,
 		local,
 		acceptsKeys,
 		acceptsSession,
@@ -198,8 +203,9 @@ export function useLlmClientData(options?: { enabled?: boolean; loadKeys?: boole
 		requiresBasicAuth,
 		policiesHidden
 	} = useLlmClientAuth(options);
+	const loadGlobals = loadKeys && acceptsKeys && !scopedKeys;
 	const globalApiKeyQuery = useConfigResourcesByKind('identity.apiKey', {
-		enabled: loadKeys && acceptsKeys
+		enabled: loadGlobals
 	});
 	const models = useMemo(
 		() => modelQuery.data?.resources.map(resource => resource.value) ?? [],
@@ -217,13 +223,21 @@ export function useLlmClientData(options?: { enabled?: boolean; loadKeys?: boole
 		if (!loadKeys || !acceptsKeys) return [];
 		const rows = [
 			...(local ? (apiKeyQuery.data?.resources ?? []) : []),
-			...(globalApiKeyQuery.data?.resources ?? [])
+			// Disabled queries can still return cached global keys from another page.
+			...(loadGlobals ? (globalApiKeyQuery.data?.resources ?? []) : [])
 		];
 		return rows.flatMap(row =>
-			hasKeyValue(row.value)
+			hasKeyValue(row.value) && Boolean(row.value.scope) === scopedKeys
 				? [
 						{
-							ref: apiKeyRef(row),
+							ref: row.value.scope
+								? JSON.stringify([
+										apiKeyRef(row),
+										row.value.scope.organization,
+										row.value.scope.workspace,
+										row.value.scope.user
+									])
+								: apiKeyRef(row),
 							key: row.value.key,
 							label: keyLabel(row.value),
 							kind: row.kind
@@ -231,20 +245,29 @@ export function useLlmClientData(options?: { enabled?: boolean; loadKeys?: boole
 					]
 				: []
 		);
-	}, [loadKeys, acceptsKeys, local, apiKeyQuery.data, globalApiKeyQuery.data]);
+	}, [
+		loadKeys,
+		acceptsKeys,
+		local,
+		scopedKeys,
+		loadGlobals,
+		apiKeyQuery.data,
+		globalApiKeyQuery.data
+	]);
 	const queries = [
 		modelQuery,
 		virtualModelQuery,
 		providerQuery,
 		...(loadKeys ? [apiKeyQuery] : []),
 		...authQueries,
-		...(loadKeys && acceptsKeys ? [globalApiKeyQuery] : [])
+		...(loadGlobals ? [globalApiKeyQuery] : [])
 	];
 	return {
 		models,
 		virtualModels,
 		providers,
 		apiKeys,
+		scopedKeys,
 		acceptsKeys,
 		acceptsSession,
 		requiresCredential,
@@ -367,13 +390,14 @@ async function requireWritableRuntime(queryClient: ReturnType<typeof useQueryCli
 	const runtime =
 		queryClient.getQueryData<Awaited<ReturnType<typeof getRuntimeInfo>>>(['runtime']) ??
 		(await getRuntimeInfo());
-	if (runtime.ui.configStoreMode === 'readOnly') {
+	if (runtime.ui.configReadOnly || runtime.ui.configStoreMode === 'readOnly') {
 		throw new Error('The UI is configured as read-only.');
 	}
 	return runtime;
 }
 
-function invalidateConfigViews(queryClient: ReturnType<typeof useQueryClient>) {
+export function invalidateConfigViews(queryClient: ReturnType<typeof useQueryClient>) {
+	void queryClient.invalidateQueries({ queryKey: ['accessDirectory'] });
 	void queryClient.invalidateQueries({ queryKey: ['configResources'] });
 	void queryClient.invalidateQueries({ queryKey: ['config'] });
 	void queryClient.invalidateQueries({ queryKey: ['rawConfigText'] });
@@ -385,7 +409,10 @@ function invalidateConfigViews(queryClient: ReturnType<typeof useQueryClient>) {
 async function requireWritableConfigFile(queryClient: ReturnType<typeof useQueryClient>) {
 	const runtime = await requireWritableRuntime(queryClient);
 	const overrideHybridFileWrite = takeHybridFileWriteOverride();
-	if (runtime.ui.configStoreMode === 'hybrid' && !overrideHybridFileWrite) {
+	if (
+		runtime.ui.fileReadOnly ||
+		(runtime.ui.configStoreMode === 'hybrid' && !overrideHybridFileWrite)
+	) {
 		throw new Error(
 			'File configuration is read-only in hybrid mode. Copy the diff and update the configuration file directly.'
 		);

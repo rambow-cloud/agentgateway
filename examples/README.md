@@ -35,6 +35,8 @@ span more than one agentgateway traffic type.
 ### LLM
 
 * [llm-basic](llm-basic/README.md): proxy LLM requests to OpenAI and Anthropic with provider-specific model prefixes.
+* [standalone-rbac](standalone-rbac/README.md) manages organizations, workspaces, members, roles and personal keys through the Standalone UI and PostgreSQL.
+* [llm-tenancy](llm-tenancy/README.md): restrict model discovery and requests by organization, workspace and user.
 * [llm-context-compression](llm-context-compression/README.md): shrink LLM request context with Headroom through external authorization.
 * [llm-cost-routing](llm-cost-routing/README.md): classify LLM requests with CEL and route the same public model name to different upstream models.
 * [llm-ollama-postgres](llm-ollama-postgres/README.md): proxy local Ollama models and store request logs in Postgres.

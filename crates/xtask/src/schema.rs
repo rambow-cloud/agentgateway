@@ -240,7 +240,7 @@ fn add_resources(config_json: &str) -> Result<(String, String)> {
 				"`frontendPolicies.<id>`".to_string(),
 				"Field name",
 			),
-			ConfigResourceKind::SessionKey => continue,
+			ConfigResourceKind::SessionKey | ConfigResourceKind::AccessDirectory => continue,
 		};
 		let mut def = def;
 		def["description"] = Value::String(format!("{value}. ID: {id}."));

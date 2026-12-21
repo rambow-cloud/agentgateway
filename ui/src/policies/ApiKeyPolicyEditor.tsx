@@ -18,17 +18,24 @@ import type { SchemaHelp } from '@/schemaHelp';
 export function ApiKeyPolicyEditor(props: {
 	formId?: string;
 	llm: boolean;
+	scoped: boolean;
 	policy?: LocalAPIKeys | null;
 	help: SchemaHelp;
 	onSave: (value: LocalAPIKeys) => void;
 }) {
-	const globalKeys = useConfigResourcesByKind('identity.apiKey');
+	const { scoped } = props;
+	const globalKeys = useConfigResourcesByKind('identity.apiKey', { enabled: !scoped });
 	const llmKeys = useConfigResourcesByKind('llm.apiKey', { enabled: props.llm });
 	const globalCount = globalKeys.data?.resources.length;
 	const llmCount = llmKeys.data?.resources.length;
 	const localCount = props.policy?.keys?.length ?? 0;
 	let accepted = props.llm ? 'Global and LLM-only keys' : 'Global keys';
-	if (globalCount !== undefined && (!props.llm || llmCount !== undefined)) {
+	if (scoped) {
+		accepted =
+			llmCount === undefined
+				? 'Scoped LLM keys only'
+				: `${llmCount} scoped LLM ${llmCount === 1 ? 'key' : 'keys'} · Strict authentication required`;
+	} else if (globalCount !== undefined && (!props.llm || llmCount !== undefined)) {
 		accepted = props.llm
 			? `${globalCount} global, ${llmCount} LLM-only`
 			: `${globalCount} global ${globalCount === 1 ? 'key' : 'keys'}`;
@@ -64,7 +71,7 @@ export function ApiKeyPolicyEditor(props: {
 					</ButtonLink>
 				}
 			/>
-			{!identifyOnly && (
+			{!identifyOnly && !scoped && (
 				<ValidationMode
 					value={mode}
 					onChange={setMode}

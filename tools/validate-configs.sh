@@ -45,6 +45,7 @@ deps_started=1
 # secret for configs that enable browser auth.
 export OIDC_COOKIE_SECRET="${OIDC_COOKIE_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
 export OPENAI_API_KEY=dummy
+export DATABASE_URL=postgresql://localhost/agentgateway_test
 export ANTHROPIC_API_KEY=dummy
 export TYPESAFE_API_KEY=dummy
 

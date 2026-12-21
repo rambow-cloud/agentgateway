@@ -169,7 +169,9 @@ impl Service {
 	}
 
 	pub fn spawn(self) {
-		self.s.spawn(move |service, req| async move {
+		self.s.spawn(move |service, mut req| async move {
+			// This marker is never set on traffic forwarded from a public UI listener.
+			req.extensions_mut().insert(crate::ui::AdminListener);
 			Ok(service.handle(req.map(agent_http::Body::new)).await)
 		})
 	}
@@ -207,6 +209,18 @@ fn admin_router(state: Arc<AdminState>, ui_assets: &'static include_dir::Dir<'st
 		.route("/logging", post(handle_logging))
 		.with_state(state.clone());
 
+	let router = if state.config.rbac.is_some() {
+		router.route_layer(axum::middleware::from_fn(
+			|req: axum::extract::Request, next: axum::middleware::Next| async move {
+				if req.extensions().get::<crate::ui::AdminListener>().is_none() {
+					return http::StatusCode::FORBIDDEN.into_response();
+				}
+				next.run(req).await
+			},
+		))
+	} else {
+		router
+	};
 	let router = router.merge(crate::ui::router(
 		state.config.clone(),
 		state.model_catalog.clone(),
@@ -235,6 +249,7 @@ fn add_cors_layer() -> CorsLayer {
 			CONTENT_TYPE,
 			AUTHORIZATION,
 			HeaderName::from_static("x-requested-with"),
+			HeaderName::from_static("x-agentgateway-expected-subject"),
 			http::header::IF_MATCH,
 			http::header::IF_NONE_MATCH,
 		])

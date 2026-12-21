@@ -244,6 +244,7 @@ export function upsertApiKey(
 	previousId?: string
 ) {
 	if (!llmOnly) config.apiKeys ??= [];
+	else if (config.llm?.policies?.apiKey) config.llm.policies.apiKey.keys ??= [];
 	const keys = llmOnly ? config.llm?.policies?.apiKey?.keys : config.apiKeys;
 	if (!keys) throw new Error('The LLM API key policy is missing. Reload before editing this key.');
 	if (!previousId) {

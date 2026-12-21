@@ -1,0 +1,71 @@
+import { requestJson } from '@/api/base';
+import { requestConfigWrite } from '@/api/configApi';
+
+export interface User {
+	id: string;
+	name: string;
+}
+export interface Organization extends User {
+	allowedModels: string[];
+	admins: string[];
+	members: string[];
+}
+export interface Workspace extends User {
+	organization: string;
+	allowedModels: string[];
+}
+export interface Place {
+	organization: string;
+	workspace: string;
+}
+export interface Scope extends Place {
+	user: string;
+}
+export type Role = 'workspaceAdmin' | 'developer' | 'viewer';
+export interface Binding {
+	scope: Scope;
+	role: Role;
+	allowedModels: string[];
+}
+export interface Directory {
+	principal: { subject: string | null; platformAdmin: boolean };
+	generation: number;
+	users: User[];
+	organizations: Organization[];
+	workspaces: Workspace[];
+	bindings: Binding[];
+	keys: { id: string; name: string; scope: Scope }[];
+	permissions: {
+		manageOrganizations: boolean;
+		manageWorkspaces: string[];
+		manageMembers: Place[];
+		editBindings: Scope[];
+		issueKeys: Scope[];
+	};
+}
+
+export type Change =
+	| { action: 'saveUser'; value: User }
+	| { action: 'saveOrganization'; value: Organization }
+	| { action: 'saveWorkspace'; value: Workspace }
+	| { action: 'saveBinding'; value: Binding }
+	| { action: 'removeUser' | 'removeOrganization' | 'revokeKey'; id: string }
+	| { action: 'removeWorkspace'; organization: string; id: string }
+	| { action: 'removeBinding'; scope: Scope }
+	| { action: 'issueKey'; scope: Scope; name: string };
+
+const endpoint = '/api/config/access';
+export function getDirectory() {
+	return requestJson<Directory>(endpoint);
+}
+
+export function changeDirectory(change: Change, generation: number, subject: string | null) {
+	return requestConfigWrite<{ generation: number; key: string | null }>(endpoint, {
+		method: 'PUT',
+		headers: {
+			'If-Match': String(generation),
+			'X-Agentgateway-Expected-Subject': encodeURIComponent(JSON.stringify(subject))
+		},
+		body: JSON.stringify(change)
+	});
+}

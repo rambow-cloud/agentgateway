@@ -238,6 +238,7 @@ export function ClientSetupPage() {
 	const canSuggestSignIn =
 		runtime.data?.config?.ui &&
 		runtime.data.ui.gatewayMode === 'standalone' &&
+		!runtime.data.ui.configReadOnly &&
 		runtime.data.ui.configStoreMode !== 'readOnly' &&
 		(!integration || supportedOAuth);
 	const uiPolicies = useConfigResourcesByKind('ui.policy', { enabled: !!canSuggestSignIn });

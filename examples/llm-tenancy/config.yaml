@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=../../schema/config.json
+llm:
+  port: 4000
+  discovery: disabled
+  policies:
+    apiKey:
+      mode: strict
+      keys: []
+    tenancy:
+      organizations:
+      - id: acme
+        allowedModels: ["team/*"]
+        workspaces:
+        - id: engineering
+          allowedModels: ["team/*"]
+          users:
+          - id: alice
+            allowedModels: ["team/fast", "team/large"]
+          - id: bob
+            allowedModels: ["team/fast"]
+        - id: support
+          allowedModels: ["team/fast"]
+          users:
+          - id: alice
+            allowedModels: ["team/fast"]
+      - id: example
+        allowedModels: ["team/large"]
+        workspaces:
+        - id: engineering
+          allowedModels: ["*"]
+          users:
+          - id: alice
+            allowedModels: ["team/large"]
+  models:
+  - name: team/fast
+    provider: openAI
+    params:
+      apiKey: $OPENAI_API_KEY
+      model: gpt-4o-mini
+  - name: team/large
+    provider: openAI
+    params:
+      apiKey: $OPENAI_API_KEY
+      model: gpt-4o

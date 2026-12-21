@@ -71,6 +71,9 @@
 |`config.database.maxConnections`|integer|Maximum number of connections to open in this database's connection pool. Defaults to 5.<br>When the request log and config stores have matching database settings, they share one pool<br>with this limit.|
 |`config.storage`|object|Controls whether UI-managed configuration is written to the config file or a DB overlay.|
 |`config.storage.mode`|enum|Possible values: `file`, `hybrid`, `readOnly`.|
+|`config.rbac`|object|Enable scoped Standalone management. Requires hybrid storage and a trusted UI JWT/OIDC issuer.|
+|`config.rbac.issuer`|string|Expected iss of verified JWT or OIDC credentials on the UI listener.|
+|`config.rbac.admins`|[]string|Platform administrators identified by immutable subject (sub). Keep the admin port private.|
 |`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
 |`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
 |`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|
@@ -487,8 +490,12 @@
 |`binds[].listeners[].routes[].policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`binds[].listeners[].routes[].policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`binds[].listeners[].routes[].policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`binds[].listeners[].routes[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`binds[].listeners[].routes[].policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].key`|string|API key value to accept.|
+|`binds[].listeners[].routes[].policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`binds[].listeners[].routes[].policies.apiKey.keys[].scope.organization`|string||
+|`binds[].listeners[].routes[].policies.apiKey.keys[].scope.workspace`|string||
+|`binds[].listeners[].routes[].policies.apiKey.keys[].scope.user`|string||
 |`binds[].listeners[].routes[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -1630,8 +1637,12 @@
 |`binds[].listeners[].policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`binds[].listeners[].policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`binds[].listeners[].policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`binds[].listeners[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`binds[].listeners[].policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`binds[].listeners[].policies.apiKey.keys[].key`|string|API key value to accept.|
+|`binds[].listeners[].policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`binds[].listeners[].policies.apiKey.keys[].scope.organization`|string||
+|`binds[].listeners[].policies.apiKey.keys[].scope.workspace`|string||
+|`binds[].listeners[].policies.apiKey.keys[].scope.user`|string||
 |`binds[].listeners[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`binds[].listeners[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`binds[].listeners[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -2135,8 +2146,12 @@
 |`policies[].policy.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`policies[].policy.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`policies[].policy.apiKey`|object|Authenticate incoming requests with API keys.|
-|`policies[].policy.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`policies[].policy.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`policies[].policy.apiKey.keys[].key`|string|API key value to accept.|
+|`policies[].policy.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`policies[].policy.apiKey.keys[].scope.organization`|string||
+|`policies[].policy.apiKey.keys[].scope.workspace`|string||
+|`policies[].policy.apiKey.keys[].scope.user`|string||
 |`policies[].policy.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`policies[].policy.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`policies[].policy.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -3307,8 +3322,12 @@
 |`routeGroups[].routes[].policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`routeGroups[].routes[].policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`routeGroups[].routes[].policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`routeGroups[].routes[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`routeGroups[].routes[].policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`routeGroups[].routes[].policies.apiKey.keys[].key`|string|API key value to accept.|
+|`routeGroups[].routes[].policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`routeGroups[].routes[].policies.apiKey.keys[].scope.organization`|string||
+|`routeGroups[].routes[].policies.apiKey.keys[].scope.workspace`|string||
+|`routeGroups[].routes[].policies.apiKey.keys[].scope.user`|string||
 |`routeGroups[].routes[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`routeGroups[].routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`routeGroups[].routes[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -4410,8 +4429,12 @@
 |`gateways.*.listeners[].basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`gateways.*.listeners[].basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`gateways.*.listeners[].apiKey`|object|Authenticate incoming requests with API keys.|
-|`gateways.*.listeners[].apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`gateways.*.listeners[].apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`gateways.*.listeners[].apiKey.keys[].key`|string|API key value to accept.|
+|`gateways.*.listeners[].apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`gateways.*.listeners[].apiKey.keys[].scope.organization`|string||
+|`gateways.*.listeners[].apiKey.keys[].scope.workspace`|string||
+|`gateways.*.listeners[].apiKey.keys[].scope.user`|string||
 |`gateways.*.listeners[].apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`gateways.*.listeners[].apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`gateways.*.listeners[].apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -4827,8 +4850,12 @@
 |`gateways.*.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`gateways.*.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`gateways.*.apiKey`|object|Authenticate incoming requests with API keys.|
-|`gateways.*.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`gateways.*.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`gateways.*.apiKey.keys[].key`|string|API key value to accept.|
+|`gateways.*.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`gateways.*.apiKey.keys[].scope.organization`|string||
+|`gateways.*.apiKey.keys[].scope.workspace`|string||
+|`gateways.*.apiKey.keys[].scope.user`|string||
 |`gateways.*.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`gateways.*.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`gateways.*.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -5159,8 +5186,12 @@
 |`routes[].policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`routes[].policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`routes[].policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`routes[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`routes[].policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`routes[].policies.apiKey.keys[].key`|string|API key value to accept.|
+|`routes[].policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`routes[].policies.apiKey.keys[].scope.organization`|string||
+|`routes[].policies.apiKey.keys[].scope.workspace`|string||
+|`routes[].policies.apiKey.keys[].scope.user`|string||
 |`routes[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`routes[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -6329,6 +6360,16 @@
 |`llm.virtualModels[].routing.callout.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`llm.virtualModels[].routing.callout.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
 |`llm.policies`|object|policies defines policies for handling incoming requests, before a model is selected|
+|`llm.policies.tenancy`|object|Enforce organization, workspace and user model grants. Requires strict local API keys<br>with a scope. Global API keys are not accepted on this LLM router.|
+|`llm.policies.tenancy.organizations`|[]object|Organizations with independent workspace and user memberships.|
+|`llm.policies.tenancy.organizations[].id`|string||
+|`llm.policies.tenancy.organizations[].allowedModels`|[]string|Maximum model access across this organization. Supports allowedModels patterns.|
+|`llm.policies.tenancy.organizations[].workspaces`|[]object||
+|`llm.policies.tenancy.organizations[].workspaces[].id`|string||
+|`llm.policies.tenancy.organizations[].workspaces[].allowedModels`|[]string|Model patterns within the organization's allowance.|
+|`llm.policies.tenancy.organizations[].workspaces[].users`|[]object||
+|`llm.policies.tenancy.organizations[].workspaces[].users[].id`|string||
+|`llm.policies.tenancy.organizations[].workspaces[].users[].allowedModels`|[]string|Explicit public model names. Wildcards are not accepted. An empty list revokes model access.|
 |`llm.policies.oidc`|object|Authenticate browser requests with OIDC authorization code flow.|
 |`llm.policies.oidc.issuer`|string|Issuer used for discovery and ID token validation.|
 |`llm.policies.oidc.discovery`|object|Optional discovery document override. If omitted, discovery uses<br>`${issuer}/.well-known/openid-configuration`.|
@@ -6547,8 +6588,12 @@
 |`llm.policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`llm.policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`llm.policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`llm.policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`llm.policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`llm.policies.apiKey.keys[].key`|string|API key value to accept.|
+|`llm.policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`llm.policies.apiKey.keys[].scope.organization`|string||
+|`llm.policies.apiKey.keys[].scope.workspace`|string||
+|`llm.policies.apiKey.keys[].scope.user`|string||
 |`llm.policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`llm.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`llm.policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -6943,8 +6988,12 @@
 |`mcp.policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`mcp.policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`mcp.policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`mcp.policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`mcp.policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`mcp.policies.apiKey.keys[].key`|string|API key value to accept.|
+|`mcp.policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`mcp.policies.apiKey.keys[].scope.organization`|string||
+|`mcp.policies.apiKey.keys[].scope.workspace`|string||
+|`mcp.policies.apiKey.keys[].scope.user`|string||
 |`mcp.policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`mcp.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`mcp.policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -7489,8 +7538,12 @@
 |`mcp.endpoints[].policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`mcp.endpoints[].policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`mcp.endpoints[].policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`mcp.endpoints[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`mcp.endpoints[].policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`mcp.endpoints[].policies.apiKey.keys[].key`|string|API key value to accept.|
+|`mcp.endpoints[].policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`mcp.endpoints[].policies.apiKey.keys[].scope.organization`|string||
+|`mcp.endpoints[].policies.apiKey.keys[].scope.workspace`|string||
+|`mcp.endpoints[].policies.apiKey.keys[].scope.user`|string||
 |`mcp.endpoints[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`mcp.endpoints[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`mcp.endpoints[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -7700,8 +7753,12 @@
 |`mcp.endpoints[].policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`mcp.endpoints[].policies.delay`|object|Inject artificial latency before forwarding requests.|
 |`mcp.endpoints[].policies.delay.duration`|string|Artificial latency injected before the request is forwarded to the backend. Either a duration<br>string such as `2s`, or a CEL expression evaluated against the request that returns a duration<br>(e.g. `duration("500ms")`) or a number interpreted as milliseconds (e.g.<br>`random() < 0.1 ? 500 : 0` for probabilistic delay, or `int(random() * 500)` for jitter). A<br>non-positive result injects no delay.|
-|`apiKeys`|[]object|apiKeys are accepted by every `apiKey` policy, in addition to the keys the policy lists.<br>Defining keys alone does not enable authentication.<br>Each key must be distinct from the keys listed in individual policies.<br>When `ui.policies.apiKey` is enabled, these keys also authenticate to the UI and its config API.<br>Use `ui.policies.authorization` to restrict access.|
+|`apiKeys`|[]object|apiKeys are accepted alongside policy-specific keys, except on LLM routers with `llm.policies.tenancy`.<br>Defining keys alone does not enable authentication.<br>Each key must be distinct from the keys listed in individual policies.<br>When `ui.policies.apiKey` is enabled, these keys also authenticate to the UI and its config API.<br>Use `ui.policies.authorization` to restrict access.|
 |`apiKeys[].key`|string|API key value to accept.|
+|`apiKeys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`apiKeys[].scope.organization`|string||
+|`apiKeys[].scope.workspace`|string||
+|`apiKeys[].scope.user`|string||
 |`apiKeys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`apiKeys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`apiKeys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
@@ -7875,8 +7932,12 @@
 |`ui.policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
 |`ui.policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`ui.policies.apiKey`|object|Authenticate incoming requests with API keys.|
-|`ui.policies.apiKey.keys`|[]object|API keys that are accepted by this policy, in addition to the top-level `apiKeys`.|
+|`ui.policies.apiKey.keys`|[]object|Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.|
 |`ui.policies.apiKey.keys[].key`|string|API key value to accept.|
+|`ui.policies.apiKey.keys[].scope`|object|Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.|
+|`ui.policies.apiKey.keys[].scope.organization`|string||
+|`ui.policies.apiKey.keys[].scope.workspace`|string||
+|`ui.policies.apiKey.keys[].scope.user`|string||
 |`ui.policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
 |`ui.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`ui.policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|

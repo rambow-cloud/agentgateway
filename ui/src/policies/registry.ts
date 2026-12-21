@@ -77,6 +77,7 @@ export const policyUi: Partial<
 	>
 > = {
 	accessLog: { title: 'Access logs', icon: ScrollText, customEditor: 'accessLog' },
+	tenancy: { title: 'Tenant model access', icon: ShieldUser },
 	apiKey: { title: 'API keys', icon: KeyRound, customEditor: 'apiKey' },
 	authorization: {
 		title: 'Authorization',

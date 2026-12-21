@@ -109,7 +109,7 @@
       ]
     },
     "apiKeys": {
-      "description": "apiKeys are accepted by every `apiKey` policy, in addition to the keys the policy lists.\nDefining keys alone does not enable authentication.\nEach key must be distinct from the keys listed in individual policies.\nWhen `ui.policies.apiKey` is enabled, these keys also authenticate to the UI and its config API.\nUse `ui.policies.authorization` to restrict access.",
+      "description": "apiKeys are accepted alongside policy-specific keys, except on LLM routers with `llm.policies.tenancy`.\nDefining keys alone does not enable authentication.\nEach key must be distinct from the keys listed in individual policies.\nWhen `ui.policies.apiKey` is enabled, these keys also authenticate to the UI and its config API.\nUse `ui.policies.authorization` to restrict access.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/LocalAPIKey"
@@ -183,6 +183,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawStorageConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rbac": {
+          "description": "Enable scoped Standalone management. Requires hybrid storage and a trusted UI JWT/OIDC issuer.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagementRbac"
             },
             {
               "type": "null"
@@ -1087,6 +1098,27 @@
           "type": "string",
           "const": "readOnly"
         }
+      ]
+    },
+    "ManagementRbac": {
+      "type": "object",
+      "properties": {
+        "issuer": {
+          "description": "Expected iss of verified JWT or OIDC credentials on the UI listener.",
+          "type": "string"
+        },
+        "admins": {
+          "description": "Platform administrators identified by immutable subject (sub). Keep the admin port private.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "issuer"
       ]
     },
     "FileAccess": {
@@ -8330,7 +8362,7 @@
       "type": "object",
       "properties": {
         "keys": {
-          "description": "API keys that are accepted by this policy, in addition to the top-level `apiKeys`.",
+          "description": "Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/LocalAPIKey"
@@ -8362,6 +8394,18 @@
             "key": {
               "description": "API key value to accept.",
               "$ref": "#/$defs/APIKey"
+            },
+            "scope": {
+              "description": "Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TenantScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "metadata": {
               "description": "Optional metadata attached to requests authenticated with this key."
@@ -8397,6 +8441,18 @@
               "description": "SHA-256 hash of an API key value to accept, in `sha256:<hex>` format.",
               "$ref": "#/$defs/APIKeyHash"
             },
+            "scope": {
+              "description": "Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TenantScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "metadata": {
               "description": "Optional metadata attached to requests authenticated with this key."
             },
@@ -8428,6 +8484,26 @@
     },
     "APIKey": {
       "type": "string"
+    },
+    "TenantScope": {
+      "type": "object",
+      "properties": {
+        "organization": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "organization",
+        "workspace",
+        "user"
+      ]
     },
     "Budget": {
       "description": "A named budget attached to a standalone API key.\n\nUsage is charged after an LLM response when the provider reports the tokens or cost required by\nthe configured unit. Requests with unavailable usage are logged but cannot be charged or blocked\nretroactively.",
@@ -15092,6 +15168,17 @@
     "LocalLLMPolicy": {
       "type": "object",
       "properties": {
+        "tenancy": {
+          "description": "Enforce organization, workspace and user model grants. Requires strict local API keys\nwith a scope. Global API keys are not accepted on this LLM router.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LLMTenancy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "oidc": {
           "description": "Authenticate browser requests with OIDC authorization code flow.",
           "anyOf": [
@@ -15269,6 +15356,96 @@
         }
       },
       "additionalProperties": false
+    },
+    "LLMTenancy": {
+      "type": "object",
+      "properties": {
+        "organizations": {
+          "description": "Organizations with independent workspace and user memberships.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TenantOrganization"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "organizations"
+      ]
+    },
+    "TenantOrganization": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "allowedModels": {
+          "description": "Maximum model access across this organization. Supports allowedModels patterns.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TenantWorkspace"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "allowedModels",
+        "workspaces"
+      ]
+    },
+    "TenantWorkspace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "allowedModels": {
+          "description": "Model patterns within the organization's allowance.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "users": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TenantUser"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "allowedModels",
+        "users"
+      ]
+    },
+    "TenantUser": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "allowedModels": {
+          "description": "Explicit public model names. Wildcards are not accepted. An empty list revokes model access.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "allowedModels"
+      ]
     },
     "LocalSimpleMcpConfig": {
       "type": "object",
@@ -15736,6 +15913,10 @@
     },
     "llm.policy": {
       "anyOf": [
+        {
+          "$ref": "#/$defs/LocalLLMPolicy/properties/tenancy",
+          "title": "tenancy"
+        },
         {
           "$ref": "#/$defs/LocalLLMPolicy/properties/oidc",
           "title": "oidc"

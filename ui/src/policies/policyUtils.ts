@@ -50,6 +50,7 @@ export function policySummary(
 		return [oidc.clientId, oidc.issuer].filter(Boolean).join(', ') || 'Browser login configured';
 	}
 	if (key === 'apiKey') {
+		if (policies?.tenancy) return 'Scoped LLM keys only, strict';
 		const apiKey = value as { keys?: unknown[]; mode?: string };
 		return `Global keys${apiKey.keys?.length ? ` + ${apiKey.keys.length} local` : ''}, ${apiKey.mode ?? 'optional'}`;
 	}

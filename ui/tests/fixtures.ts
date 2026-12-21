@@ -578,6 +578,11 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 	const mcpUrls: string[] = [];
 	const mcpHeaders: Array<Record<string, string>> = [];
 	let configStoreMode: 'file' | 'hybrid' = 'file';
+	let access: {
+		configReadOnly?: boolean;
+		fileReadOnly?: boolean;
+		access?: { subject: string | null; platformAdmin: boolean };
+	} = {};
 
 	await page.route('**/api/runtime', async route => {
 		await json(route, {
@@ -588,7 +593,7 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 				buildProfile: 'test',
 				buildTarget: 'test'
 			},
-			ui: { gatewayMode: 'standalone', configStoreMode },
+			ui: { gatewayMode: 'standalone', configStoreMode, ...access },
 			config: {
 				llm: Boolean(config.llm),
 				mcp: Boolean(config.mcp),
@@ -883,7 +888,8 @@ ${Array.from({ length: 24 }, (_, index) => `/workspace/path-${index + 1}`).join(
 
 	return {
 		/** Reports hybrid storage in /api/runtime; the config flags still follow the mocked config. */
-		useHybridStore() {
+		useHybridStore(options: typeof access = {}) {
+			access = options;
 			configStoreMode = 'hybrid';
 		},
 		postedConfigs,

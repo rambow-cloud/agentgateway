@@ -42,6 +42,7 @@ pub mod management;
 pub mod mcp;
 pub mod parse;
 pub mod proxy;
+pub mod rbac;
 pub mod resource_manager;
 pub mod serdes;
 pub mod state_manager;
@@ -177,6 +178,8 @@ pub struct RawConfig {
 	database: Option<database::DatabaseConfig>,
 	/// Controls whether UI-managed configuration is written to the config file or a DB overlay.
 	storage: Option<RawStorageConfig>,
+	/// Enable scoped Standalone management. Requires hybrid storage and a trusted UI JWT/OIDC issuer.
+	rbac: Option<rbac::ManagementRbac>,
 	/// Restricts which resource files configuration API validation and xDS backend TLS may use.
 	/// The longest matching prefix wins. A tie goes to `deny`.
 	file_access: Option<resource_manager::FileAccess>,
@@ -822,6 +825,7 @@ pub struct Config {
 	pub logging: crate::telemetry::log::Config,
 	pub database: Option<database::DatabaseConfig>,
 	pub storage: StorageConfig,
+	pub rbac: Option<rbac::ManagementRbac>,
 	pub file_access: resource_manager::FileAccess,
 	#[serde_as(as = "Vec<serde_with::DisplayFromStr>")]
 	pub sensitive_headers: Vec<::http::HeaderName>,
@@ -864,6 +868,16 @@ pub struct ModelCatalogConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageConfig {
 	pub mode: ConfigStoreMode,
+	/// Block admin mutations while still consuming the configured database overlay.
+	pub ui_read_only: bool,
+	/// The file baseline is managed externally, even on a database writer.
+	pub file_read_only: bool,
+}
+
+impl StorageConfig {
+	pub fn is_read_only(&self) -> bool {
+		self.mode == ConfigStoreMode::ReadOnly || self.ui_read_only
+	}
 }
 
 type ReloadWaiters = Vec<tokio::sync::oneshot::Sender<Result<(), String>>>;
@@ -878,6 +892,8 @@ pub struct ConfigReloadStatus {
 
 #[derive(Debug, Default)]
 struct ConfigReloadState {
+	/// Generation of the database snapshot used by the last successful reload.
+	applied_database_generation: Option<i64>,
 	config: Option<types::local::RuntimeConfigInfo>,
 	last_error: Option<String>,
 }
@@ -888,9 +904,14 @@ impl ConfigReloadStatus {
 		self.state.read().unwrap().last_error.clone()
 	}
 
-	fn record_success(&self, config: types::local::RuntimeConfigInfo) {
+	fn record_success(
+		&self,
+		config: types::local::RuntimeConfigInfo,
+		applied_database_generation: Option<i64>,
+	) {
 		*self.state.write().unwrap() = ConfigReloadState {
 			config: Some(config),
+			applied_database_generation,
 			last_error: None,
 		};
 	}

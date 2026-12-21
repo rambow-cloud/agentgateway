@@ -70,11 +70,16 @@ export function keyDisplay(key: VirtualApiKey) {
 	return typeof hint === 'string' && hint ? hint : '****';
 }
 
+export function scopeLabel(scope: NonNullable<VirtualApiKey['scope']>) {
+	return [scope.organization, scope.workspace, scope.user].join(' / ');
+}
+
 export function keyLabel(key: VirtualApiKey) {
 	const metadata = metadataRecord(key.metadata);
 	const name =
 		typeof metadata.name === 'string' && metadata.name.trim() ? metadata.name.trim() : '';
-	return name ? `${name} (${keyDisplay(key)})` : keyDisplay(key);
+	const label = name ? `${name} (${keyDisplay(key)})` : keyDisplay(key);
+	return key.scope ? `${scopeLabel(key.scope)} · ${label}` : label;
 }
 
 function metadataRecord(value: unknown): Record<string, unknown> {

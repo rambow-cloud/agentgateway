@@ -616,6 +616,112 @@ pub(in crate::tests) async fn setup_local_llm_config(yaml: &str) -> TestBind {
 	t
 }
 
+#[rstest::rstest]
+#[case::dedicated("llm:\n  port: 0")]
+#[case::attached("gateways:\n  default:\n    port: 0\nllm:\n  gateways: default")]
+#[tokio::test]
+async fn llm_tenancy_isolates_organizations_workspaces_and_users(#[case] listener: &str) {
+	let mock = body_mock(llm_body!("response/completions/basic.json")).await;
+	let config = r#"
+apiKeys:
+- key: global
+LISTENER
+  discovery: disabled
+  policies:
+    tenancy:
+      organizations:
+      - id: acme
+        allowedModels: ["public/*"]
+        workspaces:
+        - id: dev
+          allowedModels: ["public/a", "public/b", "private/c"]
+          users:
+          - {id: alice, allowedModels: ["public/a", "public/ops", "private/c"]}
+          - {id: bob, allowedModels: ["public/b"]}
+        - id: ops
+          allowedModels: ["public/ops"]
+          users:
+          - {id: alice, allowedModels: ["public/a", "public/ops"]}
+      - id: other
+        allowedModels: ["private/*"]
+        workspaces:
+        - id: dev
+          allowedModels: ["*"]
+          users:
+          - {id: alice, allowedModels: ["private/c", "public/a"]}
+    apiKey:
+      mode: strict
+      keys:
+      - key: alice-dev
+        scope: {organization: acme, workspace: dev, user: alice}
+      - key: bob-dev
+        scope: {organization: acme, workspace: dev, user: bob}
+      - key: alice-ops
+        scope: {organization: acme, workspace: ops, user: alice}
+      - key: other-dev
+        scope: {organization: other, workspace: dev, user: alice}
+  models:
+  - name: "*"
+    provider: openAI
+    params:
+      baseUrl: http://MOCK/v1
+"#
+	.replace("LISTENER", listener)
+	.replace("MOCK", &mock.address().to_string());
+	let t = setup_local_llm_config(&config).await;
+	let io = t.serve_http(strng::literal!("bind/0"));
+	let memberships = [
+		("alice-dev", "public/a"),
+		("bob-dev", "public/b"),
+		("alice-ops", "public/ops"),
+		("other-dev", "private/c"),
+	];
+	for (key, allowed) in memberships {
+		let bearer = format!("Bearer {key}");
+		let headers = [
+			("authorization", bearer.as_str()),
+			("x-organization", "other"),
+			("x-workspace", "ops"),
+			("x-user", "bob"),
+		];
+		assert_eq!(list_models(io.clone(), &headers).await, [allowed]);
+		let detail = send_request_headers(
+			io.clone(),
+			Method::GET,
+			"http://lo/v1/models/private%2Fc",
+			&headers,
+		)
+		.await;
+		assert_eq!(
+			detail.status(),
+			if allowed == "private/c" {
+				StatusCode::OK
+			} else {
+				StatusCode::NOT_FOUND
+			}
+		);
+		let _ = read_body_raw(detail.into_body()).await;
+		for (_, model) in memberships {
+			let response = send_completions_with_model(io.clone(), model, &headers).await;
+			let expected = if model == allowed {
+				StatusCode::OK
+			} else {
+				StatusCode::FORBIDDEN
+			};
+			assert_eq!(response.status(), expected, "{key} -> {model}");
+			let _ = read_body_raw(response.into_body()).await;
+		}
+	}
+	for headers in [vec![], vec![("authorization", "Bearer global")]] {
+		let response = send_completions_with_model(io.clone(), "public/a", &headers).await;
+		assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	}
+	assert_eq!(
+		mock.received_requests().await.unwrap().len(),
+		memberships.len()
+	);
+}
+
 #[tokio::test]
 async fn llm_api_key_allowed_models_filters_discovery_and_requests() {
 	let mock = body_mock(llm_body!("response/completions/basic.json")).await;

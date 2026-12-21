@@ -1,0 +1,690 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+	Alert,
+	Button,
+	Form,
+	Input,
+	Modal,
+	Select,
+	Space,
+	Table,
+	Tabs,
+	Tag,
+	Typography
+} from 'antd';
+import { Plus, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+
+import {
+	type Binding,
+	type Change,
+	changeDirectory,
+	type Directory,
+	getDirectory,
+	type Organization,
+	type Place,
+	type Role,
+	type Scope,
+	type User,
+	type Workspace
+} from '@/api/accessApi';
+import { ApiError } from '@/api/base';
+import type { RuntimeInfo } from '@/api/runtimeApi';
+import { PageHeader, Panel } from '@/components/Primitives';
+import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
+
+type Editor =
+	| { kind: 'user'; value?: User }
+	| { kind: 'organization'; value?: Organization }
+	| { kind: 'workspace'; organization: string; value?: Workspace }
+	| { kind: 'membership'; place: Place; value?: Binding }
+	| { kind: 'key'; scope: Scope }
+	| { kind: 'remove'; label: string; change: Change };
+
+const roles: Record<Role, string> = {
+	workspaceAdmin: 'Workspace admin',
+	developer: 'Developer',
+	viewer: 'Viewer'
+};
+const required = [{ required: true, whitespace: true }];
+const samePlace = (a: Place, b: Place) =>
+	a.organization === b.organization && a.workspace === b.workspace;
+const placeId = (place: Place) => JSON.stringify([place.organization, place.workspace]);
+const scopeId = (scope: Scope) => JSON.stringify([scope.organization, scope.workspace, scope.user]);
+const scopeName = (s: Scope) => [s.organization, s.workspace, s.user].join(' / ');
+const models = (values: string[]) =>
+	values.length ? (
+		values.map(v => <Tag key={v}>{v}</Tag>)
+	) : (
+		<Typography.Text type="secondary">None</Typography.Text>
+	);
+const option = (u: User) => ({
+	label: u.name === u.id ? u.id : `${u.name} (${u.id})`,
+	value: u.id
+});
+
+export function AccessPage() {
+	const runtime = useRuntimeInfo({ watchAccess: true });
+	const access = runtime.data?.ui.access;
+	if (runtime.isPending) return null;
+	if (runtime.isError) return <Alert type="error" message={runtime.error.message} />;
+	if (!access)
+		return (
+			<Alert
+				type="info"
+				message="Enable config.rbac with Standalone hybrid storage to manage access."
+			/>
+		);
+	// Remount on an account switch so pending callbacks, drafts and plaintext
+	// keys from the previous session cannot be rendered for its successor.
+	return (
+		<DirectoryPage
+			key={JSON.stringify([access.subject, access.platformAdmin])}
+			access={access}
+			readOnly={!!runtime.data.ui.configReadOnly}
+		/>
+	);
+}
+
+function DirectoryPage({
+	access,
+	readOnly
+}: {
+	access: NonNullable<RuntimeInfo['ui']['access']>;
+	readOnly: boolean;
+}) {
+	const client = useQueryClient();
+	const [editor, setEditor] = useState<{ form: Editor; generation: number }>();
+	const [secret, setSecret] = useState<string>();
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState<string>();
+	const [filter, setFilter] = useState<string>();
+	const [tab, setTab] = useState('organizations');
+	const query = useQuery({
+		queryKey: ['accessDirectory', access?.subject, access?.platformAdmin],
+		queryFn: async () => {
+			const directory = await getDirectory();
+			if (
+				directory.principal.subject !== access.subject ||
+				directory.principal.platformAdmin !== access.platformAdmin
+			) {
+				void client.invalidateQueries({ queryKey: ['runtime'] });
+				throw new Error('The signed-in account changed. Refreshing access…');
+			}
+			return directory;
+		},
+		retry: false,
+		refetchInterval: editor ? false : 10000,
+		refetchOnWindowFocus: !editor,
+		gcTime: 0
+	});
+	const data = query.data;
+	if (query.error)
+		return (
+			<Alert
+				type="error"
+				message={query.error.message}
+				action={<Button onClick={() => query.refetch()}>Retry</Button>}
+			/>
+		);
+	if (!data) return <Table loading columns={[]} />;
+	const p = data.permissions;
+	const managedOrgs = new Set(p.manageWorkspaces);
+	const managedPlaces = new Set(p.manageMembers.map(placeId));
+	const editable = new Set(p.editBindings.map(scopeId));
+	const issuable = new Set(p.issueKeys.map(scopeId));
+	const counts = new Map<string, number>();
+	for (const w of data.workspaces)
+		counts.set(w.organization, (counts.get(w.organization) ?? 0) + 1);
+	const writable = !readOnly;
+	const platform = p.manageOrganizations && writable;
+	const selected = data.organizations.some(o => o.id === filter) ? filter : undefined;
+	const matches = (id: string) => !selected || selected === id;
+	const open = (form: Editor) => {
+		setError(undefined);
+		setEditor({ form, generation: data.generation });
+	};
+	const remove = (label: string, change: Change) => (
+		<Button type="link" danger onClick={() => open({ kind: 'remove', label, change })}>
+			{change.action === 'revokeKey' ? 'Revoke' : 'Remove'}
+		</Button>
+	);
+	const edit = (form: Editor) => (
+		<Button type="link" onClick={() => open(form)}>
+			Edit
+		</Button>
+	);
+	async function save(change: Change) {
+		if (!editor || saving) return;
+		setSaving(true);
+		setError(undefined);
+		try {
+			const saved = await changeDirectory(change, editor.generation, access.subject);
+			setEditor(undefined);
+			if (saved.key) setSecret(saved.key);
+			await invalidateConfigViews(client);
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+			if (e instanceof ApiError && [403, 409, 412].includes(e.status)) {
+				setEditor(undefined);
+				await invalidateConfigViews(client);
+			}
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	return (
+		<div className="page-stack">
+			<PageHeader
+				title="Organizations & access"
+				description="Assign management roles and model access separately. Each personal key belongs to one workspace membership."
+				actions={
+					<Space wrap>
+						<Tag>{access.platformAdmin ? 'Platform admin' : access.subject}</Tag>
+						<Button
+							icon={<RefreshCw size={15} />}
+							loading={query.isFetching}
+							onClick={() => query.refetch()}
+						>
+							Refresh
+						</Button>
+					</Space>
+				}
+			/>
+			{error && !editor && (
+				<Alert type="error" message={error} closable onClose={() => setError(undefined)} />
+			)}
+			<Panel>
+				<Space wrap>
+					{tab !== 'users' && (
+						<Select
+							aria-label="Filter organizations"
+							style={{ minWidth: 220 }}
+							placeholder="All organizations"
+							allowClear
+							options={data.organizations.map(option)}
+							value={selected}
+							onChange={setFilter}
+						/>
+					)}
+					<Typography.Text type="secondary">Revision {data.generation}</Typography.Text>
+				</Space>
+				<Tabs
+					activeKey={tab}
+					onChange={setTab}
+					tabBarExtraContent={
+						platform &&
+						(tab === 'users' ? (
+							<Button
+								type="primary"
+								icon={<Plus size={16} />}
+								onClick={() => open({ kind: 'user' })}
+							>
+								Add user
+							</Button>
+						) : tab === 'organizations' ? (
+							<Button
+								type="primary"
+								icon={<Plus size={16} />}
+								onClick={() => open({ kind: 'organization' })}
+							>
+								Add organization
+							</Button>
+						) : null)
+					}
+					items={[
+						{
+							key: 'organizations',
+							label: 'Organizations',
+							children: (
+								<Table
+									rowKey="id"
+									scroll={{ x: true }}
+									dataSource={data.organizations.filter(o => matches(o.id))}
+									locale={{
+										emptyText: platform
+											? 'Add users and an organization to get started.'
+											: 'No organizations assigned.'
+									}}
+									columns={[
+										{
+											title: 'Organization',
+											render: (_, o) => (
+												<>
+													<strong>{o.name}</strong> · {o.id}
+												</>
+											)
+										},
+										{ title: 'Model limits', dataIndex: 'allowedModels', render: models },
+										{
+											title: 'Administrators',
+											render: (_, o) =>
+												managedOrgs.has(o.id) ? o.admins.join(', ') || 'None' : '—'
+										},
+										{
+											title: 'Workspaces',
+											render: (_, o) => counts.get(o.id) ?? 0
+										},
+										{
+											render: (_, o) =>
+												writable && (
+													<Space wrap>
+														{managedOrgs.has(o.id) && (
+															<Button
+																onClick={() => open({ kind: 'workspace', organization: o.id })}
+															>
+																Add workspace
+															</Button>
+														)}
+														{platform && edit({ kind: 'organization', value: o })}
+														{platform && remove(o.id, { action: 'removeOrganization', id: o.id })}
+													</Space>
+												)
+										}
+									]}
+								/>
+							)
+						},
+						{
+							key: 'workspaces',
+							label: 'Workspaces',
+							children: (
+								<Table
+									rowKey={w => JSON.stringify([w.organization, w.id])}
+									scroll={{ x: true }}
+									dataSource={data.workspaces.filter(w => matches(w.organization))}
+									locale={{
+										emptyText:
+											'No workspaces. Organization administrators can add one from Organizations.'
+									}}
+									columns={[
+										{ title: 'Organization', dataIndex: 'organization' },
+										{
+											title: 'Workspace',
+											render: (_, w) => (
+												<>
+													<strong>{w.name}</strong> · {w.id}
+												</>
+											)
+										},
+										{ title: 'Model limits', dataIndex: 'allowedModels', render: models },
+										{
+											render: (_, w) => {
+												const place = { organization: w.organization, workspace: w.id };
+												const manage = managedOrgs.has(w.organization);
+												return (
+													writable && (
+														<Space wrap>
+															{managedPlaces.has(placeId(place)) && (
+																<Button onClick={() => open({ kind: 'membership', place })}>
+																	Add member
+																</Button>
+															)}
+															{manage &&
+																edit({ kind: 'workspace', organization: w.organization, value: w })}
+															{manage &&
+																remove(`${w.organization} / ${w.id}`, {
+																	action: 'removeWorkspace',
+																	organization: w.organization,
+																	id: w.id
+																})}
+														</Space>
+													)
+												);
+											}
+										}
+									]}
+								/>
+							)
+						},
+						{
+							key: 'users',
+							label: 'Users',
+							children: (
+								<Table
+									rowKey="id"
+									scroll={{ x: true }}
+									dataSource={data.users}
+									columns={[
+										{ title: 'Name', dataIndex: 'name' },
+										{ title: 'Identity subject', dataIndex: 'id' },
+										{
+											render: (_, u) =>
+												platform && (
+													<Space>
+														{edit({ kind: 'user', value: u })}
+														{remove(u.id, { action: 'removeUser', id: u.id })}
+													</Space>
+												)
+										}
+									]}
+								/>
+							)
+						},
+						{
+							key: 'memberships',
+							label: 'Memberships',
+							children: (
+								<Table
+									rowKey={b => JSON.stringify(b.scope)}
+									scroll={{ x: true }}
+									dataSource={data.bindings.filter(b => matches(b.scope.organization))}
+									locale={{ emptyText: 'No memberships. Add a member from Workspaces.' }}
+									columns={[
+										{
+											title: 'Organization / workspace / user',
+											render: (_, b) => scopeName(b.scope)
+										},
+										{ title: 'Role', render: (_, b) => roles[b.role] },
+										{ title: 'Requested models', dataIndex: 'allowedModels', render: models },
+										{
+											render: (_, b) => {
+												const manage = editable.has(scopeId(b.scope));
+												return (
+													writable && (
+														<Space wrap>
+															{issuable.has(scopeId(b.scope)) && (
+																<Button onClick={() => open({ kind: 'key', scope: b.scope })}>
+																	Issue key
+																</Button>
+															)}
+															{manage && edit({ kind: 'membership', place: b.scope, value: b })}
+															{manage &&
+																remove(scopeName(b.scope), {
+																	action: 'removeBinding',
+																	scope: b.scope
+																})}
+														</Space>
+													)
+												);
+											}
+										}
+									]}
+								/>
+							)
+						},
+						{
+							key: 'keys',
+							label: 'Personal keys',
+							children: (
+								<Table
+									rowKey="id"
+									scroll={{ x: true }}
+									dataSource={data.keys.filter(k => matches(k.scope.organization))}
+									locale={{ emptyText: 'No managed keys. Issue a personal key from Memberships.' }}
+									columns={[
+										{ title: 'Name', dataIndex: 'name' },
+										{
+											title: 'Organization / workspace / user',
+											render: (_, k) => scopeName(k.scope)
+										},
+										{ title: 'Key ID', dataIndex: 'id' },
+										{
+											render: (_, k) =>
+												writable &&
+												remove(`${scopeName(k.scope)} · ${k.name} (${k.id})`, {
+													action: 'revokeKey',
+													id: k.id
+												})
+										}
+									]}
+								/>
+							)
+						}
+					]}
+				/>
+			</Panel>
+			{editor && (
+				<AccessEditor
+					editor={editor.form}
+					self={access.platformAdmin ? null : access.subject}
+					data={data}
+					saving={saving}
+					error={error}
+					save={save}
+					close={() => {
+						setEditor(undefined);
+						setError(undefined);
+					}}
+				/>
+			)}
+			{secret && (
+				<Modal
+					open
+					title="Copy your personal key"
+					footer={
+						<Button type="primary" onClick={() => setSecret(undefined)}>
+							Done
+						</Button>
+					}
+					onCancel={() => setSecret(undefined)}
+				>
+					<p>This key is shown only once. Store it in a safe place.</p>
+					<Typography.Paragraph copyable code>
+						{secret}
+					</Typography.Paragraph>
+				</Modal>
+			)}
+		</div>
+	);
+}
+
+type Fields = {
+	name: string;
+	id: string;
+	admins?: string[];
+	members?: string[];
+	allowedModels?: string[];
+	role: Role;
+	user: string;
+};
+function AccessEditor({
+	editor: e,
+	self,
+	data,
+	saving,
+	error,
+	save,
+	close
+}: {
+	editor: Editor;
+	self: string | null;
+	data: Directory;
+	saving: boolean;
+	error?: string;
+	save: (c: Change) => void;
+	close: () => void;
+}) {
+	const [form] = Form.useForm<Fields>();
+	const existing = 'value' in e && !!e.value;
+	const org =
+		e.kind === 'membership'
+			? data.organizations.find(o => o.id === e.place.organization)
+			: undefined;
+	const manage = org && data.permissions.manageWorkspaces.includes(org.id);
+	const users = data.users.map(option);
+	const eligible = new Set([...(org?.members ?? []), ...(org?.admins ?? [])]);
+	const assigned = new Set(
+		e.kind === 'membership'
+			? data.bindings.filter(b => samePlace(b.scope, e.place)).map(b => b.scope.user)
+			: []
+	);
+	const title =
+		e.kind === 'remove'
+			? e.change.action === 'revokeKey'
+				? 'Revoke key'
+				: 'Remove'
+			: e.kind === 'key'
+				? 'Issue key'
+				: (existing ? 'Edit ' : 'Add ') + e.kind;
+	const submit = (fields: Fields) => {
+		const { name, id, allowedModels = [], admins = [], members = [], user, role } = fields;
+		switch (e.kind) {
+			case 'user':
+				return save({ action: 'saveUser', value: { id, name } });
+			case 'organization':
+				return save({
+					action: 'saveOrganization',
+					value: { id, name, allowedModels, admins, members }
+				});
+			case 'workspace':
+				return save({
+					action: 'saveWorkspace',
+					value: { id, name, organization: e.organization, allowedModels }
+				});
+			case 'membership':
+				return save({
+					action: 'saveBinding',
+					value: { scope: { ...e.place, user }, role, allowedModels }
+				});
+			case 'key':
+				return save({ action: 'issueKey', name, scope: e.scope });
+			case 'remove':
+				return save(e.change);
+		}
+	};
+	const initial =
+		e.kind === 'membership'
+			? {
+					role: e.value?.role ?? 'viewer',
+					allowedModels: e.value?.allowedModels,
+					user: e.value?.scope.user
+				}
+			: 'value' in e
+				? e.value
+				: {};
+	return (
+		<Modal
+			open
+			title={title}
+			confirmLoading={saving}
+			okText={e.kind === 'remove' || e.kind === 'key' ? title : 'Save'}
+			okButtonProps={{ danger: e.kind === 'remove' }}
+			onOk={() => form.submit()}
+			onCancel={() => !saving && close()}
+		>
+			{error && <Alert type="error" message={error} />}
+			<Form
+				form={form}
+				layout="vertical"
+				initialValues={initial}
+				onFinish={submit}
+				disabled={saving}
+			>
+				{e.kind === 'remove' && (
+					<p>
+						{title} <strong>{e.label}</strong>?
+					</p>
+				)}
+				{e.kind === 'key' && <p>{scopeName(e.scope)}</p>}
+				{e.kind === 'workspace' && <p>Organization · {e.organization}</p>}
+				{(e.kind === 'user' || e.kind === 'organization' || e.kind === 'workspace') && (
+					<Form.Item
+						name="id"
+						label={e.kind === 'user' ? 'Identity subject (sub)' : 'ID'}
+						rules={[
+							...required,
+							{
+								validator: (_, id) => {
+									const duplicate =
+										e.kind === 'user'
+											? data.users.some(u => u.id === id)
+											: e.kind === 'organization'
+												? data.organizations.some(o => o.id === id)
+												: data.workspaces.some(
+														w => w.organization === e.organization && w.id === id
+													);
+									return !existing && duplicate
+										? Promise.reject(new Error('This ID already exists.'))
+										: Promise.resolve();
+								}
+							}
+						]}
+					>
+						<Input disabled={existing} maxLength={256} />
+					</Form.Item>
+				)}
+				{e.kind !== 'membership' && e.kind !== 'remove' && (
+					<Form.Item label="Name" name="name" rules={required}>
+						<Input maxLength={e.kind === 'key' ? 128 : 256} />
+					</Form.Item>
+				)}
+				{e.kind === 'organization' && (
+					<>
+						<Form.Item name="admins" label="Organization administrators">
+							<Select mode="multiple" options={users} />
+						</Form.Item>
+						<Form.Item
+							name="members"
+							label="Eligible members"
+							extra="Add users here before assigning workspace roles."
+						>
+							<Select mode="multiple" options={users} />
+						</Form.Item>
+					</>
+				)}
+				{e.kind === 'membership' && (
+					<>
+						<p>
+							{e.place.organization} / {e.place.workspace}
+						</p>
+						<Form.Item
+							name="user"
+							label="Member subject"
+							rules={[
+								...required,
+								{
+									validator: (_, user) =>
+										!existing && assigned.has(user)
+											? Promise.reject(new Error('Edit the existing membership instead.'))
+											: Promise.resolve()
+								}
+							]}
+						>
+							{manage ? (
+								<Select
+									disabled={existing}
+									options={users.filter(
+										u =>
+											eligible.has(u.value) &&
+											(existing || (u.value !== self && !assigned.has(u.value)))
+									)}
+								/>
+							) : (
+								<Input
+									disabled={existing}
+									placeholder="Subject of an eligible organization member"
+								/>
+							)}
+						</Form.Item>
+						<Form.Item name="role" label="Management role" rules={required}>
+							<Select
+								options={Object.entries(roles)
+									.filter(([r]) => manage || r !== 'workspaceAdmin')
+									.map(([value, label]) => ({ value, label }))}
+							/>
+						</Form.Item>
+					</>
+				)}
+				{(e.kind === 'organization' || e.kind === 'workspace' || e.kind === 'membership') && (
+					<Form.Item
+						name="allowedModels"
+						label="Allowed models"
+						extra={
+							e.kind === 'membership'
+								? 'Enter exact names. Both organization and workspace limits apply. Empty denies access.'
+								: 'Enter model names or patterns such as team/*. Empty denies access.'
+						}
+					>
+						<Select
+							mode="tags"
+							tokenSeparators={[',']}
+							placeholder="Type a model and press Enter"
+						/>
+					</Form.Item>
+				)}
+			</Form>
+		</Modal>
+	);
+}

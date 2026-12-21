@@ -18,6 +18,11 @@ The local configuration will translate into a shared (with [XDS](#xds-configurat
 In some cases, the IR and the local configuration are identical. In other cases, there are trivial re-mappings to make the usage more ergonomic.
 Others are more broad differences, allow things like fetching JWKS from URLs, or creating a backend + policy with a simple expression like `host: https://example.com`.
 
+[Standalone RBAC](../examples/standalone-rbac/README.md) combines a file-owned trust configuration with a database-managed directory.
+Enable it with `config.rbac` and hybrid storage. Each management request checks the caller against a fresh directory snapshot.
+The LLM router loads model grants with the keys from the same database generation. A management role change and revocation of a model grant are separate operations.
+See [tenant configuration in the admin UI](tenant-configuration.md) for the policy write path, reload behavior and browser cache.
+
 ## XDS Configuration
 
 **XDS configuration** allows the proxy to be configured by a remote control plane. 
