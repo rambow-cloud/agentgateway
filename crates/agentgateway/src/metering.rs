@@ -118,6 +118,13 @@ fn nanos(amount: Decimal) -> Option<i64> {
 		.to_i64()
 }
 
+// Some providers deserialize an empty usage object to all zero counters.
+// Treat the ambiguous all-zero case as unknown. A nonzero monetary charge
+// is independent evidence (e.g. page- or duration-priced requests).
+fn measured_cost(cost: Option<Decimal>, tokens: Option<i64>) -> Option<i64> {
+	nanos(cost.filter(|v| !v.is_zero() || tokens.is_some_and(|v| v > 0))?)
+}
+
 impl Meter {
 	pub(crate) fn new(
 		config: Settings,
@@ -343,7 +350,8 @@ impl Capture {
 				l.total_tokens
 					.or_else(|| l.input_tokens?.checked_add(l.output_tokens?))
 			})
-			.and_then(|t| i64::try_from(t).ok());
+			.and_then(|t| i64::try_from(t).ok())
+			.filter(|t| *t > 0);
 		self.event.attempts.push(Attempt {
 			attempt: id,
 			catalog: self.catalog.clone(),
@@ -363,11 +371,7 @@ impl Capture {
 			input: llm.and_then(|l| l.input_tokens),
 			output: llm.and_then(|l| l.output_tokens),
 			tokens,
-			// Some catalog projections default absent counters to zero.
-			// Do not treat missing provider usage as a free request.
-			nanos: llm
-				.filter(|_| tokens.is_some())
-				.and_then(|l| nanos(l.cost.as_ref()?.total())),
+			nanos: measured_cost(llm.and_then(|l| Some(l.cost.as_ref()?.total())), tokens),
 		});
 	}
 	pub(crate) fn finish(mut self) {
@@ -480,4 +484,21 @@ async fn deliver(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
 	budget::settle(&mut tx, event).await?;
 	tx.commit().await?;
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	#[test]
+	fn independent_counters_and_cost() {
+		let per_page = Decimal::new(5, 3);
+		assert_eq!(
+			measured_cost(Some(per_page * Decimal::from(4)), None),
+			Some(20_000_000)
+		);
+		assert_eq!(measured_cost(Some(Decimal::ZERO), None), None);
+		assert_eq!(measured_cost(Some(Decimal::ZERO), Some(0)), None);
+		assert_eq!(measured_cost(Some(Decimal::ZERO), Some(42)), Some(0));
+		assert_eq!(measured_cost(None, Some(42)), None);
+	}
 }

@@ -77,7 +77,9 @@ class Model(BaseHTTPRequestHandler):
                 }
             ],
         }
-        if not self.missing:
+        if self.missing == "empty":
+            reply["usage"] = {}
+        elif not self.missing:
             reply["usage"] = {
                 "prompt_tokens": 6,
                 "completion_tokens": 4,
@@ -375,7 +377,7 @@ ui:
             print(
                 "Outage recovery, cross-gateway replay and alert deduplication verified"
             )
-            Model.missing = True
+            Model.missing = "empty"
             run(r)
             eventually(lambda: count() == 3)
             assert read()["statement"]["totals"]["unknown"] >= 1
@@ -541,13 +543,19 @@ ui:
                 },
             )
             key = write("issueKey", scope=scope, name="stream")["key"]
+            Model.missing = True
+            run(w)
+            eventually(lambda: count() == 7)
+            assert db.execute(
+                "SELECT tokens,supplier_nanos FROM agw_charges WHERE event_id IN (SELECT id FROM agw_usage_events WHERE organization='b')"
+            ).fetchall() == [(None, None)]
             Model.missing = False
             Model.retry = True
             run(w)
-            eventually(lambda: count() == 8)
+            eventually(lambda: count() == 9)
             assert db.execute(
                 "SELECT count(distinct event_id),sum(tokens) FROM agw_charges WHERE event_id IN (SELECT id FROM agw_usage_events WHERE organization='b')"
-            ).fetchone() == (1, 10)
+            ).fetchone() == (2, 10)
             with urlopen(
                 Request(
                     f"http://127.0.0.1:{w.llm}/v1/chat/completions",
@@ -566,7 +574,7 @@ ui:
                 timeout=10,
             ) as resp:
                 assert resp.readline().startswith(b"data:")
-            eventually(lambda: count() == 9)
+            eventually(lambda: count() == 10)
             streamed = db.execute(
                 "SELECT interrupted,streaming FROM agw_charges WHERE event_id IN (SELECT id FROM agw_usage_events WHERE organization='b') AND streaming"
             ).fetchall()

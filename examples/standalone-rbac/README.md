@@ -403,7 +403,9 @@ overflow and outstanding reservations. A Block rule rejects insufficient funds
 with HTTP 429. Audit rules keep reporting above the limit. Both require a
 healthy database at admission and fail closed when it is unavailable. A missing
 price or usage consumes the corresponding Block reservation and is flagged
-unknown. Audit counts known amounts and records unknown attempts. Alerts are
+unknown. Empty usage and all-zero token counters are conservatively treated
+as missing. Nonzero charges for pages or audio remain billable even without
+token counters. Audit counts known amounts and records unknown attempts. Alerts are
 unique per threshold and calendar month in Team budgets. Set the reservation
 to the maximum plausible cost across retries and enforce model output limits.
 Actual supplier spend can exceed the reserved amount. Excess remains visible
