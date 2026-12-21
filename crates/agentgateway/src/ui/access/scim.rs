@@ -46,7 +46,7 @@ fn resource(
 			.find(|u| u.id == *sub)
 			.ok_or_else(missing)?;
 		json!({"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":sub,"displayName":user.name,
-            "active":org.members.contains(sub)&&!dir.suspended.contains(sub)})
+            "active":org.members.contains(sub)})
 	} else {
 		let group = dir
 			.groups
@@ -84,7 +84,9 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 			("replace" | "add", "active" | "displayName") => current[path] = value.clone(),
 			("replace" | "add", "") => {
 				for (name, v) in value.as_object().ok_or_else(invalid)? {
-					if !matches!(name.as_str(), "active" | "displayName" | "members") {
+					if !matches!(name.as_str(), "active" | "displayName" | "members")
+						|| (action == "add" && name == "members")
+					{
 						return Err(invalid());
 					}
 					current[name] = v.clone();
@@ -136,9 +138,10 @@ fn sync_user(
 	}
 	let delete = method == Method::DELETE;
 	let active = !delete
-		&& body
-			.get("active")
-			.map_or(Ok(true), |v| v.as_bool().ok_or_else(invalid))?;
+		&& body.get("active").map_or(
+			Ok(method == Method::POST || organization.members.contains(sub)),
+			|v| v.as_bool().ok_or_else(invalid),
+		)?;
 	if !delete {
 		if body["userName"] != sub.as_str() || body.get("members").is_some() {
 			return Err(invalid());
@@ -162,8 +165,8 @@ fn sync_user(
 	}
 	let org = &mut dir.organizations[org];
 	if active {
-		require(!dir.suspended.contains(sub))?;
 		if !org.members.contains(sub) {
+			require(!dir.suspended.contains(sub))?;
 			org.members.push(sub.clone());
 		}
 	} else {
@@ -407,7 +410,31 @@ pub(in crate::ui) async fn serve(
 		dir.provisioned.push(entry.clone());
 		entry
 	};
-	audit::target("scim", &target.kind, &entry.id, &entry.organization, "");
+	let action = match method {
+		Method::POST => "scimCreate",
+		Method::DELETE => "scimDelete",
+		_ if user => match data["active"].as_bool() {
+			Some(false)
+				if entry
+					.subject
+					.as_ref()
+					.is_some_and(|sub| dir.organizations[index].members.contains(sub)) =>
+			{
+				"scimDeactivate"
+			},
+			Some(true)
+				if entry
+					.subject
+					.as_ref()
+					.is_some_and(|sub| !dir.organizations[index].members.contains(sub)) =>
+			{
+				"scimActivate"
+			},
+			_ => "scimUpdateUser",
+		},
+		_ => "scimUpdateGroup",
+	};
+	audit::target(action, &target.kind, &entry.id, &entry.organization, "");
 	if user {
 		sync_user(&mut dir, index, &entry, &data, &method)?;
 	} else {
@@ -418,6 +445,12 @@ pub(in crate::ui) async fn serve(
 	}
 	dir.validate().map_err(|_| invalid())?;
 	let revoked = orphan_keys(&dir, &snap, &target.organization);
+	audit::summary(format!(
+		"{} {}. Revoke {} keys",
+		method,
+		action,
+		revoked.len()
+	));
 	let version = commit(
 		&app,
 		&who,

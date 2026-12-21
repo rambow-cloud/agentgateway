@@ -341,6 +341,15 @@ ui:
         key = write("issueKey", user="scim-dev", scope=scope("scim-dev"), name="test")
         eventually(lambda: r.generation() == key["generation"])
         assert r.models(key["key"]) == ["team/fast"]
+        no_path = dict(Operations=[dict(op="add", value=dict(members=[]))])
+        request(port, group_url, "PATCH", no_path, 400, **service)
+        write("suspendUser", id="scim-dev")
+        rename = dict(Operations=[dict(op="replace", path="displayName", value="New")])
+        assert request(port, user_url, "PATCH", rename, **service)["active"]
+        request(port, endpoint, status=403, **auth("scim-dev"))
+        resumed = write("resumeUser", id="scim-dev")
+        eventually(lambda: r.generation() == resumed["generation"])
+        assert r.models(key["key"]) == ["team/fast"]
         remove = dict(Operations=[dict(op="remove", path=f'members[value eq "{uid}"]')])
         request(port, group_url + WAIT, "PATCH", remove, **service)
         assert not get()["keys"]
@@ -350,7 +359,13 @@ ui:
         request(port, user_url, "PATCH", inactive, 412, **service, **{"If-Match": 'W/"0"'})
         assert not request(port, user_url, "PATCH", inactive, **service)["active"]
         assert not get("scim-dev")["bindings"]
+        assert not request(port, user_url, "PUT", person, **service)["active"]
         assert not request(port, group_url, **service)["members"]
+        assert any(u["id"] == "scim-dev" for u in get("owner")["users"])
+        sync_events = request(port, "/api/audit?actor=sync-a", **auth("auditor"))["events"]
+        assert {"scimDeactivate", "scimUpdateUser", "scimUpdateGroup"} <= {
+            e["action"] for e in sync_events if e["status"] == 200
+        }
         request(port, user_url, "DELETE", status=204, **service)
         request(port, group_url, "DELETE", status=204, **service)
         write("saveOrganization", value=original)

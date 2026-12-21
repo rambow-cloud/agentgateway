@@ -217,6 +217,13 @@ impl Principal {
 				});
 			}
 		}
+		subjects.extend(
+			dir
+				.provisioned
+				.iter()
+				.filter(|r| p.org_admin(&r.organization))
+				.filter_map(|r| r.subject.as_deref()),
+		);
 		let users: Vec<_> = dir
 			.users
 			.iter()
