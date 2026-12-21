@@ -155,6 +155,12 @@ pub(crate) struct Directory {
 	pub provisioned: Vec<Provisioned>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub pending: Vec<AccessRequest>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub reviews: Vec<AccessReview>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub exclusions: Vec<TenantScope>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub exits: Vec<Exit>,
 	// Derived grants must never be saved as direct memberships.
 	#[serde(skip)]
 	pub resolved: Option<Vec<Binding>>,
@@ -220,6 +226,23 @@ pub(crate) struct AccessRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccessReview {
+	pub binding: Binding,
+	pub reviewer: Option<String>,
+	pub reviewed_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Exit {
+	pub user: String,
+	pub idp: bool,
+	pub kubernetes: bool,
+	pub policies: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Binding {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,6 +313,25 @@ impl Directory {
 	}
 
 	pub fn validate(&mut self) -> anyhow::Result<()> {
+		self.resolve()?;
+		if !self.reviews.is_empty() {
+			let current: HashMap<_, _> = self
+				.resolved
+				.as_ref()
+				.unwrap_or(&self.bindings)
+				.iter()
+				.map(|b| (&b.scope, b))
+				.collect();
+			self.reviews.retain(|r| {
+				current
+					.get(&r.binding.scope)
+					.is_some_and(|b| *b == &r.binding)
+			});
+		}
+		Ok(())
+	}
+
+	fn resolve(&mut self) -> anyhow::Result<()> {
 		let mut users = HashSet::new();
 		for user in &self.users {
 			ensure!(
@@ -367,6 +409,7 @@ impl Directory {
 			.retain(|r| !bindings.contains(&r.binding.scope));
 		self.inherited.clear();
 		if self.groups.is_empty() {
+			self.exclusions.clear();
 			self.resolved = None;
 			return Ok(());
 		}
@@ -456,6 +499,15 @@ impl Directory {
 		self
 			.pending
 			.retain(|r| !self.inherited.contains(&r.binding.scope));
+		// A rejected inherited grant stays denied while any source still assigns it.
+		self.exclusions.retain(|s| self.inherited.contains(s));
+		for scope in &self.exclusions {
+			ensure!(
+				!bindings.contains(scope),
+				"Clear the review exclusion before granting direct access"
+			);
+			effective.swap_remove(scope);
+		}
 		self.resolved = Some(effective.into_values().collect());
 		Ok(())
 	}

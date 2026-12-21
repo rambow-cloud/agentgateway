@@ -44,7 +44,16 @@ export interface Group extends User {
 	members: string[];
 	grants: (Omit<Binding, 'scope'> & { workspace: string })[];
 }
+export interface Exit {
+	user: string;
+	idp: boolean;
+	kubernetes: boolean;
+	policies: boolean;
+}
 export interface Directory {
+	reviews?: { binding: Binding; reviewer: string | null; reviewedAt: number }[];
+	exclusions?: Scope[];
+	exits?: Exit[];
 	principal: { subject: string | null; platformAdmin: boolean };
 	generation: number;
 	users: (User & { suspended?: boolean; protectedAdmin?: boolean })[];
@@ -67,6 +76,9 @@ export interface Directory {
 }
 
 export type Change =
+	| { action: 'reviewAccess'; scope: Scope; keep: boolean }
+	| { action: 'restoreInheritance'; scope: Scope }
+	| { action: 'confirmExit'; value: Exit }
 	| { action: 'proposeAccess'; binding: Binding; invitation: boolean; hours?: number }
 	| { action: 'decideAccess'; id: string; accept: boolean }
 	| { action: 'saveGroup'; value: Group }

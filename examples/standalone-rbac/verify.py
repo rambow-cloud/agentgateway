@@ -308,6 +308,26 @@ ui:
         inherited = write("issueKey", user="dev", scope=scope("dev"), name="team")
         eventually(lambda: r.generation() == inherited["generation"])
         assert r.models(inherited["key"]) == ["team/fast"]
+        write("reviewAccess", user="dev", scope=scope("dev"), keep=True, status=403)
+        write("reviewAccess", user="owner", scope=scope("dev"), keep=True)
+        assert get("owner")["reviews"][0]["reviewer"] == "owner"
+        assert not get("dev")["reviews"]
+        changed = [dict(dept["grants"][0], role="viewer")]
+        write("saveGroup", user="owner", value=dict(dept, grants=changed))
+        assert not get("owner")["reviews"]
+        write("saveGroup", user="owner", value=dept)
+        denied = write("reviewAccess", user="owner", scope=scope("dev"), keep=False)
+        eventually(lambda: r.generation() == denied["generation"])
+        r.models(inherited["key"], 401)
+        assert get("owner")["exclusions"] == [scope("dev")]
+        assert not get("dev")["bindings"]
+        proposal = dict(scope=scope("dev"), role="developer", allowedModels=["team/fast"])
+        for actor, invite in [("dev", False), ("owner", True)]:
+            write("proposeAccess", user=actor, invitation=invite, binding=proposal, status=403)
+        write("restoreInheritance", user="dev", scope=scope("dev"), status=403)
+        write("restoreInheritance", user="owner", scope=scope("dev"))
+        assert not get()["keys"]
+        inherited = write("issueKey", user="dev", scope=scope("dev"), name="restored")
         removed = write("removeGroup", user="owner", organization="a", id="team")
         eventually(lambda: r.generation() == removed["generation"])
         r.models(inherited["key"], 401)
@@ -372,7 +392,6 @@ ui:
         assert not get()["provisioned"]
         print("Scoped SCIM provisioning, role preservation, retries and deactivation verified")
 
-        proposal = dict(scope=scope("dev"), role="developer", allowedModels=["team/fast"])
         write("proposeAccess", user="owner", invitation=True, binding=proposal, hours=8)
         invitation = get("dev")["pending"][0]["id"]
         write("decideAccess", user="owner", id=invitation, accept=True, status=403)
@@ -756,6 +775,13 @@ ui:
             and e["target"] == "joiner"
             for e in request(port, audit, **auth("auditor"))["events"]
         )
+        (checklist,) = state["exits"]
+        assert checklist["user"] == "joiner" and not get("owner")["exits"]
+        write("confirmExit", user="owner", value=checklist, status=403)
+        write("confirmExit", value=dict(checklist, idp=True))
+        write("resumeUser", id="joiner", status=403)
+        write("confirmExit", value=dict(checklist, idp=True, policies=True, kubernetes=True))
+        assert not get()["exits"]
         write("revokeKey", user="colleague", id=get("colleague")["keys"][0]["id"])
         print(
             "Atomic enrollment, suspension, cross-organization offboarding and audit verified"

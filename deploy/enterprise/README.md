@@ -184,3 +184,20 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
 在 **Workspaces → Invite** 填写收件人的身份 subject。平台管理员可以邀请新成员，组织管理员可邀请本组织已有人员。收件人用同一身份登录，在 **Requests** 核对角色、模型和时长后接受。邀请只在站内显示，不发送邮件。组织成员也可以在 **Requests → Request access** 输入组织和工作空间 ID 发起申请，等待另一位组织或平台管理员审批。七天未处理的邀请和申请自动失效。
 
 适用于尚未在目标工作空间获得角色的用户。选择 1 到 2160 小时的临时授权或留空授予长期访问。临时授权不与其他组授权叠加。所有副本需保持时钟同步。到期后，管理请求及个人密钥认证均检查时间，无需等待配置重载。已经开始的请求不会被中断。管理员在 **Memberships** 移除临时记录时会一并删除相关数据库密钥。重新授权前先清理已到期的记录。
+
+### Access reviews and offboarding
+
+Under **Organizations & access → Access reviews**, an organization or platform admin reviews
+other users’ workspace grants. Unreviewed grants and reviews at least 90 days old are marked
+**Due**. A role, model grant, model ceiling or expiry change clears the prior review.
+The due date is advisory. **Revoke** removes the direct assignment, blocks current group
+inheritance for that workspace and deletes its database keys in one transaction. The block
+ends when the last source disappears or an admin restores inheritance. Issue fresh keys
+after restoration. Remove file-managed keys in the source configuration before revocation.
+
+Platform admins use **Users → Offboard** to suspend the subject, remove internal assignments
+and revoke database keys across organizations. In **Access reviews**, confirm external cleanup
+after disabling the IdP account and sessions, removing Kubernetes role bindings and revoking
+independently managed credentials and traffic policies (including Operator resources).
+These are manual attestations recorded in the audit log. Complete all three before resuming
+an account. Completion itself never restores access.
