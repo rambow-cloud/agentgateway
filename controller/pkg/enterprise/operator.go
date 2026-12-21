@@ -10,10 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
-	_ "time/tzdata"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +24,8 @@ import (
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+
+	_ "time/tzdata"
 )
 
 const Group = "enterprise.agentgateway.dev"
@@ -140,6 +142,7 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 		return fields{}, "", "RoleNotGranted", nil
 	}
 	claims := fields{"namespace": o.Namespace, "route": p.GetName()}
+	personal := false
 	if ref := value(spec, "budgetRef"); ref != "" {
 		budget, err := o.reference(ctx, "budgets", ref)
 		if err != nil {
@@ -153,13 +156,14 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 		if _, err := time.LoadLocation(zone); err != nil || zone == "Local" {
 			return fields{}, "", "InvalidBudget", nil
 		}
+		personal = value(b, "scope") == "User"
 		claims["budget"] = fields{"name": ref, "limit": b["limit"], "reserve": b["reserve"], "timeZone": zone, "onBudgetExceeded": b["onBudgetExceeded"]}
 	}
 	data := fields{}
 	subjects, _, _ := unstructured.NestedSlice(binding.Object, "spec", "subjects")
 	// Bind the authorization rule to this exact credential set and budget.
 	// A different auth policy with the same role must not silently stand in.
-	encoded, err := json.Marshal([]any{p.GetUID(), spec, subjects, claims})
+	encoded, err := json.Marshal([]any{p.GetUID(), spec, subjects, claims, personal})
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -172,7 +176,16 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 			return fields{}, "", "DuplicateKey", nil
 		}
 		hashes[digest] = true
-		meta := fields{"agwBinding": revision, "virtualKey": name, "role": spec["role"], "agwNative": claims}
+		assignment := claims
+		if personal {
+			user := value(s, "user")
+			if user == "" {
+				return fields{}, "", "MissingBudgetUser", nil
+			}
+			assignment = maps.Clone(claims)
+			assignment["user"] = user
+		}
+		meta := fields{"agwBinding": revision, "virtualKey": name, "role": spec["role"], "agwNative": assignment}
 		entry, err := json.Marshal(fields{"keyHash": digest, "metadata": meta})
 		if err != nil {
 			return nil, "", "", err

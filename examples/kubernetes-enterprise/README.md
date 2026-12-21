@@ -60,7 +60,13 @@ management access.
 
 Costs and limits are attributed to the actual route namespace and route name.
 All routes referencing a budget in that namespace share the monthly limit.
-The subject is the virtual key name. Use a new budget name for changed limits.
+The default scope is `Namespace`. For personal limits, set the budget's
+`spec.scope: User` and assign the same stable `user` on each of a person's
+`spec.subjects` entries in the role binding. A missing user denies the binding.
+Only trusted provisioners should write these identities. The ledger uses this user
+instead of the virtual key name for personal budgets. Use a new budget name for
+changed limits. Follow the [ledger migration procedure](../standalone-rbac/OPERATIONS.md#personal-budgets-and-allocation),
+apply updated CRDs, upgrade gateways and the Operator, and only then create User budgets.
 The reservation and overage rules in the Standalone guide apply. A budgeted
 AI request without a metering backend fails closed. Deploy the new proxy
 before publishing any budgeted policy. Older proxies do not enforce the new

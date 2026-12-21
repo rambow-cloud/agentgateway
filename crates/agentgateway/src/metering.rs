@@ -182,7 +182,10 @@ impl Meter {
 		};
 		ensure!(self.issuer.is_empty(), "expected xDS metering mode");
 		let mut migrations = sqlx_macros::migrate!("./src/config_store/fleet_migrations");
-		migrations.migrations.to_mut().retain(|m| m.version == 2);
+		migrations
+			.migrations
+			.to_mut()
+			.retain(|m| matches!(m.version, 2 | 3));
 		migrations.dangerous_set_table_name("_agentgateway_xds_usage_migrations");
 		migrations.run(&pool).await?;
 		self.start_writer(pool).await
@@ -355,7 +358,9 @@ fn assignment_for_route(
 	route: &crate::types::agent::RouteName,
 ) -> Result<(TenantScope, Option<TeamBudget>), ProxyError> {
 	let spec = &meta["agwNative"];
-	let Some(user) = meta["virtualKey"]
+	let Some(user) = spec
+		.get("user")
+		.unwrap_or(&meta["virtualKey"])
 		.as_str()
 		.filter(|s| crate::rbac::valid(s))
 	else {
@@ -376,10 +381,11 @@ fn assignment_for_route(
 	let rule = if let Some(raw) = spec.get("budget") {
 		let mut raw = raw.clone();
 		let obj = raw.as_object_mut().ok_or(ProxyError::AuthorizationFailed)?;
-		obj.insert(
-			"subject".into(),
-			serde_json::json!({"organization":scope.organization}),
-		);
+		let mut subject = serde_json::json!({"organization":scope.organization});
+		if spec.get("user").is_some() {
+			subject["user"] = scope.user.clone().into();
+		}
+		obj.insert("subject".into(), subject);
 		let budget: TeamBudget =
 			serde_json::from_value(raw).map_err(|_| ProxyError::AuthorizationFailed)?;
 		budget::validate(std::slice::from_ref(&budget)).map_err(|_| ProxyError::AuthorizationFailed)?;
@@ -587,6 +593,10 @@ mod tests {
 		let (scope, b) = assignment_for_route(&meta, &route).unwrap();
 		assert_eq!(scope.user, "alice");
 		assert_eq!(b.unwrap().subject.organization, "red");
+		meta["agwNative"]["user"] = "staff".into();
+		let (scope, b) = assignment_for_route(&meta, &route).unwrap();
+		assert_eq!(scope.user, "staff");
+		assert_eq!(b.unwrap().subject.user.as_deref(), Some("staff"));
 		meta["agwNative"]["namespace"] = "blue".into();
 		assert!(assignment_for_route(&meta, &route).is_err());
 	}

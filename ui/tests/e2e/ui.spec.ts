@@ -3212,12 +3212,13 @@ test('Accounting retains historical organizations and scopes budget and CSV view
 					period: params.get('period'),
 					closedBy: params.get('organization') === 'archived' ? 'alice' : null,
 					totals,
-					groups: { workspace: { engineering: totals } },
+					groups: { workspace: { engineering: totals }, user: { alex: totals } },
 					lines: []
 				},
 				budgets: [
 					{
 						name: 'global',
+						user: 'alex',
 						workspace: '',
 						used: '10',
 						limit: '50',
@@ -3236,7 +3237,11 @@ test('Accounting retains historical organizations and scopes budget and CSV view
 	await page.goto('/accounting');
 	await expect(page.getByText('engineering', { exact: true })).toBeVisible();
 	await expect(page.getByText(/items have missing usage/)).toBeVisible();
-	await page.getByRole('tab', { name: 'Team budgets' }).click();
+	await page.getByRole('combobox', { name: 'Group by' }).click();
+	await page.getByText('User', { exact: true }).last().click();
+	await expect(page.getByRole('row').filter({ hasText: 'alex' })).toBeVisible();
+	await page.getByRole('tab', { name: 'Budgets', exact: true }).click();
+	await expect(page.getByRole('row').filter({ hasText: '10 / 50 Tokens' })).toContainText('alex');
 	await expect(page.getByText('10 / 50 Tokens')).toBeVisible();
 	await expect(page.getByText('20%', { exact: true })).toBeVisible();
 	await page.getByRole('combobox', { name: 'Organization' }).click();

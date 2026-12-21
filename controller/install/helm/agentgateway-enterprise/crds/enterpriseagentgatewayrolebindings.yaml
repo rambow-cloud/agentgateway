@@ -50,6 +50,7 @@ spec:
                   - keyHash
                   properties:
                     virtualKey: *id001
+                    user: *id001
                     keyHash:
                       type: string
                       pattern: ^sha256:[0-9a-f]{64}$

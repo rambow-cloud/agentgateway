@@ -34,6 +34,7 @@ type Line = {
 	attempt: number;
 	gateway: string;
 	workspace: string;
+	user?: string;
 	center: string;
 	model: string;
 	provider: string;
@@ -52,6 +53,7 @@ type Line = {
 };
 type Budget = {
 	workspace: string;
+	user?: string;
 	name: string;
 	used: string;
 	reserved: string;
@@ -182,7 +184,7 @@ function Ledger({ actor, writable }: { actor: string | null; writable: boolean }
 		<div className="page-stack">
 			<PageHeader
 				title="Usage & statements"
-				description="USD · UTC accounting months. Team budgets reset in their configured time zones."
+				description="USD · UTC accounting months. Monthly budgets reset in their configured time zones."
 				actions={
 					<Space wrap>
 						<Select
@@ -270,6 +272,7 @@ function Ledger({ actor, writable }: { actor: string | null; writable: boolean }
 											onChange={setDimension}
 											options={Object.entries({
 												workspace: 'Workspace',
+												user: 'User',
 												model: 'Model / tool',
 												costCenter: 'Cost center',
 												gateway: 'Gateway'
@@ -323,6 +326,7 @@ function Ledger({ actor, writable }: { actor: string | null; writable: boolean }
 													)
 												},
 												{ title: 'Workspace', dataIndex: 'workspace' },
+												{ title: 'User', dataIndex: 'user' },
 												{ title: 'Cost center', dataIndex: 'center' },
 												{ title: 'Gateway', dataIndex: 'gateway' },
 												{ title: 'Model / tool', render: (_, r) => r.model || r.reason },
@@ -343,7 +347,7 @@ function Ledger({ actor, writable }: { actor: string | null; writable: boolean }
 							},
 							{
 								key: 'budgets',
-								label: 'Team budgets',
+								label: 'Budgets',
 								children: (
 									<Panel>
 										<p>
@@ -351,12 +355,13 @@ function Ledger({ actor, writable }: { actor: string | null; writable: boolean }
 											usage above the internal cap.
 										</p>
 										<Table
-											rowKey={b => JSON.stringify([b.workspace, b.name])}
+											rowKey={b => JSON.stringify([b.workspace, b.user, b.name])}
 											scroll={{ x: true }}
 											dataSource={data.budgets}
 											columns={[
 												{ title: 'Budget', dataIndex: 'name' },
-												{ title: 'Scope', render: (_, b) => b.workspace || 'Whole organization' },
+												{ title: 'Workspace', render: (_, b) => b.workspace || 'All workspaces' },
+												{ title: 'User', render: (_, b) => b.user || 'All users' },
 												{ title: 'Time zone', dataIndex: 'zone' },
 												{ title: 'Mode', dataIndex: 'mode' },
 												{

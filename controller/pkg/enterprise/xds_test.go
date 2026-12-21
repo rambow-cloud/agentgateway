@@ -15,13 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agentgateway/agentgateway/api"
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"istio.io/istio/pilot/pkg/util/protoconv"
+
+	"github.com/agentgateway/agentgateway/api"
 )
 
 const resourceType = "type.googleapis.com/agentgateway.dev.resource.Resource"
@@ -105,7 +106,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		if r.Method == "GET" && r.URL.Path == "/probe" {
+		if r.Method == http.MethodGet && r.URL.Path == "/probe" {
 			_, _ = io.WriteString(w, "origin ready")
 			return
 		}
@@ -184,7 +185,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 			t.Fatal(err)
 		default:
 		}
-		req, err := http.NewRequestWithContext(ctx, "POST", "http://"+addr+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"test"}]}`))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"test"}]}`))
 		check(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -211,14 +212,14 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 	}
 	probe := func() {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr+"/probe", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/probe", nil)
 		check(t, err)
 		resp, err := http.DefaultClient.Do(req)
 		check(t, err)
 		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
 		check(t, err)
-		if resp.StatusCode != 200 || string(body) != "origin ready" {
+		if resp.StatusCode != http.StatusOK || string(body) != "origin ready" {
 			t.Fatalf("probe: HTTP %d %s", resp.StatusCode, body)
 		}
 	}

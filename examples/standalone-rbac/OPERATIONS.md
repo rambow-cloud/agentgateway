@@ -118,3 +118,29 @@ These short runs on local storage give a reproducible baseline. They exclude
 incident detection, operator response, remote transfers and production data
 volumes. Set service targets separately. Rehearse with representative data
 and failover infrastructure before assigning an availability commitment.
+
+### Personal budgets and allocation
+
+Add rules to the existing metering budgets in the gateway file on every replica.
+Use the immutable directory subject, never the display name or key name.
+
+```yaml
+- name: monthly
+  subject: {organization: engineering, workspace: search, user: alice}
+  limit: {unit: Tokens, amount: 100000}
+  reserve: 2048
+  timeZone: UTC
+  onBudgetExceeded: Block
+```
+
+Omit workspace for a per-user limit across that organization. All matching limits
+reserve together. Rotating or adding keys does not reset usage. Platform admins
+can group **Accounting → Reconciliation** by **User**, inspect workspace and user
+on line items, export CSV, and see each monthly bucket under **Budgets**.
+Unattributed adjustments remain unassigned. Closed statements from older versions
+retain their original totals without retrospective user attribution.
+
+Migration 0003 changes the monthly bucket uniqueness constraint in both Standalone
+and xDS ledgers. Drain all writers, back up the database and each outbox, then
+upgrade gateways together. Older writers cannot reserve against the new index.
+Roll back with the matching database and outbox backup before resuming traffic.

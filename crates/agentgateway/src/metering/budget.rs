@@ -33,6 +33,8 @@ pub struct BudgetSubject {
 	pub organization: String,
 	/// Omit to share one organization-wide limit across workspaces.
 	pub workspace: Option<String>,
+	/// Restrict this limit to one subject across all their keys.
+	pub user: Option<String>,
 }
 
 impl TeamBudget {
@@ -66,7 +68,13 @@ pub(super) fn validate(rules: &[TeamBudget]) -> anyhow::Result<()> {
 					.workspace
 					.as_deref()
 					.is_none_or(crate::rbac::valid)
-				&& names.insert((&b.subject.organization, &b.subject.workspace, &b.name))
+				&& b.subject.user.as_deref().is_none_or(crate::rbac::valid)
+				&& names.insert((
+					&b.subject.organization,
+					&b.subject.workspace,
+					&b.subject.user,
+					&b.name
+				))
 				&& b.thresholds.iter().all(|v| (1..=100).contains(v))
 				&& (1..=86400).contains(&b.timeout_seconds)
 				&& b.units(b.reserve)? <= b.units(b.limit.amount)?,
@@ -102,6 +110,11 @@ pub(super) async fn reserve(
 		.iter()
 		.filter(|b| {
 			b.subject.organization == scope.organization
+				&& b
+					.subject
+					.user
+					.as_ref()
+					.is_none_or(|user| user == &scope.user)
 				&& b
 					.subject
 					.workspace
@@ -183,13 +196,14 @@ async fn admit(
 		let amount = b.units(b.reserve)?;
 		let mode = b.on_budget_exceeded.as_str();
 		let unit = b.limit.unit.as_str();
-		let row=sqlx::query("INSERT INTO agw_team_months(organization,workspace,name,period,zone,unit,ceiling,mode)
-            VALUES($1,$2,$3,to_char(to_timestamp($8::bigint/1000.0) AT TIME ZONE $4,'YYYY-MM'),$4,$5,$6,$7)
-            ON CONFLICT(organization,workspace,name,period) DO UPDATE SET name=excluded.name
+		let row=sqlx::query("INSERT INTO agw_team_months(organization,workspace,name,period,zone,unit,ceiling,mode,principal)
+            VALUES($1,$2,$3,to_char(to_timestamp($8::bigint/1000.0) AT TIME ZONE $4,'YYYY-MM'),$4,$5,$6,$7,$9)
+            ON CONFLICT(organization,workspace,principal,name,period) DO UPDATE SET name=excluded.name
             WHERE agw_team_months.zone=excluded.zone AND agw_team_months.ceiling=excluded.ceiling AND agw_team_months.unit=excluded.unit AND agw_team_months.mode=excluded.mode
             RETURNING id, used, reserved, overflow")
             .bind(org).bind(b.subject.workspace.as_deref().unwrap_or("")).bind(&b.name).bind(&b.time_zone)
-            .bind(unit).bind(ceiling).bind(mode).bind(event.started_ms).fetch_one(&mut *tx).await?;
+            .bind(unit).bind(ceiling).bind(mode).bind(event.started_ms)
+            .bind(b.subject.user.as_deref().unwrap_or("")).fetch_one(&mut *tx).await?;
 		let bucket: i64 = row.get("id");
 		let inserted = sqlx::query(
 			"INSERT INTO agw_team_holds(event_id,bucket,amount,expires_at,thresholds)
@@ -307,6 +321,11 @@ mod tests {
 		.await?;
 		sqlx::raw_sql(include_str!(
 			"../config_store/fleet_migrations/0002_metering.sql"
+		))
+		.execute(&pool)
+		.await?;
+		sqlx::raw_sql(include_str!(
+			"../config_store/fleet_migrations/0003_personal_budgets.sql"
 		))
 		.execute(&pool)
 		.await?;
