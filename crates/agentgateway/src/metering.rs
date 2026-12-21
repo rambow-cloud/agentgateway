@@ -168,6 +168,27 @@ impl Meter {
 		let crate::database::DatabasePool::Postgres(pool) = store.pool() else {
 			anyhow::bail!("metering requires PostgreSQL")
 		};
+		self.start_writer(pool).await
+	}
+
+	/// The Gateway API controller owns configuration. Initialize only the
+	/// ledger migration in an independent runtime database, never Fleet/IAM.
+	pub async fn start_xds(
+		self: &Arc<Self>,
+		db: crate::database::DatabasePool,
+	) -> anyhow::Result<()> {
+		let crate::database::DatabasePool::Postgres(pool) = db else {
+			anyhow::bail!("xDS metering requires PostgreSQL")
+		};
+		ensure!(self.issuer.is_empty(), "expected xDS metering mode");
+		let mut migrations = sqlx_macros::migrate!("./src/config_store/fleet_migrations");
+		migrations.migrations.to_mut().retain(|m| m.version == 2);
+		migrations.dangerous_set_table_name("_agentgateway_xds_usage_migrations");
+		migrations.run(&pool).await?;
+		self.start_writer(pool).await
+	}
+
+	async fn start_writer(self: &Arc<Self>, pool: PgPool) -> anyhow::Result<()> {
 		let path = self.config.outbox.clone();
 		fs::create_dir_all(&path).await?;
 		let probe = path.join(format!(".check-{}", uuid::Uuid::new_v4()));
@@ -233,11 +254,36 @@ impl Meter {
 		.context("meter flush timed out")?
 	}
 
-	pub(crate) async fn begin_ai(&self, req: &::http::Extensions) -> Result<Capture, ProxyError> {
+	pub(crate) async fn begin_ai(
+		&self,
+		req: &::http::Extensions,
+		route: Option<&crate::types::agent::RouteName>,
+	) -> Result<Capture, ProxyError> {
 		let mut capture = self.capture(req, false)?;
-		if !self.config.budgets.is_empty() {
+		let native;
+		let rules = if self.issuer.is_empty() {
+			let assignment = req
+				.get::<crate::http::apikey::Claims>()
+				.map(|c| &c.metadata);
+			// Only a verified controller-owned key matching the selected route can
+			// select a namespace. Ignore arbitrary tenant metadata on other keys.
+			capture.event.scope = None;
+			if let Some(meta) = assignment.filter(|m| m.get("agwNative").is_some()) {
+				let (scope, rule) =
+					assignment_for_route(meta, route.ok_or(ProxyError::AuthorizationFailed)?)?;
+				capture.event.cost_center = scope.workspace.clone();
+				capture.event.scope = Some(scope);
+				native = rule;
+				native.as_slice()
+			} else {
+				&[][..]
+			}
+		} else {
+			self.config.budgets.as_slice()
+		};
+		if !rules.is_empty() {
 			let handle = self.handle.get().ok_or(ProxyError::MeteringUnavailable)?;
-			capture._lease = budget::reserve(&handle.pool, &capture.event, &self.config.budgets).await?;
+			capture._lease = budget::reserve(&handle.pool, &capture.event, rules).await?;
 		}
 		Ok(capture)
 	}
@@ -302,6 +348,46 @@ impl Meter {
 			_lease: None,
 		})
 	}
+}
+
+fn assignment_for_route(
+	meta: &serde_json::Value,
+	route: &crate::types::agent::RouteName,
+) -> Result<(TenantScope, Option<TeamBudget>), ProxyError> {
+	let spec = &meta["agwNative"];
+	let Some(user) = meta["virtualKey"]
+		.as_str()
+		.filter(|s| crate::rbac::valid(s))
+	else {
+		return Err(ProxyError::AuthorizationFailed);
+	};
+	if !crate::rbac::valid(&route.namespace)
+		|| !crate::rbac::valid(&route.name)
+		|| spec["namespace"].as_str() != Some(route.namespace.as_str())
+		|| spec["route"].as_str() != Some(route.name.as_str())
+	{
+		return Err(ProxyError::AuthorizationFailed);
+	}
+	let scope = TenantScope {
+		organization: route.namespace.to_string(),
+		workspace: route.name.to_string(),
+		user: user.into(),
+	};
+	let rule = if let Some(raw) = spec.get("budget") {
+		let mut raw = raw.clone();
+		let obj = raw.as_object_mut().ok_or(ProxyError::AuthorizationFailed)?;
+		obj.insert(
+			"subject".into(),
+			serde_json::json!({"organization":scope.organization}),
+		);
+		let budget: TeamBudget =
+			serde_json::from_value(raw).map_err(|_| ProxyError::AuthorizationFailed)?;
+		budget::validate(std::slice::from_ref(&budget)).map_err(|_| ProxyError::AuthorizationFailed)?;
+		Some(budget)
+	} else {
+		None
+	};
+	Ok((scope, rule))
 }
 
 impl Capture {
@@ -489,6 +575,22 @@ async fn deliver(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn namespace_bound_native_budget() {
+		let route = crate::types::agent::RouteName {
+			name: "chat".into(),
+			namespace: "red".into(),
+			rule_name: None,
+			kind: None,
+		};
+		let mut meta = serde_json::json!({"virtualKey":"alice","agwNative":{"namespace":"red","route":"chat","budget":{"name":"shared","limit":{"unit":"Tokens","amount":120.0},"reserve":20.0,"timeZone":"UTC","onBudgetExceeded":"Block"}}});
+		let (scope, b) = assignment_for_route(&meta, &route).unwrap();
+		assert_eq!(scope.user, "alice");
+		assert_eq!(b.unwrap().subject.organization, "red");
+		meta["agwNative"]["namespace"] = "blue".into();
+		assert!(assignment_for_route(&meta, &route).is_err());
+	}
+
 	#[test]
 	fn independent_counters_and_cost() {
 		let per_page = Decimal::new(5, 3);

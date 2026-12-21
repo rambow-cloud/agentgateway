@@ -1,0 +1,60 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: enterpriseagentgatewayrolebindings.enterprise.agentgateway.dev
+spec:
+  group: enterprise.agentgateway.dev
+  names:
+    kind: EnterpriseAgentgatewayRoleBinding
+    plural: enterpriseagentgatewayrolebindings
+    singular: enterpriseagentgatewayrolebinding
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - roles
+            - subjects
+            properties:
+              roles:
+                type: array
+                minItems: 1
+                maxItems: 64
+                items: &id001
+                  type: string
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                  maxLength: 63
+              subjects:
+                type: array
+                minItems: 1
+                maxItems: 64
+                items:
+                  type: object
+                  required:
+                  - virtualKey
+                  - keyHash
+                  properties:
+                    virtualKey: *id001
+                    keyHash:
+                      type: string
+                      pattern: ^sha256:[0-9a-f]{64}$
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+    subresources:
+      status: {}

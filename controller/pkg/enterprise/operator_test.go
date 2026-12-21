@@ -1,0 +1,264 @@
+package enterprise
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"istio.io/istio/pkg/kube/krt"
+	authn "k8s.io/api/authentication/v1"
+	core "k8s.io/api/core/v1"
+	rbac "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/agentgateway/agentgateway/api"
+	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	"github.com/agentgateway/agentgateway/controller/pkg/agentgateway/plugins"
+	"github.com/agentgateway/agentgateway/controller/pkg/utils/kubeutils"
+)
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func eventually(t *testing.T, f func() bool) {
+	t.Helper()
+	limit := time.Now().Add(15 * time.Second)
+	for time.Now().Before(limit) {
+		if f() {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	t.Fatal("operator did not converge")
+}
+
+const audience = "enterprise.agentgateway.dev"
+
+func TestNamespaceController(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("set KUBEBUILDER_ASSETS to run with kube-apiserver and etcd")
+	}
+	base := "../../install/helm"
+	env := envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(base, "agentgateway-enterprise/crds"), filepath.Join(base, "agentgateway-crds/files/crds")}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	check(t, err)
+	defer func() { check(t, env.Stop()) }()
+	cfg.QPS = 100
+	cfg.Burst = 150
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	kube, err := kubernetes.NewForConfig(cfg)
+	check(t, err)
+	client, err := dynamic.NewForConfig(cfg)
+	check(t, err)
+	ns := []string{"red", "blue"}
+	servers := map[string]*httptest.Server{}
+	for _, name := range ns {
+		_, err = kube.CoreV1().Namespaces().Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
+		check(t, err)
+		op := Operator{Client: client, Namespace: name}
+		go func() {
+			if err := op.Run(ctx); err != nil && ctx.Err() == nil {
+				t.Errorf("run %s: %v", name, err)
+			}
+		}()
+		server := httptest.NewServer(API{Operator: op, Reviews: kube, Audience: audience})
+		defer server.Close()
+		servers[name] = server
+	}
+	sa, err := kube.CoreV1().ServiceAccounts("red").Create(ctx, &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "manager"}}, metav1.CreateOptions{})
+	check(t, err)
+	token, err := kube.CoreV1().ServiceAccounts("red").CreateToken(ctx, sa.Name, &authn.TokenRequest{Spec: authn.TokenRequestSpec{Audiences: []string{audience}}}, metav1.CreateOptions{})
+	check(t, err)
+	call := func(ns, method, path, body, version string, status int) fields {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, servers[ns].URL+"/api/"+path, strings.NewReader(body))
+		check(t, err)
+		req.Header.Set("Authorization", "Bearer "+token.Status.Token)
+		req.Header.Set("If-Match", version)
+		res, err := http.DefaultClient.Do(req)
+		check(t, err)
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		check(t, err)
+		if res.StatusCode != status {
+			t.Fatalf("%s %s %s got %d want %d (%s)", ns, method, path, res.StatusCode, status, b)
+		}
+		var result fields
+		if status == 200 {
+			check(t, json.Unmarshal(b, &result))
+		}
+		return result
+	}
+	create := func(ns, kind, name, spec string) *object {
+		t.Helper()
+		obj := &object{}
+		check(t, json.Unmarshal([]byte(`{"apiVersion":"enterprise.agentgateway.dev/v1alpha1","kind":"EnterpriseAgentgateway`+kinds[kind]+`","metadata":{"name":"`+name+`","namespace":"`+ns+`"},"spec":`+spec+`}`), obj))
+		saved, err := client.Resource(resources[kind]).Namespace(ns).Create(ctx, obj, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
+		check(t, err)
+		return saved
+	}
+	permissions := []string{"get", "list", "create", "update", "delete"}
+	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{ObjectMeta: metav1.ObjectMeta{Name: "manager"}, Rules: []rbac.PolicyRule{{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions}}}, metav1.CreateOptions{})
+	check(t, err)
+	_, err = kube.RbacV1().RoleBindings("red").Create(ctx, &rbac.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "manager"}, Subjects: []rbac.Subject{{Kind: "ServiceAccount", Name: "manager", Namespace: "red"}}, RoleRef: rbac.RoleRef{Kind: "Role", APIGroup: rbac.GroupName, Name: "manager"}}, metav1.CreateOptions{})
+	check(t, err)
+	call("red", "GET", "policies", "", "", 403)
+	const budget = `{"limit":{"unit":"Tokens","amount":120},"reserve":20,"window":{"unit":"Month","alignment":"Calendar","timeZone":"UTC"},"onBudgetExceeded":"Block"}`
+	const policy = `{"roleBindingRef":"engineers","role":"developer","budgetRef":"shared"}`
+	for _, n := range ns {
+		create(n, "access", "manager", `{"subjects":[{"kind":"User","name":"system:serviceaccount:red:manager"}],"grants":[{"resource":"roles","verbs":["get","list","update","create","delete"]},{"resource":"policies","verbs":["get","list","update","create"]}]}`)
+		create(n, "budgets", "shared", budget)
+	}
+	call("blue", "GET", "policies", "", "", 403)
+	call("red", "POST", "access/self", `{"spec":{}}`, "", 403)
+	call("red", "POST", "policies/invalid", `{"spec":{"roleBindingRef":"blue/engineers","role":"developer"}}`, "", 400)
+	call("red", "POST", "policies/invalid", `{"spec":{"namespace":"blue","roleBindingRef":"engineers","role":"developer"}}`, "", 400)
+	hash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("test-virtual-key")))
+	role := `{"roles":["developer"],"subjects":[{"virtualKey":"alice","keyHash":"` + hash + `"}]}`
+	managed := create("red", "roles", "git", role)
+	call("red", "DELETE", "roles/git", "", managed.GetResourceVersion(), 403)
+	if os.Getenv("AGW_TEST_BROWSER") == "1" {
+		cmd := exec.CommandContext(ctx, "node", "browser.cjs", servers["red"].URL)
+		cmd.Stdin = strings.NewReader(token.Status.Token)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("UI: %v %s", err, strings.ReplaceAll(string(output), token.Status.Token, "[redacted]"))
+		}
+		t.Log("browser verified role CRUD, managed resources and RBAC denial")
+	}
+	create("blue", "roles", "engineers", strings.Replace(role, hash, "sha256:"+strings.Repeat("b", 64), 1))
+	create("blue", "policies", "chat", policy)
+	call("red", "POST", "policies/chat", `{"spec":`+policy+`}`, "", 200)
+	reason := func(name string) string {
+		obj, err := client.Resource(resources["policies"]).Namespace(name).Get(ctx, "chat", metav1.GetOptions{})
+		if err != nil {
+			return ""
+		}
+		cond, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+		if len(cond) != 1 {
+			return ""
+		}
+		return value(cond[0].(fields), "reason")
+	}
+	eventually(t, func() bool { return reason("red") == "MissingRoleBinding" && reason("blue") == "AwaitingAttachment" })
+	binding := call("red", "POST", "roles/engineers", `{"spec":`+role+`}`, "", 200)
+	eventually(t, func() bool { return reason("red") == "AwaitingAttachment" })
+	nativePolicy := func(n string) *object {
+		p, err := client.Resource(native).Namespace(n).Get(ctx, "agw-access-chat", metav1.GetOptions{})
+		check(t, err)
+		return p
+	}
+	var snapshots [][]*api.Policy
+	translate := func(n string) string {
+		t.Helper()
+		p := nativePolicy(n)
+		var typed agw.AgentgatewayPolicy
+		check(t, runtime.DefaultUnstructuredConverter.FromUnstructured(p.Object, &typed))
+		sec, err := kube.CoreV1().Secrets(n).Get(ctx, p.GetName(), metav1.GetOptions{})
+		check(t, err)
+		col := krt.NewStaticCollection[*core.Secret](nil, []*core.Secret{sec}, krt.WithName("enterprise-"+n), krt.WithStop(ctx.Done()))
+		policies, err := plugins.TranslatePolicyToAgw(plugins.PolicyCtx{Krt: krt.TestingDummyContext{}, Collections: &plugins.AgwCollections{Secrets: col}, CredentialResolver: kubeutils.NewSecretCredentialResolver(col)}, &typed)
+		check(t, err)
+		if n == "red" {
+			snapshots = append(snapshots, policies)
+		}
+		if len(policies) != 2 {
+			t.Fatalf("missing xDS policy: %v", policies)
+		}
+		for _, pol := range policies {
+			if auth := pol.GetTraffic().GetApiKeyAuth(); auth != nil {
+				if len(auth.ApiKeys) == 0 {
+					return ""
+				}
+				key := auth.ApiKeys[0]
+				claims := key.Metadata.AsMap()["agwNative"].(fields)
+				if claims["namespace"] != n || claims["budget"].(fields)["name"] != "shared" || key.Key != "" {
+					t.Fatal("invalid xDS scope")
+				}
+				return key.KeyHash
+			}
+		}
+		t.Fatal("missing API key policy")
+		return ""
+	}
+	if translate("red") != hash || translate("blue") == hash {
+		t.Fatal("credential scope mismatch")
+	}
+	// Feed the native controller's attachment condition back via its real status subresource.
+	p := nativePolicy("red")
+	setStatus := func(reason string, generation int64) {
+		p = nativePolicy("red")
+		cond := func(kind, reason string) fields {
+			return fields{"type": kind, "status": "True", "reason": reason, "observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339), "message": "test"}
+		}
+		p.Object["status"] = fields{"ancestors": []any{fields{
+			"ancestorRef":    fields{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "chat"},
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{cond("Attached", "Attached"), cond("Accepted", reason)},
+		}}}
+		_, err = client.Resource(native).Namespace("red").UpdateStatus(ctx, p, metav1.UpdateOptions{})
+		check(t, err)
+	}
+	setStatus("Valid", p.GetGeneration())
+	eventually(t, func() bool { return reason("red") == "Attached" })
+	setStatus("PartiallyValid", p.GetGeneration())
+	eventually(t, func() bool { return reason("red") == "AwaitingAttachment" })
+	setStatus("Valid", p.GetGeneration())
+	eventually(t, func() bool { return reason("red") == "Attached" })
+	setStatus("Valid", p.GetGeneration()-1)
+	eventually(t, func() bool { return reason("red") == "AwaitingAttachment" })
+	rv := binding["resourceVersion"].(string)
+	changed := call("red", "PUT", "roles/engineers", `{"spec":`+strings.Replace(role, "developer", "reader", 1)+`}`, rv, 200)
+	call("red", "DELETE", "roles/engineers", "", rv, 409)
+	eventually(t, func() bool { return reason("red") == "RoleNotGranted" })
+	if translate("red") != "" || translate("blue") == "" {
+		t.Fatal("revocation crossed namespace or retained old key")
+	}
+	call("red", "DELETE", "roles/engineers", "", changed["resourceVersion"].(string), 200)
+	eventually(t, func() bool { return reason("red") == "MissingRoleBinding" })
+	// A GitOps takeover of a native policy must leave its Secret untouched.
+	blue := nativePolicy("blue")
+	blue.SetAnnotations(map[string]string{Group + "/gitops": "true"})
+	_, err = client.Resource(native).Namespace("blue").Update(ctx, blue, metav1.UpdateOptions{})
+	check(t, err)
+	eventually(t, func() bool { return reason("blue") == "PolicyConflict" })
+	check(t, client.Resource(resources["roles"]).Namespace("blue").Delete(ctx, "engineers", metav1.DeleteOptions{}))
+	check(t, (Operator{Client: client, Namespace: "blue"}).reconcile(ctx))
+	if translate("blue") == "" {
+		t.Fatal("modified external credentials")
+	}
+	// If Secret deletion is blocked, a separate denial must still be published.
+	call("red", "POST", "roles/engineers", `{"spec":`+role+`}`, "", 200)
+	eventually(t, func() bool { return reason("red") == "AwaitingAttachment" })
+	sec, err := kube.CoreV1().Secrets("red").Get(ctx, "agw-access-chat", metav1.GetOptions{})
+	check(t, err)
+	immutable := true
+	sec.Immutable = &immutable
+	_, err = kube.CoreV1().Secrets("red").Update(ctx, sec, metav1.UpdateOptions{})
+	check(t, err)
+	check(t, client.Resource(resources["roles"]).Namespace("red").Delete(ctx, "engineers", metav1.DeleteOptions{}))
+	eventually(t, func() bool { return reason("red") == "CredentialConflict" })
+	matches, _, _ := unstructured.NestedStringSlice(nativePolicy("red").Object, "spec", "traffic", "authorization", "policy", "matchExpressions")
+	if len(matches) != 1 || matches[0] != "false" {
+		t.Fatal("failed to revoke immutable credentials")
+	}
+	exerciseProxy(t, snapshots[0], snapshots[1])
+}

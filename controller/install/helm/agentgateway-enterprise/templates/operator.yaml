@@ -1,0 +1,131 @@
+{{- $name := printf "%s-access" .Release.Name -}}
+{{- $review := printf "%s-%s" .Release.Namespace $name -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $review }}
+rules:
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["tokenreviews"]
+  verbs: ["create"]
+- apiGroups: ["authorization.k8s.io"]
+  resources: ["subjectaccessreviews"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $review }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $review }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+rules:
+- apiGroups: ["enterprise.agentgateway.dev"]
+  resources: ["enterpriseagentgatewayrbacpolicies"]
+  verbs: ["get","list"]
+- apiGroups: ["enterprise.agentgateway.dev"]
+  resources: ["enterpriseagentgatewaypolicies","enterpriseagentgatewayrolebindings","enterpriseagentgatewaybudgets"]
+  verbs: ["get","list","watch","create","update","delete"]
+- apiGroups: ["enterprise.agentgateway.dev"]
+  resources: ["enterpriseagentgatewaypolicies/status"]
+  verbs: ["update"]
+- apiGroups: ["agentgateway.dev"]
+  resources: ["agentgatewaypolicies"]
+  verbs: ["get","list","watch","create","update"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get","create","update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: enterprise
+        image: {{ required "image must identify a published companion image" .Values.image | quote }}
+        args:
+        - {{ printf "--audience=%s" .Values.audience | quote }}
+        {{- if .Values.tlsSecret }}
+        - --tls-dir=/var/run/tls
+        ports:
+        - name: https
+          containerPort: 8443
+        volumeMounts:
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        {{- end }}
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          {{- toYaml .Values.resources | nindent 10 }}
+      {{- if .Values.tlsSecret }}
+      volumes:
+      - name: tls
+        secret:
+          secretName: {{ .Values.tlsSecret | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+  - port: 443
+    targetPort: https
+    name: https
+{{- end }}

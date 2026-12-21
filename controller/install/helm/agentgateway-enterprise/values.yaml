@@ -1,0 +1,11 @@
+# Build and publish the companion binary to your registry first.
+image: ""
+audience: enterprise.agentgateway.dev
+# Without a TLS secret the browser endpoint listens on loopback only.
+tlsSecret: ""
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

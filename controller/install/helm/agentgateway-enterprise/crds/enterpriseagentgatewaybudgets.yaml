@@ -1,0 +1,85 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: enterpriseagentgatewaybudgets.enterprise.agentgateway.dev
+spec:
+  group: enterprise.agentgateway.dev
+  names:
+    kind: EnterpriseAgentgatewayBudget
+    plural: enterpriseagentgatewaybudgets
+    singular: enterpriseagentgatewaybudget
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - limit
+            - reserve
+            - window
+            - onBudgetExceeded
+            properties:
+              limit:
+                type: object
+                required:
+                - unit
+                - amount
+                properties:
+                  unit:
+                    type: string
+                    enum:
+                    - Tokens
+                    - USD
+                  amount: &id001
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000000
+              reserve: *id001
+              window:
+                type: object
+                required:
+                - unit
+                - alignment
+                - timeZone
+                properties:
+                  unit:
+                    type: string
+                    enum:
+                    - Month
+                  alignment:
+                    type: string
+                    enum:
+                    - Calendar
+                  timeZone:
+                    type: string
+                    maxLength: 64
+                    pattern: ^[A-Za-z0-9_+/-]+$
+              onBudgetExceeded:
+                type: string
+                enum:
+                - Audit
+                - Block
+            x-kubernetes-validations:
+            - rule: self.reserve <= self.limit.amount
+              message: Reservation exceeds the limit
+            - rule: self == oldSelf
+              message: Use a new name for a changed budget
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+    subresources:
+      status: {}

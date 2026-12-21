@@ -1,0 +1,51 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: enterpriseagentgatewaypolicies.enterprise.agentgateway.dev
+spec:
+  group: enterprise.agentgateway.dev
+  names:
+    kind: EnterpriseAgentgatewayPolicy
+    plural: enterpriseagentgatewaypolicies
+    singular: enterpriseagentgatewaypolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - role
+            - roleBindingRef
+            properties:
+              roleBindingRef: &id001
+                type: string
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                maxLength: 63
+              role: *id001
+              budgetRef: *id001
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Ready
+      type: string
+      jsonPath: .status.conditions[0].status
+    - name: Reason
+      type: string
+      jsonPath: .status.conditions[0].reason
