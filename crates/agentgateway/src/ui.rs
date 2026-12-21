@@ -28,8 +28,11 @@ use crate::llm::catalog::ModelCatalog;
 use crate::types::local::RuntimeConfigInfo;
 use crate::{Config, ConfigSource, ConfigStoreMode, yaml};
 
+mod access;
 pub(crate) mod client_setup;
 mod model_hints;
+#[derive(Clone, Copy)]
+pub(crate) struct AdminListener;
 
 const BASE_COSTS_FILE: &str = "base-costs.json";
 const CONFIG_SCHEMA_HEADER: &str =
@@ -54,10 +57,21 @@ impl App {
 	}
 
 	fn ensure_writable(&self) -> Result<(), ErrorResponse> {
-		if self.state.storage.mode == ConfigStoreMode::ReadOnly {
+		if self.state.storage.is_read_only() {
 			return Err(ErrorResponse::Status(
 				StatusCode::FORBIDDEN,
 				"UI is configured as read-only".to_string(),
+			));
+		}
+		Ok(())
+	}
+
+	fn ensure_file_writable(&self) -> Result<(), ErrorResponse> {
+		self.ensure_writable()?;
+		if self.state.storage.file_read_only {
+			return Err(ErrorResponse::Status(
+				StatusCode::FORBIDDEN,
+				"Configuration files are managed externally".to_string(),
 			));
 		}
 		Ok(())
@@ -93,6 +107,7 @@ pub fn router(
 		model_catalog,
 	};
 	let router = Router::new()
+		.route("/api/config/access", get(access::list).put(access::update))
 		.route("/api/config", get(get_config).post(write_config))
 		.route(
 			"/api/config/raw",
@@ -126,7 +141,14 @@ pub fn router(
 		.route("/api/costs/models", get(cost_models))
 		.route("/api/costs/catalog", get(cost_catalog))
 		.route("/api/costs/refresh-base", post(refresh_base_costs))
-		.route("/api/budgets/status", get(budget_status));
+		.route("/api/budgets/status", get(budget_status))
+		.route_layer(axum::middleware::from_fn_with_state(
+			app.clone(),
+			authorize_route,
+		));
+	// The gateway serves login and bundled assets on its public ui:login route.
+	// Static files carry no application data or validated identity. Keep all
+	// management API handlers above the authorization layer.
 	let router = if assets_dir.entries().is_empty() {
 		router.route("/", get(crate::management::admin::handle_dashboard))
 	} else {
@@ -146,12 +168,7 @@ pub fn router(
 			}),
 		)
 	};
-	router
-		.layer(axum::middleware::from_fn_with_state(
-			app.clone(),
-			authorize_route,
-		))
-		.with_state(app)
+	router.with_state(app)
 }
 
 #[derive(serde::Deserialize)]
@@ -206,6 +223,10 @@ async fn wait_for_reload(
 	if !options.wait_for_reload {
 		return Ok(next.run(request).await);
 	}
+	let restricted = request
+		.extensions()
+		.get::<access::Principal>()
+		.is_some_and(|p| !p.platform_admin);
 	let (response, waiter) = RELOAD_WAITER
 		.scope(std::cell::Cell::new(None), async {
 			let response = next.run(request).await;
@@ -223,7 +244,11 @@ async fn wait_for_reload(
 		Ok(Ok(())) => return Ok(response),
 		Ok(Err(error)) => (
 			StatusCode::INTERNAL_SERVER_ERROR,
-			format!("Configuration saved, but reload failed: {error}"),
+			if restricted {
+				"Configuration saved, but reload failed".into()
+			} else {
+				format!("Configuration saved, but reload failed: {error}")
+			},
 		),
 		Err(_) => (
 			StatusCode::GATEWAY_TIMEOUT,
@@ -238,6 +263,7 @@ async fn wait_for_reload(
 	Ok(
 		(
 			status,
+			[("cache-control", "no-store")],
 			Json(serde_json::json!({"error": error, "response": saved})),
 		)
 			.into_response(),
@@ -258,14 +284,24 @@ impl AuthorizationContext {
 		old: Option<&Value>,
 	) -> Result<(), ErrorResponse> {
 		if crate::config_store::is_api_key_kind(prepared.kind) {
-			let owner = match old {
-				Some(old) => old
-					.pointer("/metadata/agentgateway.dev~1owner")
-					.and_then(Value::as_str)
-					.filter(|owner| !owner.is_empty()),
-				None => self.user.as_deref(),
+			// Derive personal ownership from the grant, even when an
+			// administrator issues a key on behalf of a member.
+			let owner = if let Some(user) = prepared
+				.value
+				.pointer("/scope/user")
+				.and_then(Value::as_str)
+			{
+				Some(user)
+			} else {
+				match old {
+					Some(old) => old
+						.pointer("/metadata/agentgateway.dev~1owner")
+						.and_then(Value::as_str)
+						.filter(|owner| !owner.is_empty()),
+					None => self.user.as_deref(),
+				}
 			};
-			if let Some(owner) = owner {
+			if let Some(owner) = owner.map(str::to_owned) {
 				if !prepared.value["metadata"].is_object() {
 					prepared.value["metadata"] = serde_json::json!({});
 				}
@@ -283,7 +319,11 @@ async fn authorize_route(
 	request: axum::extract::Request,
 	next: axum::middleware::Next,
 ) -> Result<Response, ErrorResponse> {
-	let request = request.map(crate::http::Body::new);
+	let mut request = request.map(crate::http::Body::new);
+	if let Some(rbac) = &app.state.rbac {
+		let principal = access::authenticate(rbac, &request)?;
+		request.extensions_mut().insert(principal);
+	}
 	let attributes = app.state.logging.standard_attributes.load();
 	let executor = cel::Executor::new_request(&request);
 	let user = attributes
@@ -325,6 +365,8 @@ struct RuntimeInfo {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeConfigReloadInfo {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	applied_database_generation: Option<i64>,
 	synchronized: bool,
 	last_error: Option<String>,
 }
@@ -354,6 +396,10 @@ struct RuntimeBuildInfo {
 struct RuntimeUiInfo {
 	gateway_mode: GatewayRuntimeMode,
 	config_store_mode: ConfigStoreMode,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	access: Option<access::Principal>,
+	config_read_only: bool,
+	file_read_only: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	client_setup: Option<client_setup::ClientSetup>,
 }
@@ -504,7 +550,9 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			can_logout: session.is_some_and(|session| session.can_logout),
 		}
 	});
-	let model_hints = if app.state.storage.mode == ConfigStoreMode::ReadOnly {
+	let access = req.extensions().get::<access::Principal>().cloned();
+	let restricted = access.as_ref().is_some_and(|who| !who.platform_admin);
+	let model_hints = if restricted || app.state.storage.is_read_only() {
 		None
 	} else {
 		Some(model_hints::get().await)
@@ -529,16 +577,21 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 					GatewayRuntimeMode::Standalone
 				},
 				config_store_mode: app.state.storage.mode,
+				access,
+				config_read_only: app.state.storage.is_read_only(),
+				file_read_only: app.state.storage.is_read_only() || app.state.storage.file_read_only,
 				client_setup: reload
 					.config
 					.as_ref()
+					.filter(|_| !restricted)
 					.and_then(|config| config.client_setup.clone()),
 			},
 			model_hints,
-			config: reload.config.clone(),
+			config: reload.config.clone().filter(|_| !restricted),
 			config_reload: RuntimeConfigReloadInfo {
+				applied_database_generation: reload.applied_database_generation,
 				synchronized: reload.last_error.is_none(),
-				last_error: reload.last_error.clone(),
+				last_error: reload.last_error.clone().filter(|_| !restricted),
 			},
 		}),
 	)
@@ -638,9 +691,11 @@ impl IntoResponse for ErrorResponse {
 /// Parses a resource kind from an API path. `session.key` is internal and never exposed.
 fn parse_api_kind(kind: &str) -> Result<ConfigResourceKind, ErrorResponse> {
 	match kind.parse::<ConfigResourceKind>() {
-		Ok(ConfigResourceKind::SessionKey) => Err(resource_api_error(
-			ConfigResourceError::InvalidRequest(format!("unsupported config resource kind: {kind}")),
-		)),
+		Ok(ConfigResourceKind::AccessDirectory | ConfigResourceKind::SessionKey) => {
+			Err(resource_api_error(ConfigResourceError::InvalidRequest(
+				format!("unsupported config resource kind: {kind}"),
+			)))
+		},
 		res => res.map_err(resource_api_error),
 	}
 }
@@ -653,7 +708,7 @@ async fn write_config(
 	State(app): State<App>,
 	Json(config_json): Json<Value>,
 ) -> Result<Json<Value>, ErrorResponse> {
-	app.ensure_writable()?;
+	app.ensure_file_writable()?;
 	persist_file_config(&app, &config_json).await?;
 	Ok(Json(
 		serde_json::json!({"status": "success", "message": "Configuration written successfully"}),
@@ -674,7 +729,7 @@ async fn write_raw_config(
 	body: String,
 ) -> Result<Json<Value>, ErrorResponse> {
 	ensure_yaml_content_type(&headers)?;
-	app.ensure_writable()?;
+	app.ensure_file_writable()?;
 	let file_path = config_file_path(&app)?;
 	write_validated_config(&app, &file_path, body).await?;
 	Ok(Json(
@@ -781,13 +836,30 @@ async fn list_resources(
 		);
 	}
 	if app.state.storage.mode == ConfigStoreMode::Hybrid {
-		resources.extend(
-			app
-				.config_resource_store()?
-				.list(kind)
+		let store = app.config_resource_store()?;
+		let rows = if app.state.rbac.is_some() && kind == Some(ConfigResourceKind::LlmPolicy) {
+			store
+				.snapshot_with_directory(ConfigResourceKind::LlmPolicy)
 				.await
 				.map_err(resource_api_error)?
+				.resources
+		} else {
+			store.list(kind).await.map_err(resource_api_error)?
+		};
+		if app.state.rbac.is_some() && kind.is_none_or(|k| k == ConfigResourceKind::LlmPolicy) {
+			resources.push(
+				PreparedResource {
+					kind: ConfigResourceKind::LlmPolicy,
+					id: "tenancy".into(),
+					value: crate::rbac::Directory::read(&rows)?.tenancy(),
+				}
+				.into(),
+			);
+		}
+		resources.extend(
+			rows
 				.into_iter()
+				.filter(|r| r.kind != ConfigResourceKind::AccessDirectory)
 				.map(UiConfigResource::from),
 		);
 	}
@@ -1342,6 +1414,7 @@ async fn refresh_base_costs(
 			.map(Json)
 			.map_err(|err| ErrorResponse::Anyhow(err.into()));
 	}
+	app.ensure_file_writable()?;
 	let base_costs_file = if let Some(file) = configured_file {
 		file.clone()
 	} else {
@@ -1639,6 +1712,24 @@ mod tests {
 		.await;
 		assert!(result.is_err());
 		assert_eq!(attempts.get(), 1);
+	}
+
+	#[test]
+	fn scoped_key_owner_follows_the_member_even_on_admin_writes() {
+		let old = serde_json::json!({"metadata":{"agentgateway.dev/owner":"previous"}});
+		for previous in [None, Some(&old)] {
+			let mut key = PreparedResource {
+				kind: ConfigResourceKind::LlmApiKey,
+				id: "id".into(),
+				value: serde_json::json!({"scope":{"organization":"o","workspace":"w","user":"alice"}}),
+			};
+			AuthorizationContext {
+				user: Some("operator".into()),
+			}
+			.authorize_write(&mut key, "id", previous)
+			.unwrap();
+			assert_eq!(key.value["metadata"]["agentgateway.dev/owner"], "alice");
+		}
 	}
 
 	fn test_app(read_only: bool) -> App {
@@ -2234,6 +2325,28 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn hybrid_file_lock_allows_only_resource_writes() {
+		let mut app = test_app(false);
+		let storage = &mut Arc::get_mut(&mut app.state).unwrap().storage;
+		storage.mode = ConfigStoreMode::Hybrid;
+		storage.file_read_only = true;
+		assert!(app.ensure_writable().is_ok());
+		assert_eq!(
+			app
+				.ensure_file_writable()
+				.unwrap_err()
+				.into_response()
+				.status(),
+			StatusCode::FORBIDDEN
+		);
+		Arc::get_mut(&mut app.state).unwrap().storage.ui_read_only = true;
+		assert_eq!(
+			app.ensure_writable().unwrap_err().into_response().status(),
+			StatusCode::FORBIDDEN
+		);
+	}
+
+	#[tokio::test]
 	async fn ensure_writable_allows_when_not_read_only() {
 		let app = test_app(false);
 		assert!(app.ensure_writable().is_ok());
@@ -2255,6 +2368,41 @@ mod tests {
 			)),
 		],
 	);
+
+	#[tokio::test]
+	async fn rbac_keeps_login_assets_public_and_management_data_private() {
+		let mut app = test_app(true);
+		Arc::get_mut(&mut app.state).unwrap().rbac = Some(crate::rbac::ManagementRbac {
+			issuer: "issuer".into(),
+			admins: vec![],
+		});
+		let router = router(
+			app.state,
+			app.model_catalog,
+			None,
+			app.resource_manager,
+			&TEST_UI_ASSETS,
+		);
+		for (uri, expected) in [
+			("/ui/login", StatusCode::OK),
+			("/ui/assets/index.js", StatusCode::OK),
+			("/api/runtime", StatusCode::FORBIDDEN),
+			("/api/config/access", StatusCode::FORBIDDEN),
+			("/api/config/raw", StatusCode::FORBIDDEN),
+		] {
+			let response = router
+				.clone()
+				.oneshot(
+					axum::extract::Request::builder()
+						.uri(uri)
+						.body(axum::body::Body::empty())
+						.unwrap(),
+				)
+				.await
+				.unwrap();
+			assert_eq!(response.status(), expected, "{uri}");
+		}
+	}
 
 	#[tokio::test]
 	async fn ui_is_served_under_the_configured_base_path() {

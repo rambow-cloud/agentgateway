@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schema/config.json
+config:
+  rbac:
+    issuer: https://id.example.com
+    admins: [platform-admin]
+  storage:
+    mode: hybrid
+  database:
+    url: "${DATABASE_URL}"
+  logging:
+    database:
+      enabled: false
+
+llm:
+  port: 4000
+  discovery: disabled
+  policies:
+    apiKey:
+      mode: strict
+      keys: []
+  models:
+  - name: team/fast
+    provider: openAI
+    params:
+      apiKey: "${OPENAI_API_KEY}"
+      model: gpt-4o-mini
+  - name: team/large
+    provider: openAI
+    params:
+      apiKey: "${OPENAI_API_KEY}"
+      model: gpt-4o

@@ -14,6 +14,10 @@ use crate::proxy::ProxyError;
 use crate::proxy::dtrace::{self, pol_result};
 use crate::{apply, *};
 
+mod tenancy;
+pub(crate) use tenancy::LLMTenancy;
+pub use tenancy::TenantScope;
+
 #[cfg(test)]
 #[path = "apikey_tests.rs"]
 mod tests;
@@ -184,7 +188,7 @@ enum AllowedModelPattern {
 }
 
 impl AllowedModels {
-	fn compile(patterns: Option<Vec<String>>) -> anyhow::Result<Self> {
+	pub(crate) fn compile(patterns: Option<Vec<String>>) -> anyhow::Result<Self> {
 		let Some(patterns) = patterns else {
 			return Ok(Self(None));
 		};
@@ -441,7 +445,11 @@ impl crate::store::RequestPolicyTrait for APIKeyAuthentication {
 
 #[apply(schema_de!)]
 pub struct LocalAPIKeys {
-	/// API keys that are accepted by this policy, in addition to the top-level `apiKeys`.
+	// Populated only by the standalone LLM router, where model access is enforced.
+	#[serde(skip)]
+	memberships: Option<tenancy::Memberships>,
+
+	/// Local API keys. When llm.policies.tenancy is enabled, only these scoped keys are accepted.
 	#[serde(default)]
 	pub keys: Vec<LocalAPIKey>,
 
@@ -460,6 +468,9 @@ pub enum LocalAPIKey {
 	Key {
 		/// API key value to accept.
 		key: APIKey,
+		/// Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.
+		#[serde(default)]
+		scope: Option<TenantScope>,
 		/// Optional metadata attached to requests authenticated with this key.
 		metadata: Option<UserMetadata>,
 		/// Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.
@@ -478,6 +489,9 @@ pub enum LocalAPIKey {
 		/// SHA-256 hash of an API key value to accept, in `sha256:<hex>` format.
 		#[serde(rename = "keyHash")]
 		key_hash: APIKeyHash,
+		/// Required for llm.policies.tenancy. Binds this key to one organization, workspace and user.
+		#[serde(default)]
+		scope: Option<TenantScope>,
 		/// Optional metadata attached to requests authenticated with this key.
 		metadata: Option<UserMetadata>,
 		/// Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.
@@ -495,22 +509,38 @@ pub enum LocalAPIKey {
 }
 
 impl LocalAPIKey {
-	fn into_parts(self) -> anyhow::Result<(APIKeyHash, APIKeyPolicy)> {
-		let (key_hash, metadata, allowed_models, budgets) = match self {
+	fn into_parts(
+		self,
+		memberships: Option<&tenancy::Memberships>,
+	) -> anyhow::Result<(APIKeyHash, APIKeyPolicy)> {
+		let (key_hash, scope, metadata, allowed_models, budgets) = match self {
 			LocalAPIKey::Key {
 				key,
+				scope,
 				metadata,
 				allowed_models,
 				budgets,
-			} => (key.sha256(), metadata, allowed_models, budgets),
+			} => (key.sha256(), scope, metadata, allowed_models, budgets),
 			LocalAPIKey::Sha256 {
 				key_hash,
+				scope,
 				metadata,
 				allowed_models,
 				budgets,
-			} => (key_hash, metadata, allowed_models, budgets),
+			} => (key_hash, scope, metadata, allowed_models, budgets),
 		};
-		let metadata = metadata.unwrap_or_default();
+		let mut metadata = metadata.unwrap_or_default();
+		let allowed_models = AllowedModels::compile(allowed_models)?;
+		let allowed_models = match (memberships, scope) {
+			(Some(memberships), Some(scope)) => {
+				memberships.bind(scope, &mut metadata, &allowed_models)?
+			},
+			(Some(_), None) => {
+				anyhow::bail!("llm.policies.tenancy requires a scope on every local API key")
+			},
+			(None, Some(_)) => anyhow::bail!("API key scope requires llm.policies.tenancy"),
+			(None, None) => allowed_models,
+		};
 		let api_key = metadata
 			.get("name")
 			.and_then(serde_json::Value::as_str)
@@ -578,7 +608,7 @@ impl LocalAPIKey {
 			key_hash,
 			APIKeyPolicy {
 				metadata,
-				allowed_models: AllowedModels::compile(allowed_models)?,
+				allowed_models,
 				budgets,
 			},
 		))
@@ -592,7 +622,15 @@ pub struct CompiledAPIKeys {
 }
 
 impl CompiledAPIKeys {
-	pub(crate) fn compile(keys: Vec<LocalAPIKey>, globals: Option<&Self>) -> anyhow::Result<Self> {
+	pub(crate) fn global(keys: Vec<LocalAPIKey>) -> anyhow::Result<Self> {
+		Self::compile(keys, None, None)
+	}
+
+	fn compile(
+		keys: Vec<LocalAPIKey>,
+		globals: Option<&Self>,
+		memberships: Option<&tenancy::Memberships>,
+	) -> anyhow::Result<Self> {
 		let list = if globals.is_some() {
 			"apiKey.keys"
 		} else {
@@ -600,12 +638,16 @@ impl CompiledAPIKeys {
 		};
 		let mut users = HashMap::with_capacity(keys.len());
 		for (index, key) in keys.into_iter().enumerate() {
-			let (hash, policy) = key.into_parts()?;
+			let (hash, policy) = key.into_parts(memberships)?;
 			anyhow::ensure!(
 				!globals.is_some_and(|g| g.users.contains_key(&hash)),
 				"apiKey.keys[{index}] duplicates a global API key",
 			);
 			if users.insert(hash, policy).is_some() {
+				anyhow::ensure!(
+					memberships.is_none(),
+					"duplicate scoped API key at {list}[{index}]"
+				);
 				tracing::warn!("duplicate API key: {list}[{index}] overrides an earlier entry");
 			}
 		}
@@ -636,10 +678,15 @@ impl LocalAPIKeys {
 		self,
 		globals: &CompiledAPIKeys,
 	) -> anyhow::Result<APIKeyAuthentication> {
-		let local = CompiledAPIKeys::compile(self.keys, Some(globals))?;
+		let local = CompiledAPIKeys::compile(self.keys, Some(globals), self.memberships.as_ref())?;
 		Ok(APIKeyAuthentication {
 			users: local.users,
-			globals: Arc::clone(&globals.users),
+			// Global keys have no membership and must never bypass tenant checks.
+			globals: if self.memberships.is_some() {
+				Default::default()
+			} else {
+				Arc::clone(&globals.users)
+			},
 			mode: self.mode,
 			location: self.location,
 		})

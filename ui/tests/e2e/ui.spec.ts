@@ -282,6 +282,31 @@ test('hybrid settings shows file diff without applying it', async ({ page }) => 
 	await expect(diff).not.toBeVisible();
 });
 
+test('externally managed baseline cannot be overridden by keyboard shortcuts', async ({ page }) => {
+	const gateway = await mockGateway(page, { gateways: { public: { port: 8080 } } });
+	gateway.useHybridStore({ fileReadOnly: true });
+	await page.goto('/settings/ui');
+	await page.getByRole('combobox', { name: 'Public UI gateway' }).click();
+	await page.getByRole('option', { name: /public/ }).click();
+	await page.getByRole('button', { name: 'View diff' }).click();
+	const save = page.locator('.drawer.nested').getByRole('button', { name: 'Save' });
+	await page.keyboard.down('ControlOrMeta');
+	await page.keyboard.down('Shift');
+	await expect(save).toBeDisabled();
+	await expect(save).toHaveJSProperty('disabled', true);
+	await save.click({ force: true });
+	expect(gateway.postedConfigs).toHaveLength(0);
+});
+
+test('read-only hybrid replica keeps the database resource view', async ({ page }) => {
+	const gateway = await mockGateway(page, {});
+	gateway.useHybridStore({ configReadOnly: true, fileReadOnly: true });
+	await page.goto('/raw-config');
+	await expect(page.getByText('Read-only mode', { exact: true })).toBeVisible();
+	await page.getByRole('tab', { name: 'Database' }).click();
+	await expect(page.getByText('No database resources')).toBeVisible();
+});
+
 test('raw configuration lists hybrid database resources with masked keys', async ({ page }) => {
 	const gateway = await mockGateway(page, {});
 	gateway.useHybridStore();
@@ -2547,4 +2572,423 @@ test('multiselect popup fits long options inside the filter row', async ({ page 
 	await row.getByRole('combobox', { name: 'Models' }).click();
 	await expect(popup.getByRole('option', { name: tooLong })).toHaveAttribute('title', tooLong);
 	expect((await popup.boundingBox())?.width).toBeLessThanOrEqual(rowBox.width + 1);
+});
+
+test('creates a scoped LLM key for one of two memberships', async ({ page }) => {
+	const config = populatedConfig();
+	config.llm = {
+		...(config.llm as object),
+		policies: {
+			apiKey: { mode: 'strict', keys: [] },
+			tenancy: {
+				organizations: [
+					{
+						id: 'acme',
+						allowedModels: ['*'],
+						workspaces: ['dev', 'ops'].map(id => ({
+							id,
+							allowedModels: ['*'],
+							users: [{ id: 'alice', allowedModels: ['fast'] }]
+						}))
+					}
+				]
+			}
+		}
+	};
+	const gateway = await mockGateway(page, config);
+	await page.goto('/access/api-keys');
+	await page.getByRole('button', { name: 'New scoped LLM key' }).click();
+	await page.getByPlaceholder('Platform team').fill('Personal');
+	await page.getByRole('button', { name: 'Save key' }).click();
+	await expect(page.getByText('Select a membership.')).toBeVisible();
+	expect(gateway.postedConfigs).toHaveLength(0);
+	await page.getByRole('combobox', { name: 'Tenant membership' }).click();
+	await page.getByText('acme / ops / alice', { exact: true }).click();
+	await page.getByRole('button', { name: 'Save key' }).click();
+	await expect.poll(() => gateway.postedConfigs.length).toBe(1);
+	expect(gateway.postedConfigs[0]).toMatchObject({
+		llm: {
+			policies: {
+				apiKey: { keys: [{ scope: { organization: 'acme', workspace: 'ops', user: 'alice' } }] }
+			}
+		}
+	});
+	await expect(page.getByRole('row').filter({ hasText: 'acme / ops / alice' })).toContainText(
+		'Inherited'
+	);
+});
+
+test('tenant policy excludes cached global keys and requires explicit Playground selection', async ({
+	page
+}) => {
+	const config = populatedConfig();
+	config.apiKeys = [{ key: 'global-example-123456789', metadata: { name: 'Global example' } }];
+	config.llm = {
+		...(config.llm as object),
+		policies: {
+			apiKey: {
+				mode: 'strict',
+				keys: [
+					{
+						key: 'scoped-example-123456789',
+						scope: { organization: 'acme', workspace: 'dev', user: 'alice' },
+						metadata: { name: 'Scoped example' }
+					}
+				]
+			},
+			tenancy: {
+				organizations: [
+					{
+						id: 'acme',
+						allowedModels: ['*'],
+						workspaces: [
+							{
+								id: 'dev',
+								allowedModels: ['*'],
+								users: [{ id: 'alice', allowedModels: ['fast'] }]
+							}
+						]
+					}
+				]
+			}
+		}
+	};
+	await mockGateway(page, config);
+	await page.goto('/access/api-keys');
+	await expect(page.getByText('Global example')).toBeVisible();
+	await page.locator('.nav-list a[href="/llm/playground"]').click();
+	await expect(page.getByLabel('Raw API key')).toBeVisible();
+	await page.getByRole('combobox', { name: 'Authentication' }).click();
+	await expect(page.getByRole('option', { name: /Global example/ })).toHaveCount(0);
+	await page.getByRole('option', { name: /acme .* dev .* alice .* Scoped example/ }).click();
+	await expect(page.getByLabel('Raw API key')).toHaveCount(0);
+	await page.goto('/llm/policies#apiKey');
+	await expect(page.getByText(/1 scoped LLM key · Strict authentication required/)).toBeVisible();
+});
+
+test('Standalone directory limits navigation, issues personal keys and refreshes after revocation', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	gateway.useHybridStore({ access: { subject: 'alice', platformAdmin: false } });
+	const scope = { organization: 'acme', workspace: 'eng', user: 'alice' };
+	let revision = 6;
+	const writes: unknown[] = [];
+	await page.route('**/api/config/access*', route => {
+		const request = route.request();
+		if (request.method() === 'PUT') {
+			writes.push([request.headers()['if-match'], request.postDataJSON()]);
+			revision++;
+			return route.fulfill({
+				json: {
+					principal: { subject: 'alice', platformAdmin: false },
+					generation: revision,
+					key: 'one-time-test-key'
+				}
+			});
+		}
+		return route.fulfill({
+			json: {
+				principal: { subject: 'alice', platformAdmin: false },
+				generation: revision,
+				organizations: [
+					{ id: 'acme', name: 'Acme', admins: [], members: [], allowedModels: ['team/*'] }
+				],
+				users: [{ id: 'alice', name: 'Alice' }],
+				workspaces: [
+					{ id: 'eng', organization: 'acme', name: 'Engineering', allowedModels: ['team/*'] }
+				],
+				bindings: [
+					{ scope, role: revision === 6 ? 'developer' : 'viewer', allowedModels: ['team/fast'] }
+				],
+				keys: [],
+				permissions: {
+					manageOrganizations: false,
+					manageWorkspaces: [],
+					manageMembers: [],
+					editBindings: [],
+					issueKeys: revision === 6 ? [scope] : []
+				}
+			}
+		});
+	});
+	await page.goto('/access/api-keys');
+	await expect(page.getByRole('heading', { name: 'Organizations & access' })).toBeVisible();
+	await expect(page.locator('.nav-list a[href="/access/api-keys"]')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Add organization' })).toHaveCount(0);
+	await page.getByRole('tab', { name: 'Memberships' }).click();
+	await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Issue key' }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Name').fill('Personal');
+	await dialog.getByRole('button', { name: 'Issue key' }).click();
+	await expect(dialog).toContainText('one-time-test-key');
+	expect(writes).toEqual([['6', { action: 'issueKey', name: 'Personal', scope }]]);
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	await expect(page.getByText('Viewer', { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Issue key' })).toHaveCount(0);
+});
+
+test('Standalone directory rejects stale edits and respects read-only replicas', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	const access = { subject: null, platformAdmin: true };
+	gateway.useHybridStore({ access });
+	let revision = 2;
+	await page.route('**/api/config/access*', route => {
+		if (route.request().method() === 'PUT') {
+			revision++;
+			return route.fulfill({ status: 412, body: 'Access settings changed.' });
+		}
+		return route.fulfill({
+			json: {
+				principal: access,
+				generation: revision,
+				organizations: [],
+				workspaces: [],
+				users: [],
+				bindings: [],
+				keys: [],
+				permissions: {
+					manageOrganizations: true,
+					manageMembers: [],
+					manageWorkspaces: [],
+					editBindings: [],
+					issueKeys: []
+				}
+			}
+		});
+	});
+	await page.goto('/access/directory');
+	await page.getByRole('tab', { name: 'Users' }).click();
+	await page.getByRole('button', { name: 'Add user' }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Identity subject').fill('alice');
+	await dialog.getByLabel('Name').fill('Alice');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByText('Access settings changed.')).toBeVisible();
+	await expect(page.getByText('Revision 3')).toBeVisible();
+	gateway.useHybridStore({ access, configReadOnly: true });
+	await page.reload();
+	await expect(page.getByText('Revision 3')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Add organization' })).toHaveCount(0);
+});
+
+test('Standalone organization admin cannot grant self and missing issuance permission hides key creation', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	gateway.useHybridStore({ access: { subject: 'alice', platformAdmin: false } });
+	const place = { organization: 'a', workspace: 'w' };
+	const scope = { ...place, user: 'alice' };
+	await page.route('**/api/config/access*', route =>
+		route.fulfill({
+			json: {
+				principal: { subject: 'alice', platformAdmin: false },
+				generation: 1,
+				organizations: [
+					{ id: 'a', name: 'Acme', admins: ['alice'], members: ['bob'], allowedModels: [] }
+				],
+				workspaces: [{ id: 'w', organization: 'a', name: 'Space', allowedModels: [] }],
+				users: [
+					{ id: 'alice', name: 'Alice' },
+					{ id: 'bob', name: 'Bob' }
+				],
+				bindings: [
+					{ scope: { ...scope, workspace: 'other' }, role: 'developer', allowedModels: [] }
+				],
+				keys: [],
+				permissions: {
+					manageOrganizations: false,
+					manageWorkspaces: ['a'],
+					manageMembers: [place],
+					editBindings: [],
+					issueKeys: []
+				}
+			}
+		})
+	);
+	await page.goto('/access/directory');
+	await page.getByRole('tab', { name: 'Memberships' }).click();
+	await expect(page.getByText('Developer', { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Issue key' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+	await page.getByRole('tab', { name: 'Workspaces' }).click();
+	await page.getByRole('button', { name: 'Add member' }).click();
+	await page.getByLabel('Member subject').click();
+	await expect(page.locator('.ant-select-item-option').filter({ hasText: 'Bob' })).toBeVisible();
+	await expect(page.locator('.ant-select-item-option').filter({ hasText: 'Alice' })).toHaveCount(0);
+});
+
+test('Standalone account switches clear key plaintext and open drafts', async ({ page }) => {
+	const gateway = await mockGateway(page);
+	let subject = 'alice';
+	const changeAccount = async (next: string) => {
+		subject = next;
+		gateway.useHybridStore({ access: { subject, platformAdmin: false } });
+		await page.evaluate(() =>
+			document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+		);
+		await expect(page.getByText(next, { exact: true })).toBeVisible();
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+	};
+	gateway.useHybridStore({ access: { subject, platformAdmin: false } });
+	await page.route('**/api/config/access*', route => {
+		if (route.request().method() === 'PUT') {
+			expect(route.request().headers()['x-agentgateway-expected-subject']).toBe(
+				encodeURIComponent(JSON.stringify(subject))
+			);
+			return route.fulfill({ json: { generation: 2, key: 'secret-for-alice' } });
+		}
+		const scope = { organization: 'a', workspace: 'w', user: subject };
+		return route.fulfill({
+			json: {
+				generation: 1,
+				principal: { subject, platformAdmin: false },
+				organizations: [],
+				workspaces: [],
+				users: [],
+				bindings: [{ scope, role: 'developer', allowedModels: [] }],
+				keys: [],
+				permissions: {
+					manageOrganizations: false,
+					manageWorkspaces: [],
+					manageMembers: [],
+					editBindings: [],
+					issueKeys: [scope]
+				}
+			}
+		});
+	});
+	await page.goto('/access/directory');
+	const start = async () => {
+		await page.getByRole('tab', { name: 'Memberships' }).click();
+		await page.getByRole('button', { name: 'Issue key' }).click();
+		await page.getByRole('dialog').getByLabel('Name').fill('draft');
+	};
+	await start();
+	await page.getByRole('dialog').getByRole('button', { name: 'Issue key' }).click();
+	await expect(page.getByRole('dialog')).toContainText('secret-for-alice');
+	await changeAccount('bob');
+	await expect(page.locator('body')).not.toContainText('secret-for-alice');
+	await start();
+	await changeAccount('carol');
+	await expect(page.locator('input[value="draft"]')).toHaveCount(0);
+});
+
+test('Standalone removal confirms the organization and exact personal key', async ({ page }) => {
+	const gateway = await mockGateway(page);
+	const principal = { subject: 'root', platformAdmin: true };
+	gateway.useHybridStore({ access: principal });
+	const orgs = ['north', 'south'];
+	const writes: unknown[] = [];
+	await page.route('**/api/config/access*', route => {
+		if (route.request().method() === 'PUT') {
+			writes.push(route.request().postDataJSON());
+			return route.fulfill({ json: { generation: 2, key: null } });
+		}
+		return route.fulfill({
+			json: {
+				principal,
+				generation: 1,
+				organizations: orgs.map(id => ({
+					id,
+					name: id,
+					admins: [],
+					members: ['alice'],
+					allowedModels: []
+				})),
+				workspaces: orgs.map(organization => ({
+					organization,
+					id: 'ops',
+					name: 'Operations',
+					allowedModels: []
+				})),
+				users: [{ id: 'alice', name: 'Alice' }],
+				bindings: orgs.map(organization => ({
+					scope: { organization, workspace: 'ops', user: 'alice' },
+					role: 'developer',
+					allowedModels: []
+				})),
+				keys: orgs.map((organization, i) => ({
+					scope: { organization, workspace: 'ops', user: 'alice' },
+					name: 'Personal',
+					id: `key-${i}`
+				})),
+				permissions: {
+					manageOrganizations: true,
+					manageWorkspaces: orgs,
+					manageMembers: [],
+					editBindings: [],
+					issueKeys: []
+				}
+			}
+		});
+	});
+	await page.goto('/access/directory');
+	const dialog = page.getByRole('dialog');
+	await page.getByRole('tab', { name: 'Workspaces' }).click();
+	await page
+		.getByRole('row')
+		.filter({ hasText: 'south' })
+		.getByRole('button', { name: 'Remove' })
+		.click();
+	await expect(dialog).toContainText('south / ops');
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
+	await page.getByRole('tab', { name: 'Personal keys' }).click();
+	await page
+		.getByRole('row')
+		.filter({ hasText: 'south' })
+		.getByRole('button', { name: 'Revoke' })
+		.click();
+	await expect(dialog).toContainText('south / ops / alice');
+	await expect(dialog).toContainText('Personal (key-1)');
+	await dialog.getByRole('button', { name: 'Revoke key' }).click();
+	await expect.poll(() => writes).toEqual([{ action: 'revokeKey', id: 'key-1' }]);
+});
+
+test('platform key deletion distinguishes same-named keys in different organizations', async ({
+	page
+}) => {
+	const config = populatedConfig();
+	const organizations = ['north', 'south'];
+	config.llm = {
+		...(config.llm as object),
+		policies: {
+			apiKey: {
+				mode: 'strict',
+				keys: organizations.map(organization => ({
+					key: `example-${organization}-123456789`,
+					scope: { organization, workspace: 'ops', user: 'alice' },
+					metadata: { name: 'Personal', 'agentgateway.dev/id': `id-${organization}` }
+				}))
+			},
+			tenancy: {
+				organizations: organizations.map(id => ({
+					id,
+					allowedModels: ['*'],
+					workspaces: [
+						{ id: 'ops', allowedModels: ['*'], users: [{ id: 'alice', allowedModels: ['fast'] }] }
+					]
+				}))
+			}
+		}
+	};
+	const gateway = await mockGateway(page, config);
+	await page.goto('/access/api-keys');
+	await page
+		.getByRole('row')
+		.filter({ hasText: 'south / ops / alice' })
+		.getByRole('button', { name: 'Delete key' })
+		.click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toContainText('south / ops / alice');
+	await expect(dialog).toContainText('Personal (id-south)');
+	await expect(dialog).not.toContainText('example-south-123456789');
+	await dialog.getByRole('button', { name: 'Delete key' }).click();
+	await expect.poll(() => gateway.postedConfigs.length).toBe(1);
+	expect(gateway.postedConfigs[0]).toMatchObject({
+		llm: { policies: { apiKey: { keys: [{ scope: { organization: 'north' } }] } } }
+	});
 });

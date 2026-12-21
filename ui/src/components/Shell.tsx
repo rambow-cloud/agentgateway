@@ -5,6 +5,7 @@ import {
 	Bolt,
 	Bot,
 	Braces,
+	Building2,
 	Cable,
 	ChevronDown,
 	Coins,
@@ -38,6 +39,7 @@ import { buildVersionLabel } from '@/buildVersion';
 import { preloadEditors } from '@/components/lazyEditor';
 import { StatusBanner, Tooltip, useDismissiblePopover } from '@/components/Primitives';
 import { useConfigDumpMode, useRuntimeInfo } from '@/hooks';
+import { AccessPage } from '@/pages/Access';
 import { useTheme } from '@/theme';
 
 type NavItemConfig = {
@@ -75,7 +77,10 @@ export function Shell() {
 	const sections = runtime.data?.config;
 	const { theme, toggleTheme } = useTheme();
 	useEffect(preloadEditors, []);
+	const access = runtime.data?.ui.access;
+	const restricted = access && !access.platformAdmin;
 	const navGroups = navigationGroups({
+		access,
 		hasLlm: !dumpMode && (sections?.llm ?? true),
 		hasMcp: !dumpMode && (sections?.mcp ?? true),
 		hasTraffic: dumpMode || (sections?.traffic ?? true),
@@ -176,12 +181,12 @@ export function Shell() {
 							previous configuration. Fix the configuration and save it to retry.
 						</StatusBanner>
 					)}
-					{runtime.data?.ui.configStoreMode === 'readOnly' && (
+					{(runtime.data?.ui.configReadOnly || runtime.data?.ui.configStoreMode === 'readOnly') && (
 						<StatusBanner state="info" title="Read-only mode">
 							The UI is configured as read-only. Editing is disabled.
 						</StatusBanner>
 					)}
-					<Outlet />
+					{runtime.isPending ? null : restricted ? <AccessPage /> : <Outlet />}
 				</Layout.Content>
 			</Layout>
 		</Layout>
@@ -246,12 +251,16 @@ function UserMenu({ user }: { user: RuntimeUser }) {
 }
 
 function navigationGroups(options: {
+	access?: { platformAdmin: boolean };
 	hasBinds: boolean;
 	hasLlm: boolean;
 	hasMcp: boolean;
 	hasTraffic: boolean;
 	dumpMode: boolean;
 }): ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }> {
+	const directory = { to: '/access/directory', label: 'Users & roles', icon: Building2 };
+	if (options.access && !options.access.platformAdmin)
+		return [{ title: 'Access', items: [directory] }];
 	const groups: Array<{ title: string; items: readonly NavItemConfig[] }> = [
 		{
 			title: 'Gateway',
@@ -300,6 +309,7 @@ function navigationGroups(options: {
 		groups.push({
 			title: 'Access',
 			items: [
+				...(options.access ? [directory] : []),
 				{ to: '/access/api-keys', label: 'API Keys', icon: KeyRound },
 				{ to: '/access/authentication', label: 'Authentication', icon: ShieldCheck },
 				{ to: '/access/client-setup', label: 'Client Setup', icon: Cable }

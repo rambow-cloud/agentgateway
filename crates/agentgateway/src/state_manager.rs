@@ -142,11 +142,19 @@ impl LocalClient {
 		self,
 		watch_options: crate::util::WatchFilesOptions,
 	) -> anyhow::Result<()> {
+		// Subscribe before reading the first snapshot. A peer can commit a
+		// change while this replica is still compiling the initial configuration.
+		let config_store_changes = self
+			.config_resource_store
+			.as_ref()
+			.map(config_store::ConfigResourceStore::subscribe_changes);
 		if let ConfigSource::File(path) = &self.cfg {
-			self.watch_config_file(path, watch_options).await?;
+			self
+				.watch_config_file(path, watch_options, config_store_changes)
+				.await?;
 		} else {
 			let next_state = self.reload_config(PreviousState::default()).await?;
-			self.watch_resource_changes(next_state);
+			self.watch_resource_changes(next_state, config_store_changes);
 		}
 
 		Ok(())
@@ -156,6 +164,7 @@ impl LocalClient {
 		&self,
 		path: &Path,
 		watch_options: crate::util::WatchFilesOptions,
+		mut config_store_changes: Option<tokio::sync::watch::Receiver<()>>,
 	) -> anyhow::Result<()> {
 		let watch_options = watch_options.close_on_removal(true);
 		let mut watched =
@@ -167,10 +176,6 @@ impl LocalClient {
 		let lc: LocalClient = self.to_owned();
 		let path = path.to_path_buf();
 		let mut resource_changes = lc.resource_manager.subscribe_changes();
-		let mut config_store_changes = lc
-			.config_resource_store
-			.as_ref()
-			.map(config_store::ConfigResourceStore::subscribe_changes);
 		tokio::task::spawn(async move {
 			let mut retry_at = None;
 			loop {
@@ -221,13 +226,13 @@ impl LocalClient {
 		Ok(())
 	}
 
-	fn watch_resource_changes(&self, mut next_state: PreviousState) {
+	fn watch_resource_changes(
+		&self,
+		mut next_state: PreviousState,
+		mut config_store_changes: Option<tokio::sync::watch::Receiver<()>>,
+	) {
 		let lc = self.clone();
 		let mut resource_changes = self.resource_manager.subscribe_changes();
-		let mut config_store_changes = self
-			.config_resource_store
-			.as_ref()
-			.map(config_store::ConfigResourceStore::subscribe_changes);
 		tokio::task::spawn(async move {
 			let mut retry_at = None;
 			loop {
@@ -262,7 +267,7 @@ impl LocalClient {
 	}
 
 	async fn reload_config(&self, prev: PreviousState) -> anyhow::Result<PreviousState> {
-		let config_content = self.config_content().await?;
+		let (config_content, generation) = self.config_content().await?;
 		let resources =
 			crate::resource_manager::ResourceFetcher::managed(self.resource_manager.clone());
 		let config = crate::types::local::NormalizedLocalConfig::from_expanded(
@@ -309,7 +314,7 @@ impl LocalClient {
 		self
 			.config
 			.config_reload_status
-			.record_success(config.runtime_config);
+			.record_success(config.runtime_config, generation);
 
 		Ok(PreviousState {
 			binds: next_binds,
@@ -317,13 +322,20 @@ impl LocalClient {
 		})
 	}
 
-	async fn config_content(&self) -> anyhow::Result<String> {
-		if self.config.storage.mode == ConfigStoreMode::Hybrid
-			&& let Some(store) = &self.config_resource_store
-		{
-			return config_store::materialize_hybrid_config(&self.cfg, store).await;
+	async fn config_content(&self) -> anyhow::Result<(String, Option<i64>)> {
+		if self.config.storage.mode == ConfigStoreMode::Hybrid {
+			let store = self
+				.config_resource_store
+				.as_ref()
+				.ok_or_else(|| anyhow::anyhow!("hybrid configuration requires a resource store"))?;
+			let (content, generation) =
+				config_store::materialize_hybrid_snapshot(&self.cfg, store).await?;
+			return Ok((content, Some(generation)));
 		}
-		crate::types::local::expand_env(&self.cfg.read_to_string().await?)
+		Ok((
+			crate::types::local::expand_env(&self.cfg.read_to_string().await?)?,
+			None,
+		))
 	}
 
 	/// Reloads the config. A reload that fails on a config store error sets `retry_at`, since

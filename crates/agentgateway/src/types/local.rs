@@ -441,7 +441,7 @@ pub struct LocalConfig {
 	/// All MCP servers listed will be served as a single virtual MCP server.
 	#[serde(default)]
 	mcp: Option<LocalSimpleMcpConfig>,
-	/// apiKeys are accepted by every `apiKey` policy, in addition to the keys the policy lists.
+	/// apiKeys are accepted alongside policy-specific keys, except on LLM routers with `llm.policies.tenancy`.
 	/// Defining keys alone does not enable authentication.
 	/// Each key must be distinct from the keys listed in individual policies.
 	/// When `ui.policies.apiKey` is enabled, these keys also authenticate to the UI and its config API.
@@ -2835,6 +2835,10 @@ enum LocalBackendAuthKind {
 #[apply(schema_de!)]
 #[derive(Default)]
 struct LocalLLMPolicy {
+	/// Enforce organization, workspace and user model grants. Requires strict local API keys
+	/// with a scope. Global API keys are not accepted on this LLM router.
+	#[serde(default)]
+	tenancy: Option<crate::http::apikey::LLMTenancy>,
 	#[serde(flatten)]
 	gateway: LocalGatewayPolicy,
 	/// Guardrails to apply to every configured model.
@@ -3452,6 +3456,18 @@ async fn convert(
 	config: &crate::Config,
 	mut i: LocalConfig,
 ) -> anyhow::Result<NormalizedLocalConfig> {
+	let loaded_rbac = i
+		.config
+		.as_ref()
+		.as_ref()
+		.and_then(|c| c.get("rbac"))
+		.filter(|v| !v.is_null())
+		.map(|value| serde_json::from_value::<crate::rbac::ManagementRbac>(value.clone()))
+		.transpose()?;
+	anyhow::ensure!(
+		config.rbac == loaded_rbac,
+		"changing config.rbac requires a restart"
+	);
 	let client_setup = i.ui.as_mut().and_then(|ui| ui.client_setup.take());
 	if let Some(setup) = &client_setup {
 		setup.validate()?;
@@ -3477,7 +3493,7 @@ async fn convert(
 		api_keys,
 	} = i;
 	let global_api_keys =
-		http::apikey::CompiledAPIKeys::compile(api_keys, None).context("invalid global apiKeys")?;
+		http::apikey::CompiledAPIKeys::global(api_keys).context("invalid global apiKeys")?;
 	config
 		.budget_policy
 		.register(&global_api_keys.users, config.database.is_some())?;
@@ -5234,7 +5250,8 @@ async fn convert_llm_config(
 	let mut shared_prompt_guard = None;
 	let (listener_gateway_policies, listener_route_policies) = if let Some(pol) = policies {
 		let LocalLLMPolicy {
-			gateway,
+			mut gateway,
+			tenancy,
 			guardrails,
 			local_rate_limit,
 			concurrency_limit,
@@ -5243,6 +5260,19 @@ async fn convert_llm_config(
 			retry,
 			require_authentication,
 		} = pol;
+		if let Some(tenancy) = tenancy {
+			tenancy.attach(
+				gateway
+					.api_key
+					.as_mut()
+					.context("llm.policies.tenancy requires llm.policies.apiKey")?,
+			)?;
+		} else if ctx.config.rbac.is_some()
+			&& let Some(keys) = gateway.api_key.as_mut()
+		{
+			// Only the offline file validator lacks the projected directory.
+			keys.preflight_scopes()?;
+		}
 		// Guardrail is per-model config, but we let users configure it top level. Pull it out here.
 		if let Some(guard) = &guardrails {
 			guard.validate().map_err(anyhow::Error::msg)?;

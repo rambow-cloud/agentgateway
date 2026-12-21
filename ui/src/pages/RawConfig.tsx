@@ -215,7 +215,10 @@ function DatabaseResourcesPanel(props: {
 	const [expanded, setExpanded] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<ConfigResource | null>(null);
 	const deleteResource = useDeleteConfigResource();
-	const dangerousActionsVisible = useHybridFileWriteOverrideKeys();
+	const runtime = useRuntimeInfo();
+	const generation = runtime.data?.configReload?.appliedDatabaseGeneration;
+	const dangerousActionsVisible =
+		useHybridFileWriteOverrideKeys() && !runtime.data?.ui.configReadOnly;
 
 	useEffect(() => {
 		if (!dangerousActionsVisible && deleting) setDeleting(null);
@@ -224,6 +227,9 @@ function DatabaseResourcesPanel(props: {
 	return (
 		<>
 			<Panel>
+				{generation != null && (
+					<p className="muted">Last applied database generation on this instance: {generation}</p>
+				)}
 				{deleteResource.isError ? (
 					<StatusBanner state="bad" title="Delete failed">
 						{deleteResource.error.message}

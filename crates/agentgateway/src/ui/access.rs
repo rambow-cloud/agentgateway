@@ -1,0 +1,763 @@
+//! Dedicated scoped API. The generic config and telemetry APIs remain platform-only.
+use super::*;
+use crate::config_store::{self, ConfigResourceKind as Kind};
+use crate::http::apikey::TenantScope;
+use crate::rbac::{Binding, Directory, ManagementRbac, Organization, Role, User, Workspace};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Principal {
+	subject: Option<String>,
+	pub(super) platform_admin: bool,
+}
+
+fn denied() -> ErrorResponse {
+	ErrorResponse::Status(StatusCode::FORBIDDEN, "Access denied".into())
+}
+
+fn require(ok: bool) -> Result<(), ErrorResponse> {
+	if ok { Ok(()) } else { Err(denied()) }
+}
+
+pub(super) fn authenticate(
+	cfg: &ManagementRbac,
+	req: &crate::http::Request,
+) -> Result<Principal, ErrorResponse> {
+	if req.extensions().get::<AdminListener>().is_some() {
+		return Ok(Principal {
+			subject: None,
+			platform_admin: true,
+		});
+	}
+	// Consume verified claims only. Neither request headers nor the editable
+	// standardAttributes mapping can promote a caller to an administrator.
+	let claims = req
+		.extensions()
+		.get::<crate::http::jwt::Claims>()
+		.ok_or_else(denied)?;
+	require(claims.inner.get("iss").and_then(Value::as_str) == Some(cfg.issuer.as_str()))?;
+	let sub = claims
+		.inner
+		.get("sub")
+		.and_then(Value::as_str)
+		.filter(|s| !s.is_empty())
+		.ok_or_else(denied)?;
+	let platform_admin = cfg.admins.iter().any(|s| s == sub);
+	let path = req.uri().path();
+	if !platform_admin {
+		require(matches!(
+			path,
+			"/api/runtime" | "/api/config/access" | "/api/auth/login"
+		))?;
+	}
+	Ok(Principal {
+		subject: Some(sub.into()),
+		platform_admin,
+	})
+}
+
+impl Principal {
+	fn is(&self, id: &str) -> bool {
+		self.subject.as_deref() == Some(id)
+	}
+	// Built from the same snapshot used to validate the change. Never cache
+	// across requests: role revocation must affect the next request.
+	fn permissions<'a>(&'a self, dir: &'a Directory) -> Permissions<'a> {
+		let mut p = Permissions {
+			who: self,
+			organizations: HashSet::new(),
+			workspaces: HashSet::new(),
+			issuable: HashSet::new(),
+		};
+		for o in &dir.organizations {
+			if self.platform_admin || o.admins.iter().any(|u| self.is(u)) {
+				p.organizations.insert(o.id.as_str());
+			}
+		}
+		for b in &dir.bindings {
+			let s = &b.scope;
+			if self.is(&s.user) && b.role == Role::WorkspaceAdmin {
+				p.workspaces
+					.insert((s.organization.as_str(), s.workspace.as_str()));
+			}
+			if self.platform_admin || (self.is(&s.user) && b.role != Role::Viewer) {
+				p.issuable.insert(s);
+			}
+		}
+		p
+	}
+
+	fn view(
+		&self,
+		dir: &Directory,
+		rows: &[ConfigResource],
+		generation: i64,
+		allow_issuance: bool,
+	) -> Value {
+		let p = self.permissions(dir);
+		let mut places = HashSet::new();
+		let mut orgs = HashSet::new();
+		let mut subjects = HashSet::new();
+		let mut editable = Vec::new();
+		let mut issuable = Vec::new();
+		let mut bindings = Vec::new();
+		for b in &dir.bindings {
+			let s = &b.scope;
+			if !self.is(&s.user) && !p.space_admin(&s.organization, &s.workspace) {
+				continue;
+			}
+			places.insert((s.organization.as_str(), s.workspace.as_str()));
+			subjects.insert(s.user.as_str());
+			bindings.push(b);
+			if p.can_manage(b) {
+				editable.push(s);
+			}
+			if allow_issuance && p.can_issue(s) {
+				issuable.push(s);
+			}
+		}
+		let mut workspaces = Vec::new();
+		let mut managed = Vec::new();
+		for w in &dir.workspaces {
+			if p.org_admin(&w.organization) || places.contains(&(w.organization.as_str(), w.id.as_str()))
+			{
+				orgs.insert(w.organization.as_str());
+				workspaces.push(w);
+				if p.space_admin(&w.organization, &w.id) {
+					managed.push(json!({"organization":w.organization,"workspace":w.id}));
+				}
+			}
+		}
+		let mut organizations = Vec::new();
+		let mut managed_orgs = Vec::new();
+		for o in &dir.organizations {
+			if p.org_admin(&o.id) {
+				managed_orgs.push(&o.id);
+				subjects.extend(o.members.iter().chain(&o.admins).map(String::as_str));
+				organizations.push(o.clone());
+			} else if orgs.contains(o.id.as_str()) {
+				organizations.push(Organization {
+					id: o.id.clone(),
+					name: o.name.clone(),
+					allowed_models: o.allowed_models.clone(),
+					admins: Vec::new(),
+					members: Vec::new(),
+				});
+			}
+		}
+		let users: Vec<_> = dir
+			.users
+			.iter()
+			.filter(|u| self.platform_admin || self.is(&u.id) || subjects.contains(u.id.as_str()))
+			.collect();
+		let keys: Vec<_> = rows
+			.iter()
+			.filter(|r| r.kind == Kind::LlmApiKey)
+			.filter_map(|r| {
+				let scope: TenantScope = serde_json::from_value(r.value.get("scope")?.clone()).ok()?;
+				if !p.can_revoke(&scope) {
+					return None;
+				}
+				// Generic key metadata may contain arbitrary JSON. The directory
+				// exposes only a display name, never a nested metadata object.
+				let name = r
+					.value
+					.pointer("/metadata/name")
+					.and_then(Value::as_str)
+					.filter(|name| !name.trim().is_empty())
+					.unwrap_or(&r.id);
+				Some(json!({"id":r.id,"scope":scope,"name":name}))
+			})
+			.collect();
+		json!({
+				"principal": self,
+				"generation":generation, "organizations":organizations, "workspaces":workspaces,
+				"users":users, "bindings":bindings, "keys":keys,
+				"permissions":{
+						"manageOrganizations":self.platform_admin,
+						"manageWorkspaces":managed_orgs, "manageMembers":managed,
+						"editBindings":editable, "issueKeys":issuable
+				}
+		})
+	}
+}
+
+struct Permissions<'a> {
+	who: &'a Principal,
+	organizations: HashSet<&'a str>,
+	workspaces: HashSet<(&'a str, &'a str)>,
+	issuable: HashSet<&'a TenantScope>,
+}
+
+impl Permissions<'_> {
+	fn org_admin(&self, org: &str) -> bool {
+		self.organizations.contains(org)
+	}
+	fn space_admin(&self, org: &str, workspace: &str) -> bool {
+		self.org_admin(org) || self.workspaces.contains(&(org, workspace))
+	}
+	fn can_manage(&self, b: &Binding) -> bool {
+		let s = &b.scope;
+		self.who.platform_admin
+			|| (!self.who.is(&s.user)
+				&& (self.org_admin(&s.organization)
+					|| (b.role != Role::WorkspaceAdmin && self.space_admin(&s.organization, &s.workspace))))
+	}
+	fn can_issue(&self, s: &TenantScope) -> bool {
+		self.issuable.contains(s)
+	}
+	fn can_revoke(&self, s: &TenantScope) -> bool {
+		self.can_issue(s) || self.space_admin(&s.organization, &s.workspace)
+	}
+}
+
+// An organization administrator may narrow workspace limits. Reopening
+// previously withheld personal grants requires a different administrator.
+fn check_workspace_change(
+	dir: &Directory,
+	who: &Principal,
+	next: &Workspace,
+) -> Result<(), ErrorResponse> {
+	require(who.permissions(dir).org_admin(&next.organization))?;
+	if who.platform_admin {
+		return Ok(());
+	}
+	let Some(own) = dir.bindings.iter().find(|b| {
+		b.scope.organization == next.organization
+			&& b.scope.workspace == next.id
+			&& who.is(&b.scope.user)
+	}) else {
+		return Ok(());
+	};
+	let old = dir
+		.workspaces
+		.iter()
+		.find(|w| w.organization == next.organization && w.id == next.id)
+		.ok_or_else(denied)?;
+	let compile = |models: &[String]| {
+		crate::http::apikey::AllowedModels::compile(Some(models.to_vec()))
+			.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))
+	};
+	let before = compile(&old.allowed_models)?;
+	let after = compile(&next.allowed_models)?;
+	if own
+		.allowed_models
+		.iter()
+		.any(|m| after.allows(m) && !before.allows(m))
+	{
+		return Err(ErrorResponse::Status(
+			StatusCode::FORBIDDEN,
+			"Another administrator must approve changes that expand your own model access.".into(),
+		));
+	}
+	Ok(())
+}
+
+fn issuance_enabled(app: &App) -> bool {
+	!app.state.storage.is_read_only()
+		&& app
+			.state
+			.config_reload_status
+			.state
+			.read()
+			.unwrap()
+			.config
+			.as_ref()
+			.is_some_and(|config| config.llm)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub(super) enum Change {
+	SaveOrganization { value: Organization },
+	RemoveOrganization { id: String },
+	SaveWorkspace { value: Workspace },
+	RemoveWorkspace { organization: String, id: String },
+	SaveUser { value: User },
+	RemoveUser { id: String },
+	SaveBinding { value: Binding },
+	RemoveBinding { scope: TenantScope },
+	IssueKey { scope: TenantScope, name: String },
+	RevokeKey { id: String },
+}
+
+fn replace<T>(items: &mut Vec<T>, value: T, matches: impl Fn(&T, &T) -> bool) {
+	if let Some(item) = items.iter_mut().find(|old| matches(old, &value)) {
+		*item = value;
+	} else {
+		items.push(value);
+	}
+}
+
+fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), ErrorResponse> {
+	use Change::*;
+	match change {
+		SaveOrganization { value } => {
+			require(who.platform_admin)?;
+			replace(&mut dir.organizations, value, |a, b| a.id == b.id);
+		},
+		RemoveOrganization { id } => {
+			require(who.platform_admin)?;
+			dir.organizations.retain(|o| o.id != id);
+		},
+		SaveUser { value } => {
+			require(who.platform_admin)?;
+			replace(&mut dir.users, value, |a, b| a.id == b.id);
+		},
+		RemoveUser { id } => {
+			require(who.platform_admin)?;
+			dir.users.retain(|u| u.id != id);
+		},
+		SaveWorkspace { value } => {
+			check_workspace_change(dir, who, &value)?;
+			replace(&mut dir.workspaces, value, |a, b| {
+				a.id == b.id && a.organization == b.organization
+			});
+		},
+		RemoveWorkspace { organization, id } => {
+			require(who.permissions(dir).org_admin(&organization))?;
+			dir
+				.workspaces
+				.retain(|w| w.organization != organization || w.id != id);
+		},
+		SaveBinding { value } => {
+			require(who.permissions(dir).can_manage(&value))?;
+			if let Some(old) = dir.bindings.iter().find(|b| b.scope == value.scope) {
+				require(who.permissions(dir).can_manage(old))?;
+			}
+			replace(&mut dir.bindings, value, |a, b| a.scope == b.scope);
+		},
+		RemoveBinding { scope } => {
+			let old = dir
+				.bindings
+				.iter()
+				.find(|b| b.scope == scope)
+				.ok_or_else(denied)?;
+			require(who.permissions(dir).can_manage(old))?;
+			dir.bindings.retain(|b| b.scope != scope);
+		},
+		IssueKey { .. } | RevokeKey { .. } => unreachable!(),
+	}
+	dir
+		.validate()
+		.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))
+}
+
+async fn load(
+	app: &App,
+	write: bool,
+) -> Result<(ConfigResourceStore, config_store::Snapshot, Directory), ErrorResponse> {
+	let cfg = app.state.rbac.as_ref().ok_or_else(denied)?;
+	let store = app.config_resource_store()?;
+	let snapshot = if write {
+		// Candidate validation on writes needs the complete configuration.
+		store.snapshot(None).await
+	} else {
+		store.snapshot_with_directory(Kind::LlmApiKey).await
+	}
+	.map_err(resource_api_error)?;
+	let mut dir = Directory::read(&snapshot.resources)?;
+	if dir.issuer.is_empty() {
+		dir.issuer.clone_from(&cfg.issuer);
+	}
+	require(dir.issuer == cfg.issuer)?;
+	Ok((store, snapshot, dir))
+}
+
+pub(super) async fn list(
+	State(app): State<App>,
+	principal: Option<Extension<Principal>>,
+) -> Result<impl IntoResponse, ErrorResponse> {
+	let Extension(who) = principal.ok_or_else(denied)?;
+	let (_, snap, dir) = load(&app, false).await?;
+	Ok((
+		[("cache-control", "no-store")],
+		Json(who.view(
+			&dir,
+			&snap.resources,
+			snap.generation,
+			issuance_enabled(&app),
+		)),
+	))
+}
+
+pub(super) async fn update(
+	State(app): State<App>,
+	principal: Option<Extension<Principal>>,
+	headers: HeaderMap,
+	Json(change): Json<Change>,
+) -> Result<impl IntoResponse, ErrorResponse> {
+	let Extension(who) = principal.ok_or_else(denied)?;
+	// A second browser tab may have switched sessions since this form opened.
+	// This optional client precondition can only reject a write. Authorization
+	// always uses the verified principal above.
+	if let Some(expected) = headers.get("x-agentgateway-expected-subject") {
+		let decoded = percent_encoding::percent_decode(expected.as_bytes()).collect::<Vec<_>>();
+		let subject: Option<String> = serde_json::from_slice(&decoded).map_err(|_| denied())?;
+		if subject != who.subject {
+			return Err(ErrorResponse::Status(
+				StatusCode::PRECONDITION_FAILED,
+				"The signed-in account changed. Refresh before saving.".into(),
+			));
+		}
+	}
+	app.ensure_writable()?;
+	let (store, snap, mut dir) = load(&app, true).await?;
+	if parse_if_match(&headers)? != Some(snap.generation) {
+		return Err(ErrorResponse::Status(
+			StatusCode::PRECONDITION_FAILED,
+			"Access settings changed. Refresh before saving.".into(),
+		));
+	}
+	let expected = Some(snap.generation);
+	let mut secret = None;
+	let mut delete = None;
+	let mut writes = Vec::new();
+	match change {
+		Change::IssueKey { scope, name } => {
+			require(issuance_enabled(&app) && who.permissions(&dir).can_issue(&scope))?;
+			if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+				return Err(ErrorResponse::Status(
+					StatusCode::BAD_REQUEST,
+					"Invalid key name".into(),
+				));
+			}
+			let mut request = ConfigResourceUpsertRequest {
+				resources: vec![config_store::ConfigResourceUpsert {
+					value: json!({"scope":scope,"metadata":{"name":name}}),
+				}],
+			};
+			secret = config_store::generate_api_keys(&mut request)?
+				.pop()
+				.flatten();
+			writes =
+				config_store::prepare_resources(Kind::LlmApiKey, request).map_err(resource_api_error)?;
+			AuthorizationContext::default().authorize_write(&mut writes[0], "", None)?;
+		},
+		Change::RevokeKey { id } => {
+			let scope = snap
+				.resources
+				.iter()
+				.find(|r| r.kind == Kind::LlmApiKey && r.id == id)
+				.and_then(|row| row.value.get("scope"))
+				.and_then(|v| serde_json::from_value(v.clone()).ok())
+				.ok_or_else(denied)?;
+			require(who.permissions(&dir).can_revoke(&scope))?;
+			delete = Some(id);
+		},
+		other => {
+			edit(&mut dir, &who, other)?;
+			writes.push(PreparedResource {
+				kind: Kind::AccessDirectory,
+				id: "default".into(),
+				value: serde_json::to_value(&dir).map_err(anyhow::Error::from)?,
+			});
+		},
+	}
+	let candidate = if let Some(id) = &delete {
+		config_store::apply_delete(snap.resources, Kind::LlmApiKey, id)
+	} else {
+		config_store::apply_prepared_upsert(snap.resources, &writes).map_err(resource_api_error)?
+	};
+	// Never disclose unrelated provider configuration through validation diagnostics.
+	if let Err(err) = validate_materialized_config(&app, &candidate).await {
+		if who.platform_admin {
+			return Err(err);
+		}
+		return Err(ErrorResponse::Status(
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"Configuration rejected. Revoke any dependent keys before removing membership.".into(),
+		));
+	}
+	let pending = PendingWrite::begin(&app).await;
+	let generation = if let Some(id) = delete {
+		let generation = store
+			.delete(Kind::LlmApiKey, &id, expected)
+			.await
+			.map_err(resource_api_error)?;
+		pending.committed();
+		generation
+	} else {
+		let result = store
+			.upsert_prepared(writes, expected)
+			.await
+			.map_err(resource_api_error)?;
+		if result.changed() {
+			pending.committed();
+		}
+		result.generation.unwrap_or(snap.generation)
+	};
+	Ok((
+		[("cache-control", "no-store")],
+		Json(json!({"generation": generation,"key":secret})),
+	))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn actor(id: &str) -> Principal {
+		Principal {
+			subject: Some(id.into()),
+			platform_admin: false,
+		}
+	}
+
+	fn directory() -> Directory {
+		let mut d = Directory {
+			issuer: "issuer".into(),
+			..Default::default()
+		};
+		for id in ["owner", "manager", "member", "reader", "outside"] {
+			d.users.push(User {
+				id: id.into(),
+				name: id.into(),
+			});
+		}
+		for id in ["a", "b"] {
+			let members = if id == "a" {
+				vec!["manager", "member", "reader"]
+			} else {
+				vec!["outside", "member"]
+			};
+			d.organizations.push(Organization {
+				id: id.into(),
+				name: id.into(),
+				admins: if id == "a" {
+					vec!["owner".into()]
+				} else {
+					vec![]
+				},
+				members: members.iter().map(|s| s.to_string()).collect(),
+				allowed_models: vec![],
+			});
+			d.workspaces.push(Workspace {
+				organization: id.into(),
+				id: "same".into(),
+				name: id.into(),
+				allowed_models: vec![],
+			});
+			for user in members {
+				let role = match user {
+					"manager" => Role::WorkspaceAdmin,
+					"reader" => Role::Viewer,
+					_ => Role::Developer,
+				};
+				d.bindings.push(Binding {
+					scope: TenantScope {
+						organization: id.into(),
+						workspace: "same".into(),
+						user: user.into(),
+					},
+					role,
+					allowed_models: vec![],
+				});
+			}
+		}
+		d.validate().unwrap();
+		d
+	}
+
+	#[test]
+	fn same_workspace_name_is_not_an_authority_boundary() {
+		let d = directory();
+		for id in ["owner", "manager", "reader"] {
+			let view = actor(id).view(&d, &[], 3, true);
+			assert_eq!(view["workspaces"].as_array().unwrap().len(), 1);
+			assert!(!view.to_string().contains("outside"));
+			assert!(!actor(id).permissions(&d).space_admin("b", "same"));
+		}
+		let member = actor("member").view(&d, &[], 3, true);
+		assert_eq!(member["bindings"].as_array().unwrap().len(), 2);
+		assert_eq!(member["users"].as_array().unwrap().len(), 1);
+		assert_eq!(
+			actor("unknown").view(&d, &[], 3, true)["organizations"],
+			json!([])
+		);
+		assert_eq!(
+			actor("owner").view(&d, &[], 3, true)["permissions"]["issueKeys"],
+			json!([])
+		);
+	}
+
+	#[test]
+	fn workspace_admin_cannot_promote_or_overwrite_admin() {
+		let mut d = directory();
+		let who = actor("manager");
+		let mut value = d.bindings[1].clone();
+		assert!(who.permissions(&d).can_manage(&value));
+		value.role = Role::WorkspaceAdmin;
+		assert!(edit(&mut d, &who, Change::SaveBinding { value }).is_err());
+		let mut value = d.bindings[0].clone();
+		value.role = Role::Developer;
+		assert!(
+			edit(
+				&mut d,
+				&who,
+				Change::SaveBinding {
+					value: value.clone()
+				}
+			)
+			.is_err()
+		);
+		assert!(edit(&mut d, &actor("owner"), Change::SaveBinding { value }).is_ok());
+		assert!(!who.permissions(&d).space_admin("a", "same"));
+		assert!(
+			edit(
+				&mut d,
+				&who,
+				Change::RemoveUser {
+					id: "outside".into()
+				}
+			)
+			.is_err()
+		);
+	}
+
+	#[test]
+	fn organization_admin_needs_another_grantor() {
+		let mut d = directory();
+		let who = actor("owner");
+		let mut grant = d.bindings[1].clone();
+		grant.scope.user = "owner".into();
+		grant.allowed_models = vec!["team/fast".into()];
+		assert!(
+			edit(
+				&mut d,
+				&who,
+				Change::SaveBinding {
+					value: grant.clone()
+				}
+			)
+			.is_err()
+		);
+		let root = Principal {
+			subject: None,
+			platform_admin: true,
+		};
+		assert!(
+			edit(
+				&mut d,
+				&root,
+				Change::SaveBinding {
+					value: grant.clone()
+				}
+			)
+			.is_ok()
+		);
+		assert!(who.permissions(&d).can_issue(&grant.scope));
+		grant.role = Role::WorkspaceAdmin;
+		assert!(edit(&mut d, &who, Change::SaveBinding { value: grant }).is_err());
+		let mut space = d.workspaces[0].clone();
+		space.allowed_models = vec!["team/*".into()];
+		assert!(
+			edit(
+				&mut d,
+				&who,
+				Change::SaveWorkspace {
+					value: space.clone()
+				}
+			)
+			.is_err()
+		);
+		assert!(
+			edit(
+				&mut d,
+				&root,
+				Change::SaveWorkspace {
+					value: space.clone()
+				}
+			)
+			.is_ok()
+		);
+		space.allowed_models.clear();
+		assert!(edit(&mut d, &who, Change::SaveWorkspace { value: space }).is_ok());
+		assert_eq!(
+			who.view(&d, &[], 1, false)["permissions"]["issueKeys"],
+			json!([])
+		);
+	}
+
+	#[test]
+	fn directory_view_excludes_unrelated_members_at_scale() {
+		let mut d = directory();
+		let mut other = d.bindings.last().unwrap().clone();
+		for i in 0..10000 {
+			other.scope.user = format!("u-{i}");
+			d.bindings.push(other.clone());
+		}
+		assert_eq!(
+			actor("member").view(&d, &[], 1, true)["bindings"]
+				.as_array()
+				.unwrap()
+				.len(),
+			2
+		);
+		assert_eq!(
+			actor("unknown").view(&d, &[], 1, true)["bindings"],
+			json!([])
+		);
+	}
+
+	#[test]
+	fn self_service_keys_are_scoped_and_redacted() {
+		let d = directory();
+		let s = &d.bindings[1].scope;
+		assert!(actor("member").permissions(&d).can_issue(s));
+		assert!(!actor("manager").permissions(&d).can_issue(s));
+		assert!(
+			!actor("reader")
+				.permissions(&d)
+				.can_issue(&d.bindings[2].scope)
+		);
+		let row = ConfigResource {
+			kind: Kind::LlmApiKey,
+			id: "id".into(),
+			uid: None,
+			value: json!({"scope":s,"metadata":{"name":"demo"},"key":"private"}),
+			revision: 1,
+			created_at: chrono::Utc::now(),
+			updated_at: chrono::Utc::now(),
+			result: None,
+		};
+		let mut nested = row.clone();
+		nested.id = "fallback".into();
+		nested.value["metadata"]["name"] = json!({"nested":"confidential"});
+		let rows = [row, nested];
+		let view = actor("member").view(&d, &rows, 1, true);
+		assert_eq!(view["keys"][0]["name"], "demo");
+		assert_eq!(view["keys"][1]["name"], "fallback");
+		assert!(!view.to_string().contains("confidential"));
+		assert!(!view.to_string().contains("private"));
+		assert_eq!(actor("outside").view(&d, &rows, 1, true)["keys"], json!([]));
+	}
+
+	#[test]
+	fn verified_subject_and_issuer_required_even_with_headers() {
+		let cfg = ManagementRbac {
+			issuer: "issuer".into(),
+			admins: vec!["root".into()],
+		};
+		let mut req = axum::http::Request::builder()
+			.uri("/api/config/raw")
+			.header("x-user", "root")
+			.body(crate::http::Body::empty())
+			.unwrap();
+		assert!(authenticate(&cfg, &req).is_err());
+		for (issuer, sub, ok) in [
+			("other", "root", false),
+			("issuer", "reader", false),
+			("issuer", "root", true),
+		] {
+			req.extensions_mut().insert(crate::http::jwt::Claims {
+				inner: json!({"iss":issuer,"sub":sub}).as_object().unwrap().clone(),
+				jwt: "test".into(),
+			});
+			assert_eq!(authenticate(&cfg, &req).is_ok(), ok);
+		}
+	}
+}

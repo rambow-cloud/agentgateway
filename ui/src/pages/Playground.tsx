@@ -126,6 +126,7 @@ export function PlaygroundPage() {
 		virtualModels,
 		providers,
 		apiKeys: savedKeys,
+		scopedKeys,
 		acceptsSession,
 		requiresCredential,
 		requiresBasicAuth,
@@ -221,7 +222,11 @@ export function PlaygroundPage() {
 	const selectedCatalogProvider = selectedModelConfig
 		? catalogProviderName(selectedModelConfig.provider, providers)
 		: null;
-	const selectedKey = apiKeys.find(item => item.ref === selectedKeyRef) ?? apiKeys[0];
+	// Never silently switch to another membership when a scoped key disappears.
+	const [scopedKeyRef, setScopedKeyRef] = useState('');
+	const selectedKey = scopedKeys
+		? apiKeys.find(item => item.ref === scopedKeyRef)
+		: (apiKeys.find(item => item.ref === selectedKeyRef) ?? apiKeys[0]);
 	const usingSession =
 		canUseSession &&
 		(authMode === null || authMode === 'session' || (authMode === 'saved' && !selectedKey));
@@ -229,7 +234,9 @@ export function PlaygroundPage() {
 	const selectedKeyValue = usingSession ? '' : usingSaved ? selectedKey.key : apiKey;
 	const mcpAccess = useMcpClientAuth(firstMcpEndpoint);
 	const mcpToken =
-		!configuredUrl || (usingSaved && (selectedKey.kind === 'llm.apiKey' || !mcpAccess.acceptsKeys))
+		!configuredUrl ||
+		scopedKeys ||
+		(usingSaved && (selectedKey.kind === 'llm.apiKey' || !mcpAccess.acceptsKeys))
 			? ''
 			: selectedKeyValue;
 	const usingMcpSession = Boolean(
@@ -655,7 +662,12 @@ export function PlaygroundPage() {
 											next === '__session__' ? 'session' : next === '__raw__' ? 'raw' : 'saved';
 										setAuthMode(mode);
 										localStorage.setItem(storageKeys.apiKeyMode, mode);
-										if (mode === 'saved') setSelectedKeyRef(next);
+										if (mode === 'saved') {
+											if (scopedKeys) {
+												setApiKey('');
+												setScopedKeyRef(next);
+											} else setSelectedKeyRef(next);
+										}
 									}}
 								/>
 							</FieldGroup>

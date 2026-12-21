@@ -37,6 +37,7 @@ const llmPolicySections: Array<{ title: string; keys: PolicyKey[] }> = [
 			'requireAuthentication',
 			'cors',
 			'apiKey',
+			'tenancy',
 			'basicAuth',
 			'jwtAuth',
 			'oidc',
@@ -459,7 +460,11 @@ export function PolicyCatalogPage(props: {
 			{selected && selectedMeta && !policiesDisabled && !policyDataUnavailable ? (
 				<PolicyDrawer
 					key={selected}
-					disableReason={disableReason}
+					disableReason={
+						llmKeyPolicy && policies.tenancy
+							? 'Disable tenant model access before removing API key authentication.'
+							: disableReason
+					}
 					policyKey={selected}
 					title={selectedMeta.title}
 					customEditor={selectedMeta.customEditor}

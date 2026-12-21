@@ -461,11 +461,34 @@ pub fn parse_config(
 		database.as_ref(),
 	)?;
 
-	let mut storage_mode = raw.storage.clone().unwrap_or_default().mode;
-	if parse::<bool>("UI_READ_ONLY")?.unwrap_or(false) {
-		storage_mode = ConfigStoreMode::ReadOnly;
+	let mut mode = raw.storage.clone().unwrap_or_default().mode;
+	let ui_read_only = parse::<bool>("UI_READ_ONLY")?.unwrap_or(false);
+	let file_read_only = parse::<bool>("UI_FILE_READ_ONLY")?.unwrap_or(false) || raw.rbac.is_some();
+	if let Some(rbac) = &raw.rbac {
+		anyhow::ensure!(
+			mode == ConfigStoreMode::Hybrid && xds.address.is_none(),
+			"config.rbac requires Standalone hybrid storage"
+		);
+		anyhow::ensure!(
+			!matches!(&admin_addr, Address::SocketAddr(s) if !s.ip().is_loopback()),
+			"config.rbac requires a private admin listener (localhost, Unix socket, or off)"
+		);
+		rbac.validate()?;
+		let baseline: serde_json::Value = serdes::yaml::from_str(&contents)?;
+		if let Some(llm) = baseline.get("llm") {
+			crate::rbac::validate_llm(llm, false)?;
+		}
+	}
+	// Keep the hybrid store and its listener on read-only replicas. File-only
+	// replicas also need to skip automatic persistence of the session key.
+	if mode == ConfigStoreMode::File && (ui_read_only || file_read_only) {
+		mode = ConfigStoreMode::ReadOnly;
+	}
+	let storage = StorageConfig {
+		mode,
+		ui_read_only,
+		file_read_only,
 	};
-	let storage = StorageConfig { mode: storage_mode };
 	if storage.mode == ConfigStoreMode::Hybrid && database.is_none() {
 		anyhow::bail!("config.storage.mode=hybrid requires config.database.url");
 	}
@@ -480,6 +503,7 @@ pub fn parse_config(
 
 	let hbone_defaults = agent_hbone::Config::default();
 	Ok(crate::Config {
+		rbac: raw.rbac,
 		ipv6_enabled,
 		network: network.clone().into(),
 		self_identity,
@@ -1601,6 +1625,28 @@ config:
 	}
 
 	#[test]
+	fn rbac_preflight_checks_file_owned_policies() {
+		let base = "config: {rbac: {issuer: issuer}, storage: {mode: hybrid}, database: {url: 'sqlite::memory:'}}";
+		for policy in [
+			"apiKey: {mode: optional}",
+			"apiKey: {mode: permissive}",
+			"apiKey: {}",
+			"apiKey: {mode: strict}, tenancy: {organizations: []}",
+		] {
+			let error = parse_config(format!("{base}\nllm: {{policies: {{{policy}}}}}"), None)
+				.err()
+				.unwrap();
+			assert!(error.to_string().contains("config.rbac"), "{error}");
+		}
+		assert!(
+			parse_config(
+				format!("{base}\nllm: {{policies: {{apiKey: {{mode: strict}}}}}}"),
+				None
+			)
+			.is_ok()
+		);
+	}
+	#[test]
 	fn storage_defaults_to_file_mode() {
 		let _env_lock = lock_env();
 		let config = parse_config("{}".to_string(), None).expect("config should parse");
@@ -1633,6 +1679,21 @@ config:
 				.headers
 				.contains(&("x-tenant".to_string(), "team-a".to_string()))
 		);
+	}
+
+	#[test]
+	fn read_only_ui_preserves_hybrid_storage() {
+		let _env = TestEnv::set(&[("UI_READ_ONLY", "true")]);
+		let config = parse_config(
+			"config: {storage: {mode: hybrid}, database: {url: 'sqlite::memory:'}}".into(),
+			None,
+		)
+		.unwrap();
+		assert_eq!(config.storage.mode, ConfigStoreMode::Hybrid);
+		assert!(config.storage.is_read_only());
+		assert!(parse_config("config: {storage: {mode: hybrid}}".into(), None).is_err());
+		let file = parse_config("{}".into(), None).unwrap();
+		assert_eq!(file.storage.mode, ConfigStoreMode::ReadOnly);
 	}
 
 	#[test]

@@ -32,10 +32,13 @@ export function ConfigSaveButton(props: {
 }) {
 	const runtime = useRuntimeInfo();
 	const overrideKeysActive = useHybridFileWriteOverrideKeys();
+	const readOnly =
+		runtime.data?.ui.configReadOnly || runtime.data?.ui.configStoreMode === 'readOnly';
+	const locked = readOnly || (runtime.data?.ui.fileReadOnly && !props.allowHybridWrite);
 	const fileWriteDisabled =
 		runtime.data?.ui.configStoreMode === 'hybrid' && !props.allowHybridWrite;
 	// Blocked saves look disabled without hover colours; the override keys make them clickable.
-	const blocked = fileWriteDisabled && !overrideKeysActive;
+	const blocked = locked || (fileWriteDisabled && !overrideKeysActive);
 	const reasonId = useId();
 	const primary = (
 		<Button
@@ -44,8 +47,8 @@ export function ConfigSaveButton(props: {
 			icon={props.danger?.icon}
 			aria-label={props.danger?.label}
 			style={blocked ? { opacity: 0.6, pointerEvents: 'none' } : undefined}
-			disabled={props.disabled}
-			aria-disabled={fileWriteDisabled}
+			disabled={props.disabled || locked}
+			aria-disabled={locked || fileWriteDisabled}
 			aria-describedby={fileWriteDisabled ? reasonId : undefined}
 			htmlType={props.form ? 'submit' : 'button'}
 			form={props.form}
@@ -80,11 +83,15 @@ export function ConfigSaveButton(props: {
 	) : (
 		primary
 	);
-	const tooltip = !fileWriteDisabled
-		? props.danger?.label
-		: overrideKeysActive
-			? hybridFileWriteOverrideMessage
-			: (props.hybridFileWriteMessage ?? hybridFileWriteMessage);
+	const tooltip = readOnly
+		? 'Configuration is read-only on this instance.'
+		: locked
+			? 'The configuration file is managed externally.'
+			: !fileWriteDisabled
+				? props.danger?.label
+				: overrideKeysActive
+					? hybridFileWriteOverrideMessage
+					: (props.hybridFileWriteMessage ?? hybridFileWriteMessage);
 	if (!tooltip) return button;
 	return (
 		<Tooltip content={tooltip}>

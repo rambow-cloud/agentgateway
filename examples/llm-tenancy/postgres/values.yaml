@@ -1,0 +1,61 @@
+# Values for the agentgateway-standalone chart. Supply an image built from this revision.
+mode: database
+replicaCount: 2
+gateway:
+  service:
+    type: ClusterIP
+database:
+  postgres:
+    url: "${DATABASE_URL}"
+extraEnv:
+- name: UI_FILE_READ_ONLY
+  value: "true"
+- name: ADMIN_UI_ENABLED
+  value: "true"
+- name: ADMIN_ADDR
+  value: "127.0.0.1:15000"
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: tenant-gateway
+      key: DATABASE_URL
+- name: OPENAI_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: tenant-gateway
+      key: OPENAI_API_KEY
+config:
+  config:
+    logging:
+      database:
+        enabled: false
+  llm:
+    port: 4000
+    discovery: disabled
+    policies:
+      apiKey:
+        mode: strict
+        keys: []
+      tenancy:
+        organizations:
+        - id: acme
+          allowedModels: ["team/*"]
+          workspaces:
+          - id: engineering
+            allowedModels: ["team/*"]
+            users:
+            - id: alice
+              allowedModels: ["team/fast", "team/large"]
+            - id: bob
+              allowedModels: ["team/fast"]
+    models:
+    - name: team/fast
+      provider: openAI
+      params:
+        apiKey: "${OPENAI_API_KEY}"
+        model: gpt-4o-mini
+    - name: team/large
+      provider: openAI
+      params:
+        apiKey: "${OPENAI_API_KEY}"
+        model: gpt-4o

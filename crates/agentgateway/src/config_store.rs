@@ -133,6 +133,8 @@ pub enum ConfigResourceKind {
 	UiSettings,
 	#[serde(rename = "frontend.policy")]
 	FrontendPolicy,
+	#[serde(rename = "rbac.directory")]
+	AccessDirectory,
 	#[serde(rename = "session.key")]
 	SessionKey,
 }
@@ -186,6 +188,7 @@ impl ConfigResourceKind {
 			Self::UiPolicy => "ui.policy",
 			Self::UiSettings => "ui.settings",
 			Self::FrontendPolicy => "frontend.policy",
+			Self::AccessDirectory => "rbac.directory",
 			Self::SessionKey => "session.key",
 		}
 	}
@@ -219,6 +222,7 @@ impl FromStr for ConfigResourceKind {
 			"ui.policy" => Ok(Self::UiPolicy),
 			"ui.settings" => Ok(Self::UiSettings),
 			"frontend.policy" => Ok(Self::FrontendPolicy),
+			"rbac.directory" => Ok(Self::AccessDirectory),
 			"session.key" => Ok(Self::SessionKey),
 			_ => Err(ConfigResourceError::InvalidRequest(format!(
 				"unsupported config resource kind: {kind}"
@@ -395,9 +399,28 @@ impl ConfigResourceStore {
 	/// Unfiltered snapshots exclude the internal `session.key` resource; it is only read through
 	/// `session_key`.
 	pub async fn snapshot(&self, kind: Option<ConfigResourceKind>) -> anyhow::Result<Snapshot> {
+		self.read_snapshot(kind, None).await
+	}
+
+	/// Keep derived policies and personal key listings consistent with the directory
+	/// without reading every provider credential for a directory page refresh.
+	pub(crate) async fn snapshot_with_directory(
+		&self,
+		kind: ConfigResourceKind,
+	) -> anyhow::Result<Snapshot> {
+		self
+			.read_snapshot(Some(kind), Some(ConfigResourceKind::AccessDirectory))
+			.await
+	}
+
+	async fn read_snapshot(
+		&self,
+		kind: Option<ConfigResourceKind>,
+		extra: Option<ConfigResourceKind>,
+	) -> anyhow::Result<Snapshot> {
 		match &self.pool {
-			DatabasePool::Sqlite(pool) => list_sqlite(pool, kind).await,
-			DatabasePool::Postgres(pool) => list_postgres(pool, kind).await,
+			DatabasePool::Sqlite(pool) => list_sqlite(pool, kind, extra).await,
+			DatabasePool::Postgres(pool) => list_postgres(pool, kind, extra).await,
 		}
 	}
 
@@ -628,6 +651,7 @@ fn file_resource_collection(kind: ConfigResourceKind) -> Option<FileResourceColl
 		| ConfigResourceKind::McpSettings
 		| ConfigResourceKind::LlmSettings
 		| ConfigResourceKind::UiSettings
+		| ConfigResourceKind::AccessDirectory
 		| ConfigResourceKind::SessionKey => None,
 	}
 }
@@ -1026,7 +1050,9 @@ pub(crate) fn upsert_file_config_resource(
 		ConfigResourceKind::McpSettings
 		| ConfigResourceKind::LlmSettings
 		| ConfigResourceKind::UiSettings => upsert_file_settings(config, prepared),
-		ConfigResourceKind::SessionKey => Err(session_key_file_error()),
+		ConfigResourceKind::AccessDirectory | ConfigResourceKind::SessionKey => {
+			Err(session_key_file_error())
+		},
 		ConfigResourceKind::LlmProvider
 		| ConfigResourceKind::LlmModel
 		| ConfigResourceKind::LlmVirtualModel
@@ -1061,7 +1087,9 @@ pub(crate) fn delete_file_config_resource(
 		ConfigResourceKind::McpSettings
 		| ConfigResourceKind::LlmSettings
 		| ConfigResourceKind::UiSettings => delete_file_settings(config, kind, id),
-		ConfigResourceKind::SessionKey => Err(session_key_file_error()),
+		ConfigResourceKind::AccessDirectory | ConfigResourceKind::SessionKey => {
+			Err(session_key_file_error())
+		},
 		ConfigResourceKind::LlmProvider
 		| ConfigResourceKind::LlmModel
 		| ConfigResourceKind::LlmVirtualModel
@@ -1420,6 +1448,18 @@ pub(crate) fn generate_api_keys(
 /// Settles the secret an API key write stores. A value with both `key` and `keyHash` must have
 /// them match, and stores only `keyHash`. A value with neither keeps the secret of `existing`.
 fn resolve_api_key_secret(value: &mut Value, existing: Option<&Value>) -> anyhow::Result<()> {
+	// A credential already distributed to one principal must never acquire
+	// another membership's grants, even if the caller also rotates the key.
+	if let Some(old) = existing
+		&& old["scope"] != value["scope"]
+	{
+		return Err(
+			ConfigResourceError::Conflict(
+				"API key scope is immutable. Revoke this key and issue a new one.".into(),
+			)
+			.into(),
+		);
+	}
 	let Some(object) = value.as_object_mut() else {
 		return Ok(());
 	};
@@ -1605,9 +1645,19 @@ pub async fn materialize_hybrid_config(
 	source: &crate::ConfigSource,
 	store: &ConfigResourceStore,
 ) -> anyhow::Result<String> {
+	Ok(materialize_hybrid_snapshot(source, store).await?.0)
+}
+
+/// Read rows and generation in the same snapshot so a concurrent write cannot
+/// make a replica report a revision that it has yet to apply.
+pub(crate) async fn materialize_hybrid_snapshot(
+	source: &crate::ConfigSource,
+	store: &ConfigResourceStore,
+) -> anyhow::Result<(String, i64)> {
 	let base = source.read_to_string().await?;
-	let resources = store.list(None).await?;
-	materialize_runtime_config(base.as_str(), resources)
+	let snapshot = store.snapshot(None).await?;
+	let content = materialize_runtime_config(&base, snapshot.resources)?;
+	Ok((content, snapshot.generation))
 }
 
 /// Materialize the config to load. Environment variables are expanded in the file config only; UI
@@ -1642,6 +1692,7 @@ pub(crate) fn materialize_config(
 ) -> anyhow::Result<String> {
 	let mut config: Value = crate::yaml::from_str(base)?;
 	overlay_config_resources(&mut config, resources)?;
+	crate::rbac::project(&mut config, resources)?;
 	crate::yaml::to_string(&config)
 }
 
@@ -2182,6 +2233,11 @@ pub(crate) fn prepare_resource(
 				ConfigResourceError::InvalidRequest(format!("{kind} resources require an item ID")).into(),
 			);
 		},
+		ConfigResourceKind::AccessDirectory => {
+			return Err(
+				ConfigResourceError::InvalidRequest("Use the access management API".into()).into(),
+			);
+		},
 		ConfigResourceKind::SessionKey => {
 			return Err(
 				ConfigResourceError::InvalidRequest(
@@ -2197,7 +2253,9 @@ pub(crate) fn prepare_resource(
 
 fn resource_id(kind: ConfigResourceKind, value: &Value) -> anyhow::Result<String> {
 	match kind {
-		ConfigResourceKind::ModelCatalog | ConfigResourceKind::SessionKey => Ok("default".to_string()),
+		ConfigResourceKind::ModelCatalog
+		| ConfigResourceKind::AccessDirectory
+		| ConfigResourceKind::SessionKey => Ok("default".to_string()),
 		ConfigResourceKind::LlmSettings | ConfigResourceKind::UiSettings => Ok("default".to_string()),
 		ConfigResourceKind::McpSettings => match value.get("endpoint").and_then(Value::as_str) {
 			Some(endpoint) => {
@@ -2366,6 +2424,7 @@ fn string_field(
 async fn list_sqlite(
 	pool: &SqlitePool,
 	kind: Option<ConfigResourceKind>,
+	extra: Option<ConfigResourceKind>,
 ) -> anyhow::Result<Snapshot> {
 	let mut tx = pool.begin().await?;
 	let generation: i64 = sqlx::query_scalar("SELECT generation FROM agw_config_meta WHERE id = 1")
@@ -2375,10 +2434,11 @@ async fn list_sqlite(
 		sqlx::query(
 			"SELECT kind, id, uid, value_json, revision, created_at, updated_at \
 			 FROM agw_config_resources \
-			 WHERE deleted_at IS NULL AND kind = ? \
-			 ORDER BY id",
+			 WHERE deleted_at IS NULL AND kind IN (?, ?) \
+			 ORDER BY kind, id",
 		)
 		.bind(kind.as_str())
+		.bind(extra.map(|k| k.as_str()))
 		.fetch_all(&mut *tx)
 		.await?
 	} else {
@@ -2405,6 +2465,7 @@ async fn list_sqlite(
 async fn list_postgres(
 	pool: &PgPool,
 	kind: Option<ConfigResourceKind>,
+	extra: Option<ConfigResourceKind>,
 ) -> anyhow::Result<Snapshot> {
 	let mut tx = pool
 		.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2416,10 +2477,11 @@ async fn list_postgres(
 		sqlx::query(
 			"SELECT kind, id, uid, value_json, revision, created_at, updated_at \
 			 FROM agw_config_resources \
-			 WHERE deleted_at IS NULL AND kind = $1 \
-			 ORDER BY id",
+			 WHERE deleted_at IS NULL AND kind IN ($1, $2) \
+			 ORDER BY kind, id",
 		)
 		.bind(kind.as_str())
+		.bind(extra.map(|k| k.as_str()))
 		.fetch_all(&mut *tx)
 		.await?
 	} else {
@@ -2550,12 +2612,19 @@ async fn upsert_sqlite(
 		changed.push((kind, id, written));
 	}
 
+	let wrote = changed.iter().any(|(_, _, written)| *written);
 	let mut resources = Vec::with_capacity(changed.len());
 	for (kind, id, written) in changed {
 		if let Some(mut resource) = fetch_sqlite_resource(&mut tx, kind, &id).await? {
 			resource.result = Some(WriteResult::of(written, resource.revision));
 			resources.push(resource);
 		}
+	}
+	// The optimistic generation check increments the locked row by one.
+	// Roll it back with a no-op batch so a retry cannot desynchronize replicas.
+	if !wrote {
+		tx.rollback().await?;
+		return Ok((resources, generation - 1));
 	}
 	tx.commit().await?;
 	Ok((resources, generation))
@@ -2607,9 +2676,11 @@ async fn upsert_postgres(
 			resources.push(resource);
 		}
 	}
-	if wrote {
-		notify_postgres(&mut tx, notification_id).await?;
+	if !wrote {
+		tx.rollback().await?;
+		return Ok((resources, generation - 1));
 	}
+	notify_postgres(&mut tx, notification_id).await?;
 	tx.commit().await?;
 	Ok((resources, generation))
 }
@@ -3089,6 +3160,48 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn directory_snapshot_includes_only_requested_resources_at_the_same_generation() {
+		use ConfigResourceKind as Kind;
+		let dir = tempfile::tempdir().unwrap();
+		let store = file_backed_store(&dir).await;
+		let write = store
+			.upsert_prepared(
+				vec![
+					test_provider("private"),
+					PreparedResource {
+						kind: Kind::AccessDirectory,
+						id: "default".into(),
+						value: json!({"issuer":"issuer"}),
+					},
+					PreparedResource {
+						kind: Kind::LlmPolicy,
+						id: "apiKey".into(),
+						value: json!({"mode":"strict"}),
+					},
+				],
+				None,
+			)
+			.await
+			.unwrap();
+		let snap = store
+			.snapshot_with_directory(Kind::LlmPolicy)
+			.await
+			.unwrap();
+		assert_eq!(Some(snap.generation), write.generation);
+		assert_eq!(
+			snap
+				.resources
+				.iter()
+				.map(|row| row.kind)
+				.collect::<Vec<_>>(),
+			[Kind::LlmPolicy, Kind::AccessDirectory]
+		);
+		let listed = store.list(Some(Kind::LlmPolicy)).await.unwrap();
+		assert_eq!(listed.len(), 1);
+		assert_eq!(listed[0].kind, Kind::LlmPolicy);
+	}
+
+	#[tokio::test]
 	async fn rejects_a_write_pinned_to_a_stale_generation() {
 		let dir = tempfile::tempdir().expect("tempdir");
 		let store = file_backed_store(&dir).await;
@@ -3204,6 +3317,76 @@ mod tests {
 		let mut different = test_provider("a");
 		different.value["provider"] = json!("anthropic");
 		assert_eq!(upsert(different).await, (Some(WriteResult::Updated), 2));
+	}
+
+	#[tokio::test]
+	async fn identical_upsert_preserves_the_generation_and_stale_writes_fail() {
+		let dir = tempfile::tempdir().unwrap();
+		let store = file_backed_store(&dir).await;
+		let gen1 = store
+			.upsert_prepared(vec![test_provider("a")], None)
+			.await
+			.unwrap()
+			.generation
+			.unwrap();
+		let same = store
+			.upsert_prepared(vec![test_provider("a")], Some(gen1))
+			.await
+			.unwrap();
+		assert!(!same.changed());
+		assert_eq!(same.generation, Some(gen1));
+		assert_eq!(store.snapshot(None).await.unwrap().generation, gen1);
+		let batch = store
+			.upsert_prepared(vec![test_provider("a"), test_provider("b")], Some(gen1))
+			.await
+			.unwrap();
+		assert_eq!(batch.generation, Some(gen1 + 1));
+		let stale = store
+			.upsert_prepared(vec![test_provider("a")], Some(gen1))
+			.await
+			.unwrap_err();
+		assert!(is_generation_conflict(&stale));
+	}
+
+	#[test]
+	fn scoped_key_updates_cannot_move_the_secret() {
+		let old =
+			json!({"scope":{"organization":"a","workspace":"eng","user":"alice"},"key":"test-only"});
+		for prepare in [prepare_api_key_update, prepare_file_api_key_update] {
+			for field in ["organization", "workspace", "user"] {
+				let mut value = json!({"scope":old["scope"]});
+				value["scope"][field] = json!("other");
+				assert!(
+					prepare(
+						ConfigResourceKind::LlmApiKey,
+						"id".into(),
+						value,
+						None,
+						Some(&old)
+					)
+					.is_err()
+				);
+			}
+			assert!(
+				prepare(
+					ConfigResourceKind::LlmApiKey,
+					"id".into(),
+					json!({}),
+					None,
+					Some(&old)
+				)
+				.is_err()
+			);
+			let kept = prepare(
+				ConfigResourceKind::LlmApiKey,
+				"id".into(),
+				json!({"scope":old["scope"]}),
+				None,
+				Some(&old),
+			)
+			.unwrap();
+			assert_eq!(kept.value["key"], old["key"]);
+		}
 	}
 
 	#[tokio::test]

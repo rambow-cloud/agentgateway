@@ -11,7 +11,7 @@ use crate::ui::client_setup::ClientSetup;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeConfigInfo {
-	llm: bool,
+	pub(crate) llm: bool,
 	mcp: bool,
 	/// Whether the config has a `ui` section.
 	ui: bool,

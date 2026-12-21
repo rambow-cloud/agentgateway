@@ -212,6 +212,7 @@ export function PolicyDrawer(props: {
 						policyKey={props.policyKey}
 						customEditor={props.customEditor}
 						policyValue={policy.value}
+						scopedKeys={Boolean(props.policies?.tenancy)}
 						help={props.help}
 						saving={props.saving}
 						schemaRoot={props.schemaRoot}
@@ -250,6 +251,7 @@ export function PolicyEditorBody(props: {
 	policyKey: string;
 	customEditor?: PolicyEditorKind;
 	policyValue: unknown;
+	scopedKeys?: boolean;
 	help: SchemaHelp;
 	saving: boolean;
 	schemaRoot?: string;
@@ -363,6 +365,7 @@ function CustomPolicyEditor(
 				) : props.customEditor === 'apiKey' ? (
 					<ApiKeyPolicyEditor
 						llm={schemaRoot === 'LocalLLMPolicy'}
+						scoped={schemaRoot === 'LocalLLMPolicy' && Boolean(props.scopedKeys)}
 						formId={props.formId}
 						policy={props.policyValue as LocalAPIKeys | null}
 						help={props.help}

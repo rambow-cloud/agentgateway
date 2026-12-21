@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../../schema/config.json
+config:
+  storage:
+    mode: hybrid
+  database:
+    url: "${DATABASE_URL}"
+  logging:
+    database:
+      enabled: false
+
+llm:
+  port: 4000
+  discovery: disabled
+  policies:
+    apiKey:
+      mode: strict
+      keys: []
+    tenancy:
+      organizations:
+      - id: acme
+        allowedModels: ["team/*"]
+        workspaces:
+        - id: engineering
+          allowedModels: ["team/*"]
+          users:
+          - id: alice
+            allowedModels: ["team/fast", "team/large"]
+          - id: bob
+            allowedModels: ["team/fast"]
+  models:
+  - name: team/fast
+    provider: openAI
+    params:
+      apiKey: "${OPENAI_API_KEY}"
+      model: gpt-4o-mini
+  - name: team/large
+    provider: openAI
+    params:
+      apiKey: "${OPENAI_API_KEY}"
+      model: gpt-4o

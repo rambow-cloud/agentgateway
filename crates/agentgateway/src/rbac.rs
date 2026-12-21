@@ -1,0 +1,275 @@
+//! Standalone management roles and the separate projection of model grants.
+use crate::config_store::{ConfigResource, ConfigResourceKind};
+use crate::http::apikey::{AllowedModels, TenantScope};
+use anyhow::ensure;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagementRbac {
+	/// Expected iss of verified JWT or OIDC credentials on the UI listener.
+	pub issuer: String,
+	/// Platform administrators identified by immutable subject (sub). Keep the admin port private.
+	#[serde(default)]
+	pub admins: Vec<String>,
+}
+
+pub(crate) fn valid(text: &str) -> bool {
+	!text.is_empty()
+		&& text.len() <= 256
+		&& text.trim() == text
+		&& !text.chars().any(char::is_control)
+}
+
+impl ManagementRbac {
+	pub(crate) fn validate(&self) -> anyhow::Result<()> {
+		ensure!(
+			valid(&self.issuer) && self.admins.iter().all(|s| valid(s)),
+			"invalid config.rbac issuer or subject"
+		);
+		Ok(())
+	}
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Directory {
+	pub issuer: String,
+	pub organizations: Vec<Organization>,
+	pub workspaces: Vec<Workspace>,
+	pub users: Vec<User>,
+	pub bindings: Vec<Binding>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Organization {
+	pub id: String,
+	pub name: String,
+	pub allowed_models: Vec<String>,
+	pub admins: Vec<String>,
+	pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Workspace {
+	pub organization: String,
+	pub id: String,
+	pub name: String,
+	pub allowed_models: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct User {
+	pub id: String,
+	pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Role {
+	WorkspaceAdmin,
+	Developer,
+	Viewer,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Binding {
+	pub scope: TenantScope,
+	pub role: Role,
+	pub allowed_models: Vec<String>,
+}
+
+impl Directory {
+	pub fn read(rows: &[ConfigResource]) -> anyhow::Result<Self> {
+		match rows
+			.iter()
+			.find(|r| r.kind == ConfigResourceKind::AccessDirectory)
+		{
+			Some(row) => Ok(serde_json::from_value(row.value.clone())?),
+			None => Ok(Self::default()),
+		}
+	}
+
+	pub fn validate(&self) -> anyhow::Result<()> {
+		let mut users = HashSet::new();
+		for user in &self.users {
+			ensure!(
+				valid(&user.id) && valid(&user.name) && users.insert(&user.id),
+				"Invalid or duplicate user"
+			);
+		}
+		let mut orgs = HashSet::new();
+		let mut eligible = HashSet::new();
+		for org in &self.organizations {
+			ensure!(
+				valid(&org.id) && valid(&org.name) && orgs.insert(&org.id),
+				"Invalid or duplicate organization"
+			);
+			for id in org.members.iter().chain(&org.admins) {
+				ensure!(
+					users.contains(id),
+					"Remove organization assignments before deleting a user"
+				);
+				eligible.insert((&org.id, id));
+			}
+			AllowedModels::compile(Some(org.allowed_models.clone()))?;
+		}
+		let mut spaces = HashSet::new();
+		for w in &self.workspaces {
+			ensure!(
+				orgs.contains(&w.organization),
+				"Workspace requires an existing organization"
+			);
+			ensure!(
+				valid(&w.id) && valid(&w.name) && spaces.insert((&w.organization, &w.id)),
+				"Invalid or duplicate workspace"
+			);
+			AllowedModels::compile(Some(w.allowed_models.clone()))?;
+		}
+		let mut bindings = HashSet::new();
+		for b in &self.bindings {
+			let s = &b.scope;
+			ensure!(
+				spaces.contains(&(&s.organization, &s.workspace)) && bindings.insert(s),
+				"Missing workspace or duplicate membership"
+			);
+			ensure!(
+				eligible.contains(&(&s.organization, &s.user)),
+				"Assign the user to the organization first, or remove their workspace memberships before removing them"
+			);
+			ensure!(
+				b.allowed_models
+					.iter()
+					.all(|m| valid(m) && !m.contains('*')),
+				"Members require exact model names"
+			);
+		}
+		Ok(())
+	}
+
+	// Runtime permissions are always explicit. An administrative role grants no models.
+	pub fn tenancy(&self) -> Value {
+		// Group once, preserving directory order within every parent. Workspace
+		// IDs are only unique inside their organization.
+		let mut members: HashMap<_, Vec<Value>> = HashMap::new();
+		for binding in &self.bindings {
+			let scope = &binding.scope;
+			members
+				.entry((&scope.organization, &scope.workspace))
+				.or_default()
+				.push(json!({"id":scope.user, "allowedModels":binding.allowed_models}));
+		}
+		let mut workspaces: HashMap<_, Vec<Value>> = HashMap::new();
+		for w in &self.workspaces {
+			let users = members
+				.remove(&(&w.organization, &w.id))
+				.unwrap_or_default();
+			workspaces
+				.entry(&w.organization)
+				.or_default()
+				.push(json!({"id":w.id, "allowedModels":w.allowed_models, "users":users}));
+		}
+		let orgs: Vec<_> = self
+			.organizations
+			.iter()
+			.map(|o| {
+				let spaces = workspaces.remove(&o.id).unwrap_or_default();
+				json!({"id":o.id, "allowedModels":o.allowed_models, "workspaces":spaces})
+			})
+			.collect();
+		json!({"organizations":orgs})
+	}
+}
+
+/// Preflight can check file-owned policies without connecting to the database.
+/// A policy supplied exclusively by the database is checked after overlay.
+pub(crate) fn validate_llm(llm: &Value, materialized: bool) -> anyhow::Result<()> {
+	ensure!(
+		llm.pointer("/policies/tenancy").is_none(),
+		"config.rbac manages tenancy; remove llm.policies.tenancy"
+	);
+	if materialized || llm.pointer("/policies/apiKey").is_some() {
+		ensure!(
+			llm.pointer("/policies/apiKey/mode").and_then(Value::as_str) == Some("strict"),
+			"config.rbac requires strict LLM API key authentication"
+		);
+	}
+	Ok(())
+}
+
+/// Apply the directory to the same generation as the keys. An empty directory
+/// must still exclude global keys from the managed LLM router.
+pub(crate) fn project(config: &mut Value, rows: &[ConfigResource]) -> anyhow::Result<()> {
+	let directory = Directory::read(rows)?;
+	let Some(issuer) = config
+		.pointer("/config/rbac/issuer")
+		.and_then(Value::as_str)
+	else {
+		ensure!(
+			directory.issuer.is_empty(),
+			"This database requires config.rbac"
+		);
+		return Ok(());
+	};
+	ensure!(
+		directory.issuer.is_empty() || directory.issuer == issuer,
+		"RBAC directory belongs to another issuer"
+	);
+	directory.validate()?;
+	if let Some(llm) = config.get_mut("llm") {
+		validate_llm(llm, true)?;
+		llm["policies"]["tenancy"] = directory.tenancy();
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn projection_preserves_order_and_scopes_repeated_workspace_names() {
+		let mut dir: Directory = serde_json::from_value(json!({
+            "issuer": "issuer",
+            "users": [{"id":"alice","name":"Alice"},{"id":"bob","name":"Bob"}],
+            "organizations": [
+                {"id":"b","name":"B","allowedModels":[],"admins":["bob"],"members":[]},
+                {"id":"a","name":"A","allowedModels":[],"admins":[],"members":["alice","bob"]},
+                {"id":"empty","name":"Empty","allowedModels":[],"admins":[],"members":[]}
+            ],
+            "workspaces": [
+                {"organization":"a","id":"same","name":"First","allowedModels":[]},
+                {"organization":"b","id":"same","name":"Second","allowedModels":[]},
+                {"organization":"a","id":"empty","name":"Empty","allowedModels":[]}
+            ],
+            "bindings": [
+                {"scope":{"organization":"a","workspace":"same","user":"bob"},"role":"developer","allowedModels":["fast"]},
+                {"scope":{"organization":"b","workspace":"same","user":"bob"},"role":"developer","allowedModels":["large"]},
+                {"scope":{"organization":"a","workspace":"same","user":"alice"},"role":"viewer","allowedModels":[]}
+            ]
+        })).unwrap();
+		dir.validate().unwrap();
+		let projection = dir.tenancy();
+		let orgs = &projection["organizations"];
+		assert_eq!(orgs[0]["id"], "b");
+		assert_eq!(
+			orgs[0]["workspaces"][0]["users"],
+			json!([{"id":"bob","allowedModels":["large"]}])
+		);
+		assert_eq!(
+			orgs[1]["workspaces"][0]["users"],
+			json!([{"id":"bob","allowedModels":["fast"]},{"id":"alice","allowedModels":[]}])
+		);
+		assert_eq!(orgs[1]["workspaces"][1]["users"], json!([]));
+		assert_eq!(orgs[2]["workspaces"], json!([]));
+		dir.bindings[1].scope.user = "alice".into();
+		assert!(dir.validate().is_err());
+	}
+}
