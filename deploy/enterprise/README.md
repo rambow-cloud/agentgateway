@@ -155,6 +155,8 @@ docker compose --env-file .env.external -f compose.external.yaml logs --tail 50 
 
 ## 部门与用户组
 
+升级已有部署时，先升级所有读写副本并核对配置同步状态，再创建首个部门或组。旧版本无法读取含有 groups 的目录，会继续使用上一次成功加载的权限。回滚到旧版前需移除组并核对原有直接授权。
+
 在 **Organizations** 中先把用户加入组织，再用 **Add group** 创建部门或用户组。部门可作为父级，最多 32 层。用户组可挂到部门下，成员可以同时属于多个组。只有平台或该组织的管理员能读取和维护完整名单。组织管理员无法通过移动部门给自己新增权限。
 
 例如为研发部添加工作空间 engineering 的 Developer 角色，指定模型 team/fast，再将应用组挂到研发部下。在 **Departments & groups** 展开研发部，将组织成员加入应用组。成员可以在 **Memberships** 查看生效角色并签发个人密钥。

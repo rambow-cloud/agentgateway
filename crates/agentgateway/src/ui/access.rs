@@ -151,6 +151,15 @@ impl Principal {
 		let mut places = HashSet::new();
 		let mut orgs = HashSet::new();
 		let mut subjects = HashSet::new();
+		let direct: Vec<_> = dir
+			.bindings
+			.iter()
+			.filter(|b| {
+				self.is(&b.scope.user) || p.space_admin(&b.scope.organization, &b.scope.workspace)
+			})
+			.collect();
+		let direct_scopes: HashSet<_> = direct.iter().map(|b| &b.scope).collect();
+		let mut inherited = Vec::new();
 		let mut editable = Vec::new();
 		let mut issuable = Vec::new();
 		let mut bindings = Vec::new();
@@ -162,7 +171,10 @@ impl Principal {
 			places.insert((s.organization.as_str(), s.workspace.as_str()));
 			subjects.insert(s.user.as_str());
 			bindings.push(b);
-			if p.can_manage(b) {
+			if dir.inherited.contains(s) {
+				inherited.push(s);
+			}
+			if p.can_manage(b) && direct_scopes.contains(s) {
 				editable.push(s);
 			}
 			if allow_issuance && p.can_issue(s) {
@@ -229,7 +241,7 @@ impl Principal {
 				"principal": self,
 				"generation":generation, "organizations":organizations, "workspaces":workspaces,
 				"users":users, "bindings":bindings, "keys":keys,
-				"directBindings":dir.bindings.iter().filter(|b| self.is(&b.scope.user) || p.space_admin(&b.scope.organization,&b.scope.workspace)).collect::<Vec<_>>(),
+				"directBindings":direct,"inherited":inherited,
 				"groups":dir.groups.iter().filter(|g|p.org_admin(&g.organization)).collect::<Vec<_>>(),
 				"permissions":{
 						"manageOrganizations":self.platform_admin,
@@ -456,19 +468,31 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	use Change::*;
 	let offboard = matches!(change, OffboardUser { .. });
 	let resume = matches!(change, ResumeUser { .. });
-	let groups_changed = matches!(change, SaveGroup { .. } | RemoveGroup { .. });
-	let own = |dir: &Directory| {
-		dir
-			.effective()
-			.iter()
-			.filter(|b| who.is(&b.scope.user))
-			.cloned()
-			.collect::<Vec<_>>()
-	};
-	let before = (groups_changed && !who.platform_admin).then(|| own(dir));
 	match change {
 		SaveGroup { value } => {
 			require(who.permissions(dir).org_admin(&value.organization))?;
+			if !who.platform_admin {
+				// Protect each grant source even when an equal direct role masks a change.
+				let groups: std::collections::HashMap<_, _> = dir
+					.groups
+					.iter()
+					.filter(|g| g.organization == value.organization)
+					.map(|g| (&g.id, g))
+					.collect();
+				let includes_self = |g: &Group| g.members.iter().any(|u| who.is(u));
+				require(!includes_self(&value) || groups.get(&value.id).is_some_and(|g| includes_self(g)))?;
+				for group in groups.values().filter(|g| includes_self(g)) {
+					let mut node = *group;
+					loop {
+						if node.id == value.id {
+							require(node.parent == value.parent && node.grants == value.grants)?;
+							break;
+						}
+						let Some(parent) = &node.parent else { break };
+						node = groups[parent];
+					}
+				}
+			}
 			replace(&mut dir.groups, value, |a, b| {
 				a.id == b.id && a.organization == b.organization
 			});
@@ -501,6 +525,12 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					"Supply 1 to 100 people".into(),
 				));
 			}
+			let mut assigned: HashSet<String> = dir
+				.effective()
+				.iter()
+				.filter(|b| b.scope.organization == organization && b.scope.workspace == workspace)
+				.map(|b| b.scope.user.clone())
+				.collect();
 			let org = dir
 				.organizations
 				.iter_mut()
@@ -514,7 +544,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					workspace: workspace.clone(),
 				};
 				if dir.suspended.contains(id)
-					|| dir.bindings.iter().any(|b| b.scope == scope)
+					|| !assigned.insert(id.clone())
 					|| dir.users.iter().any(|u| u.id == *id && u.name != user.name)
 				{
 					return Err(ErrorResponse::Status(
@@ -595,19 +625,6 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	dir
 		.validate()
 		.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
-	if let Some(before) = before {
-		// A department move can change an administrator's grants several levels below it.
-		for new in own(dir) {
-			require(before.iter().any(|b| {
-				b.scope == new.scope
-					&& b.role == new.role
-					&& new
-						.allowed_models
-						.iter()
-						.all(|model| b.allowed_models.contains(model))
-			}))?;
-		}
-	}
 	Ok(())
 }
 
@@ -1012,6 +1029,17 @@ mod tests {
 		let save = |d: &mut Directory, value| edit(d, &owner, Change::SaveGroup { value });
 		save(&mut d, group("org", None, vec![])).unwrap();
 		save(&mut d, group("team", Some("org"), vec!["member"])).unwrap();
+		let mut admin = actor("platform");
+		admin.platform_admin = true;
+		let mut duplicate = group("copy", None, vec!["owner"]);
+		duplicate.grants[0].role = Role::Developer;
+		duplicate.grants[0].allowed_models.clear();
+		let mut existing = d.bindings[1].clone();
+		existing.scope.user = "owner".into();
+		edit(&mut d, &admin, Change::SaveBinding { value: existing }).unwrap();
+		assert!(save(&mut d.clone(), duplicate).is_err());
+		let view = owner.view(&d, &[], 1, true, &[]);
+		assert_eq!(view["inherited"], json!([d.bindings[1].scope]));
 		let member = actor("member");
 		assert!(member.permissions(&d).space_admin("a", "same"));
 		assert!(!member.permissions(&d).space_admin("b", "same"));

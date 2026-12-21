@@ -154,6 +154,8 @@ pub(crate) struct Directory {
 	// Derived grants must never be saved as direct memberships.
 	#[serde(skip)]
 	pub resolved: Option<Vec<Binding>>,
+	#[serde(skip)]
+	pub inherited: HashSet<TenantScope>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -217,7 +219,7 @@ pub(crate) struct Group {
 	pub grants: Vec<GroupGrant>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct GroupGrant {
 	pub workspace: String,
@@ -311,6 +313,7 @@ impl Directory {
 			);
 			exact_models(&b.allowed_models)?;
 		}
+		self.inherited.clear();
 		if self.groups.is_empty() {
 			self.resolved = None;
 			return Ok(());
@@ -360,6 +363,7 @@ impl Directory {
 						.checked_sub(
 							g.members
 								.len()
+								.max(1)
 								.saturating_mul(1 + grant.allowed_models.len()),
 						)
 						.ok_or_else(|| anyhow::anyhow!("Too many inherited grants"))?;
@@ -369,6 +373,7 @@ impl Directory {
 							workspace: grant.workspace.clone(),
 							user: user.clone(),
 						};
+						self.inherited.insert(scope.clone());
 						let b = effective.entry(scope.clone()).or_insert_with(|| Binding {
 							scope,
 							role: grant.role,

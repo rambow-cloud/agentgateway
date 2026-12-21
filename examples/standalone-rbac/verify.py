@@ -301,6 +301,10 @@ ui:
         write("saveGroup", user="owner", value=dict(team, members=["other"]), status=422)
         write("saveGroup", user="dev", value=team, status=403)
         assert not get("dev")["groups"]
+        write(
+            "onboard", users=[dict(id="dev", name="dev")], organization="a",
+            workspace="same", role="viewer", allowedModels=[], status=422,
+        )
         inherited = write("issueKey", user="dev", scope=scope("dev"), name="team")
         eventually(lambda: r.generation() == inherited["generation"])
         assert r.models(inherited["key"]) == ["team/fast"]

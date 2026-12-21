@@ -156,6 +156,7 @@ function DirectoryPage({
 	const managedOrgs = new Set(p.manageWorkspaces);
 	const managedPlaces = new Set(p.manageMembers.map(placeId));
 	const editable = new Set(p.editBindings.map(scopeId));
+	const inherited = new Set(data.inherited?.map(scopeId));
 	const direct = new Map((data.directBindings ?? data.bindings).map(b => [scopeId(b.scope), b]));
 	const issuable = new Set(p.issueKeys.map(scopeId));
 	const counts = new Map<string, number>();
@@ -516,7 +517,12 @@ function DirectoryPage({
 											title: 'Effective role',
 											render: (_, b) => (
 												<>
-													{roles[b.role]} {!direct.has(scopeId(b.scope)) && <Tag>Inherited</Tag>}
+													{roles[b.role]}{' '}
+													{inherited.has(scopeId(b.scope)) && (
+														<Tag>
+															{direct.has(scopeId(b.scope)) ? 'Direct + inherited' : 'Inherited'}
+														</Tag>
+													)}
 												</>
 											)
 										},
@@ -678,6 +684,12 @@ function AccessEditor({
 	close: () => void;
 }) {
 	const [form] = Form.useForm<Fields>();
+	const affected =
+		e.kind === 'membership'
+			? e.value?.scope
+			: e.kind === 'remove' && e.change.action === 'removeBinding'
+				? e.change.scope
+				: undefined;
 	const existing = 'value' in e && !!e.value;
 	const org =
 		e.kind === 'membership'
@@ -795,6 +807,12 @@ function AccessEditor({
 			onCancel={() => !saving && close()}
 		>
 			{error && <Alert type="error" message={error} />}
+			{affected && data.inherited?.some(s => scopeId(s) === scopeId(affected)) && (
+				<Alert
+					type="warning"
+					message="This changes only the direct grant. Inherited roles and model access remain active."
+				/>
+			)}
 			<Form
 				form={form}
 				layout="vertical"
@@ -1073,7 +1091,7 @@ function AccessEditor({
 						label="Allowed models"
 						extra={
 							e.kind === 'membership' || e.kind === 'onboard'
-								? 'Enter exact names. Both organization and workspace limits apply. Empty denies access.'
+								? 'Enter exact names. Organization and workspace limits apply. Empty grants no additional models.'
 								: 'Enter model names or patterns such as team/*. Empty denies access.'
 						}
 					>

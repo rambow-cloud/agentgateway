@@ -42,6 +42,7 @@ export interface Directory {
 	workspaces: Workspace[];
 	bindings: Binding[];
 	directBindings?: Binding[];
+	inherited?: Scope[];
 	groups?: Group[];
 	keys: { id: string; name: string; scope: Scope; revoke?: boolean; activity?: boolean }[];
 	permissions: {
