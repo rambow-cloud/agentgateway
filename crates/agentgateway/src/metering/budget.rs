@@ -376,7 +376,17 @@ mod tests {
 		invalid.id = "bad".into();
 		invalid.started_ms = i64::MAX;
 		persist(path, &invalid).await?;
-		assert!(drain(&pool, path).await.is_err());
+		let mut batch = vec![
+			(capture.event, path.join("one.usage")),
+			(invalid, path.join("bad.usage")),
+		];
+		assert!(deliver_batch(&pool, &mut batch).await.is_err());
+		assert_eq!(
+			sqlx::query_as::<_, (i64, i64)>("SELECT used,reserved FROM agw_team_months")
+				.fetch_all(&pool)
+				.await?,
+			vec![(0, 10); 2]
+		);
 		assert_eq!(std::fs::read_dir(path)?.count(), 2);
 		assert_eq!(
 			sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agw_usage_events")
@@ -386,7 +396,7 @@ mod tests {
 		);
 		fs::remove_file(path.join("bad.usage")).await?;
 		drain(&pool, path).await?;
-		persist(path, &capture.event).await?;
+		persist(path, &batch[0].0).await?;
 		drain(&pool, path).await?;
 		assert_eq!(std::fs::read_dir(path)?.count(), 0);
 		let months: Vec<(i64, i64, i64)> =

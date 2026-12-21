@@ -65,7 +65,11 @@ to this fork. Commercial binaries, migrations and CRDs are outside this matrix.
   If external storage is ahead, keep delivery and purging paused. Recover the
   missing history from retained backups before continuing the chain.
 - **Usage reconciliation.** Preserve a copy of the outboxes before reconnecting
-  each replica to its original volume. Check event IDs and attempts, totals,
+  each replica to its original volume. A failed settlement retains the whole
+  transaction (up to 16 consecutive events from one organization). If the same
+  event repeatedly blocks replay, stop the writer and preserve the original
+  files before isolating the affected event for manual reconciliation.
+  Check event IDs and attempts, totals,
   supplier USD, budgets, adjustments and closed statements. Delivered events
   have left the outbox. A restored database can lose them. Use retained WAL,
   external exports and supplier records to reconcile missing charges and
