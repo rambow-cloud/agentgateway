@@ -42,12 +42,30 @@ git push origin refs/tags/enterprise-v1.0.0
 
 仅 `enterprise-v主.次.补丁` 标签触发这条发布路径。三个镜像先构建，在临时 PostgreSQL 和 Dex 上通过登录与人员管理验收后推送到 `ghcr.io/<仓库所有者>/<镜像名>:<标签>`。不覆盖 latest。仅在三个推送均成功且下载到 `enterprise-image-digests` 工件后投产。推送中断时可能只有部分镜像存在，请勿混用版本。私有包需先用具有 read:packages 的凭据登录 GHCR。正式环境优先按摘要拉取。此处的 v1.0.0 仅展示命名规则。
 
+### 离线搬运本地开发镜像
+
+在有 Docker 和本地镜像的构建机上运行以下命令。镜像包不包含密码、业务数据和第三方依赖镜像。完全离线的机器还需提前准备 postgres:17-alpine、ghcr.io/dexidp/dex:v2.44.0 和 httpd:2.4-alpine。
+
+```bash
+docker save local/agentgateway:local-dev local/agentgateway-controller:local-dev local/agentgateway-enterprise:local-dev | gzip -1 > enterprise-linux-amd64-dev.tar.gz
+sha256sum enterprise-linux-amd64-dev.tar.gz > enterprise-linux-amd64-dev.tar.gz.sha256
+```
+
+将两个文件一同复制到目标 amd64 主机，执行以下命令，然后从同一提交的仓库运行本地环境。
+
+```bash
+sha256sum -c enterprise-linux-amd64-dev.tar.gz.sha256
+docker load -i enterprise-linux-amd64-dev.tar.gz
+```
+
 ## 本地环境
 
 本节使用本机镜像。使用已发布的镜像时，在首次初始化前导出 `GATEWAY_IMAGE`，例如 `ghcr.io/rambow-cloud/agentgateway:enterprise-v1.0.0`。运行时只需 Docker Compose v2、Bash、OpenSSL 和 curl，首次启动需下载 PostgreSQL、Dex 与生成密码哈希的 httpd 工具镜像。
 
 ```bash
 cd deploy/enterprise
+# 此处仅调整仓库中的公开模板。凭据只放在 .env 中。
+chmod 644 dex.yaml gateway.yaml
 ./init.sh
 docker compose up -d --wait --wait-timeout 120
 docker compose ps
@@ -112,6 +130,8 @@ docker compose restart gateway
 3. 停止占用相同端口的本地环境，清除 shell 中同名变量，运行以下命令。
 
 ```bash
+chmod 644 external.yaml
+chmod 600 .env.external
 docker compose --env-file .env.external -f compose.external.yaml config --quiet
 docker compose --env-file .env.external -f compose.external.yaml up -d --wait
 docker compose --env-file .env.external -f compose.external.yaml logs --tail 50 gateway
@@ -123,6 +143,7 @@ docker compose --env-file .env.external -f compose.external.yaml logs --tail 50 
 
 | 现象 | 优先检查 |
 | --- | --- |
+| 配置文件 Permission denied | 非 root 容器必须可读公开 YAML。使用 umask 077 或切换分支后检查模板文件权限。勿放宽密钥文件权限 |
 | 容器无法启动 | 查看对应服务日志，核对镜像架构、私有包拉取权限、数据库可达性和 YAML 文件读权限 |
 | Dex 不健康或登录循环 | 检查 5556 是否被占用、代理是否绕过 localhost、回调和 issuer 字符串是否完全相同。不要混用 127.0.0.1 与 localhost 登录 |
 | 登录成功却没有管理按钮 | 检查已验证 token 的 iss、sub 和 YAML admins。显示名或邮箱不等同于 sub |
