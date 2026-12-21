@@ -119,8 +119,21 @@ sql 'ALTER TABLE agw_charges ADD CONSTRAINT offline CHECK(false) NOT VALID'
 probe "$key" '^200$'
 forward_to ingress
 probe "$key" '^200$'
-k delete pod -l gateway.networking.k8s.io/gateway-name=ingress-ha --timeout=120s
+gateway_pod() {
+  k get pods -l "gateway.networking.k8s.io/gateway-name=$1" -o json |
+    jq -er --arg pvc "$2" '
+      select(.items | length == 1) | .items[0] |
+      select(any(.status.conditions[]; .type=="Ready" and .status=="True")) |
+      select(any(.spec.volumes[]; .name=="usage" and .persistentVolumeClaim.claimName==$pvc)) |
+      select(any(.spec.containers[].volumeMounts[]?; .name=="usage" and .mountPath=="/var/lib/agentgateway")) |
+      [.metadata.name,.metadata.uid] | @tsv'
+}
+gateway_pod ingress chat-outbox
+old=$(gateway_pod ingress-ha chat-outbox-ha)
+k delete pod "${old%%$'\t'*}" --timeout=120s
 k rollout status deployment/ingress-ha --timeout=180s
+new=$(gateway_pod ingress-ha chat-outbox-ha)
+[[ ${old#*$'\t'} != "${new#*$'\t'}" ]]
 sql 'ALTER TABLE agw_charges DROP CONSTRAINT offline'
 settled 'red-ingress|220' 'red-ingress-ha|220'
 
@@ -138,9 +151,11 @@ kubectl -n agw-system scale "$controller" --replicas=1
 k scale deploy/access-access --replicas=1
 kubectl -n agw-system rollout status "$controller" --timeout=120s
 k rollout status deploy/access-access --timeout=120s
-settled 'red-ingress|330' 'red-ingress-ha|220'
+forward_to ingress-ha
+probe "$key" '^200$'
+settled 'red-ingress|330' 'red-ingress-ha|330'
 k delete enterpriseagentgatewayrolebinding engineers
 k wait --for=condition=Ready=false enterpriseagentgatewaypolicy/chat --timeout=60s
 probe "$key" '^(401|403)$'
-forward_to ingress-ha
+forward_to ingress
 probe "$key" '^(401|403)$'
