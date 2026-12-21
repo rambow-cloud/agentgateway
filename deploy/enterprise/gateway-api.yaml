@@ -1,0 +1,101 @@
+# Apply in an isolated namespace with an enforcing CNI. Keep ingress closed
+# until the protected route passes the probes in KUBERNETES.md.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-ingress
+spec:
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: ingress
+  policyTypes: [Ingress]
+  ingress: []
+---
+# Single-replica lab. Use a dedicated database and one private outbox per proxy.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: chat-outbox
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: chat-runtime
+spec:
+  service:
+    spec:
+      type: ClusterIP
+  deployment:
+    spec:
+      replicas: 1
+      strategy:
+        type: Recreate
+        rollingUpdate: null
+      template:
+        spec:
+          securityContext:
+            fsGroup: 10101
+          containers:
+          - name: agentgateway
+            volumeMounts:
+            - name: usage
+              mountPath: /var/lib/agentgateway
+          volumes:
+          - name: usage
+            persistentVolumeClaim:
+              claimName: chat-outbox
+  env:
+  - name: DATABASE_URL
+    valueFrom:
+      secretKeyRef:
+        name: chat-runtime
+        key: DATABASE_URL
+  rawConfig:
+    config:
+      database:
+        url: "${DATABASE_URL}"
+      logging:
+        database:
+          enabled: false
+      metering:
+        gateway: red-ingress
+        priceVersion: lab
+        outbox: /var/lib/agentgateway/usage
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: ingress
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: chat-runtime
+  listeners:
+  - name: http
+    port: 8080
+    protocol: HTTP
+    allowedRoutes:
+      namespaces:
+        from: Same
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: chat-provider
+spec:
+  ai:
+    provider:
+      openai:
+        model: gpt-4o-mini
+  policies:
+    auth:
+      secretRef:
+        name: chat-provider

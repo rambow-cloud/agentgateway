@@ -1,0 +1,24 @@
+# External identity provider, managed PostgreSQL and a local TLS reverse proxy.
+name: agw-managed
+services:
+  gateway:
+    image: ${GATEWAY_IMAGE:?set a tested image reference}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4100:4100"
+      - "127.0.0.1:4000:4000"
+    environment:
+      ADMIN_ADDR: "off"
+      ADMIN_UI_ENABLED: "true"
+      UI_FILE_READ_ONLY: "true"
+      DATABASE_URL: ${DATABASE_URL:?use a dedicated database}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set the provider credential}
+      ADMIN_SUBJECT: ${ADMIN_SUBJECT:?use the immutable administrator sub}
+      OIDC_ISSUER: ${OIDC_ISSUER:?set the exact issuer}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set the confidential client ID}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set the client secret}
+      OIDC_REDIRECT: ${OIDC_REDIRECT:?set the public callback URL}
+      OIDC_COOKIE_SECRET: ${OIDC_COOKIE_SECRET:?use 32 random bytes encoded as hex}
+    volumes:
+      - ./external.yaml:/config/gateway.yaml:ro
+    command: ["-f", "/config/gateway.yaml"]

@@ -1,0 +1,18 @@
+issuer: http://localhost:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+- id: gateway
+  name: Gateway management
+  secretEnv: OIDC_CLIENT_SECRET
+  redirectURIs: ["http://localhost:4100/oauth/callback"]
+enablePasswordDB: true
+staticPasswords:
+- email: admin@example.test
+  hashFromEnv: ADMIN_HASH
+  username: admin
+  userID: admin

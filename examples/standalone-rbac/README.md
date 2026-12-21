@@ -1,5 +1,7 @@
 # Standalone organizations and access
 
+For image builds, a runnable OIDC lab and personnel lifecycle operations, see the [deployment guide in Chinese](../../deploy/enterprise/README.md).
+
 Use the [configuration](config.yaml) with a dedicated PostgreSQL database. The YAML file owns
 the trusted issuer, platform administrators, listeners, authentication and the model catalog.
 The database stores the directory and personal keys. Every replica sharing that database must use
@@ -94,6 +96,46 @@ key. Clear the member's model grants to deny calls or revoke the key. Remove dep
 removing a membership, then remove empty workspaces and organization assignments before deleting
 organizations or users. These runtime limits cover the managed LLM router. Configure other
 listeners and MCP separately.
+
+## Personnel lifecycle API
+
+Platform administrators can use the access endpoint with the same generation
+precondition as other edits. Supply the immutable identity provider subject.
+For example, the following change adds both profiles, organization assignments
+and workspace bindings in one revision. The organization and workspace must
+already exist. There is no implicit model grant or automatic key creation.
+
+```json
+{
+  "action": "onboard",
+  "organization": "north",
+  "workspace": "engineering",
+  "users": [{"id": "alice", "name": "Alice"}, {"id": "bob", "name": "Bob"}],
+  "role": "developer",
+  "allowedModels": ["team/fast"]
+}
+```
+
+The batch accepts 1–100 distinct subjects. Existing names must match. Conflicts
+or duplicate memberships reject the entire batch. Check Audit log by request ID
+for all affected members. In the Users tab, paste two tab-separated columns
+with no header. Search by subject or display name.
+
+| Change to send | Effect across all organizations in this directory |
+| --- | --- |
+| `{"action":"suspendUser","id":"alice"}` | Deny management access and model grants. Keep existing keys and memberships. New key writes are blocked. |
+| `{"action":"resumeUser","id":"alice"}` | Restore the retained access, including existing model grants and keys. |
+| `{"action":"offboardUser","id":"alice"}` | Suspend, remove organization and workspace assignments and revoke all stored personal keys in one transaction. Resuming does not recreate those grants or keys. |
+
+The profile remains suspended after offboarding. Revoke the IdP account and
+sessions separately. Remove independently configured roles, credentials and
+file-owned keys. A file-owned key that still references the subject prevents
+the offboarding transaction. For urgent changes, suspend first and quarantine
+any disconnected replica. Verify every serving replica has applied the
+expected generation. File-defined platform administrators are protected.
+Remove that grant and restart all replicas before offboarding them. Roll out
+support for the suspended directory field to every replica before first use.
+Older builds reject this field and may continue serving an earlier snapshot.
 
 ## Persistence and concurrency
 

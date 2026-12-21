@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=../../schema/config.json
+config:
+  rbac:
+    issuer: "${OIDC_ISSUER}"
+    admins: ["${ADMIN_SUBJECT}"]
+  storage:
+    mode: hybrid
+  database:
+    url: "${DATABASE_URL}"
+  logging:
+    database:
+      enabled: false
+
+llm:
+  port: 4000
+  discovery: disabled
+  policies:
+    apiKey:
+      mode: strict
+      keys: []
+  models:
+  - name: team/fast
+    provider: openAI
+    params:
+      apiKey: "${OPENAI_API_KEY}"
+      model: gpt-4o-mini
+  - name: team/large
+    provider: openAI
+    params:
+      apiKey: "${OPENAI_API_KEY}"
+      model: gpt-4o
+
+gateways:
+  management:
+    port: 4100
+ui:
+  gateways: management
+  policies:
+    oidc:
+      issuer: "${OIDC_ISSUER}"
+      clientId: "${OIDC_CLIENT_ID}"
+      clientSecret: "${OIDC_CLIENT_SECRET}"
+      redirectURI: "${OIDC_REDIRECT}"
+      scopes: [profile, email]

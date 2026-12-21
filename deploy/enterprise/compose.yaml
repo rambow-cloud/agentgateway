@@ -1,0 +1,58 @@
+name: agw-enterprise
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: gateway
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run init.sh}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, gateway, -d, gateway]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  dex:
+    image: ghcr.io/dexidp/dex:v2.44.0
+    entrypoint: ["/usr/local/bin/dex"]
+    command: ["serve", "/etc/dex/lab.yaml"]
+    ports:
+      - "127.0.0.1:5556:5556"
+      - "127.0.0.1:4100:4100"
+      - "127.0.0.1:4000:4000"
+    environment:
+      ADMIN_HASH: ${ADMIN_HASH:?run init.sh}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?run init.sh}
+    volumes:
+      - ./dex.yaml:/etc/dex/lab.yaml:ro
+    healthcheck:
+      test: [CMD, wget, -Y, "off", -qO-, http://127.0.0.1:5556/dex/.well-known/openid-configuration]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  gateway:
+    image: ${GATEWAY_IMAGE:?run init.sh}
+    # Both the browser and gateway must see the exact same loopback issuer.
+    network_mode: service:dex
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dex:
+        condition: service_healthy
+        restart: true
+    command: ["-f", "/config/gateway.yaml"]
+    environment:
+      ADMIN_ADDR: "off"
+      NO_PROXY: localhost,127.0.0.1,postgres
+      no_proxy: localhost,127.0.0.1,postgres
+      ADMIN_UI_ENABLED: "true"
+      UI_FILE_READ_ONLY: "true"
+      DATABASE_URL: postgresql://gateway:${POSTGRES_PASSWORD}@postgres:5432/gateway
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-unused}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?run init.sh}
+      OIDC_COOKIE_SECRET: ${OIDC_COOKIE_SECRET:?run init.sh}
+    volumes:
+      - ./gateway.yaml:/config/gateway.yaml:ro
+volumes:
+  postgres-data:

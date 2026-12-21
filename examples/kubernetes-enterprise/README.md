@@ -1,5 +1,7 @@
 # Kubernetes management and policy enforcement
 
+See the [Chinese installation guide](../../deploy/enterprise/KUBERNETES.md) for the three release images, Gateway API example and deployment order.
+
 The [Standalone guide](../standalone-rbac/README.md) covers a file and PostgreSQL
 deployment, including a pod running that deployment. With Gateway API, Kubernetes
 owns desired state. The companion watches the namespace, reconciles a native

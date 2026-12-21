@@ -47,6 +47,10 @@
 </div>
 <br>
 
+## 企业版部署
+
+[中文部署与人员管理](deploy/enterprise/README.md) · [Gateway API 与 Operator](deploy/enterprise/KUBERNETES.md)
+
 ## Key Features
 
 - **LLM Gateway**<br>

@@ -1,5 +1,6 @@
 # Build and publish the companion binary to your registry first.
 image: ""
+imagePullSecrets: []
 audience: enterprise.agentgateway.dev
 # Without a TLS secret the browser endpoint listens on loopback only.
 tlsSecret: ""
