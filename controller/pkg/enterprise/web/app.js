@@ -7,16 +7,17 @@ const kinds = {
 	],
 	roles: [
 		"Role bindings",
-		"Grant traffic roles to virtual keys. Enter SHA-256 digests only.",
+		"Use the same user ID on all keys for a personal budget. Enter SHA-256 digests only.",
 		{
 			roles: ["developer"],
-			subjects: [{ virtualKey: "alice", keyHash: "sha256:" }],
+			subjects: [{ virtualKey: "alice", user: "alice", keyHash: "sha256:" }],
 		},
 	],
 	budgets: [
 		"Budgets",
-		"Monthly limits are shared across routes that reference them. Create a new budget to change a limit.",
+		"Namespace shares one limit across routes. User gives each subject a separate limit across keys. Create a new budget to change a limit.",
 		{
+			scope: "Namespace",
 			limit: { unit: "Tokens", amount: 100000 },
 			reserve: 1000,
 			window: { unit: "Month", alignment: "Calendar", timeZone: "UTC" },

@@ -173,6 +173,18 @@ def check(tmp, binary, issuer, jwks, auth):
     - {organization: a, workspace: eng, name: engineering, allocationBps: 12500, mcpUsers: [alice]}
     budgets:
     - name: monthly
+      subject: {organization: b, workspace: eng, user: bob}
+      limit: {unit: Tokens, amount: 10}
+      reserve: 10
+      timeZone: UTC
+      onBudgetExceeded: Block
+    - name: monthly
+      subject: {organization: b, user: carol}
+      limit: {unit: Tokens, amount: 10}
+      reserve: 10
+      timeZone: UTC
+      onBudgetExceeded: Block
+    - name: monthly
       subject: {organization: a}
       limit: {unit: Tokens, amount: 50}
       reserve: 30
@@ -253,7 +265,7 @@ ui:
     def count():
         return db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
 
-    def run(node, expected=200):
+    def run(node, expected=200, credential=None):
         return request(
             node.llm,
             "/v1/chat/completions",
@@ -263,7 +275,7 @@ ui:
                 "messages": [{"role": "user", "content": "private-prompt"}],
             },
             expected,
-            Authorization=f"Bearer {key}",
+            Authorization=f"Bearer {credential or key}",
         )
 
     def csv(month):
@@ -434,6 +446,7 @@ ui:
             for key_name, value in [
                 ("gateway", "west"),
                 ("workspace", "eng"),
+                ("user", "alice"),
                 ("model", statement["lines"][0]["model"]),
                 ("costCenter", "engineering"),
             ]:
@@ -582,6 +595,50 @@ ui:
             assert streamed == [(True, True)], streamed
             print(
                 "Live 503 retry and client disconnect after the first SSE frame verified"
+            )
+
+            write(
+                "onboard",
+                users=[dict(id=u, name=u) for u in ("bob", "carol")],
+                organization="b",
+                workspace="eng",
+                role="developer",
+                allowedModels=["team/fast"],
+            )
+
+            def issue(user):
+                return write("issueKey", scope=dict(scope, user=user), name="personal")[
+                    "key"
+                ]
+
+            key, second, independent = issue("bob"), issue("bob"), issue("carol")
+            eventually(lambda: w.generation() == r.generation())
+            Model.started.clear()
+            Model.pause.clear()
+            with ThreadPoolExecutor() as executor:
+                pending = executor.submit(run, w)
+                try:
+                    assert Model.started.wait(6)
+                    run(r, 429, second)
+                finally:
+                    Model.pause.set()
+                pending.result()
+            eventually(lambda: count() == 11)
+            run(r, 429, second)
+            run(r, credential=independent)
+            eventually(lambda: count() == 12)
+            report = request(
+                w.admin, endpoint.replace("organization=a", "organization=b")
+            )
+            assert {
+                (b["user"], b["used"], b["reserved"]) for b in report["budgets"]
+            } == {("bob", "10", "0"), ("carol", "10", "0")}
+            users = report["statement"]["groups"]["user"]
+            assert users["bob"]["tokens"] == users["carol"]["tokens"] == "10"
+            assert users["bob"]["allocation"] == users["carol"]["allocation"]
+            assert b'"alice"' in csv(period) and b'"bob"' not in csv(period)
+            print(
+                "Cross-key reservations, two replicas, tenant and user attribution verified"
             )
     finally:
         db.close()
