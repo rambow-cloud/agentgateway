@@ -835,6 +835,7 @@ mod tests {
 			platform_admin: true,
 			audit: true,
 			audit_export: true,
+			audit_delete: false,
 			own_logs: false,
 			own_budgets: false,
 		};
