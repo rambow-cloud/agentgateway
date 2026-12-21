@@ -690,6 +690,19 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SaveOrganization { value } => {
 			require(who.platform_admin)?;
+			if let Some(old) = dir.organizations.iter().find(|o| o.id == value.id) {
+				let member =
+					|o: &Organization, id: &String| o.members.contains(id) || o.admins.contains(id);
+				dir.pending.retain(|r| {
+					let s = &r.binding.scope;
+					s.organization != old.id
+						|| ((!member(old, &s.user) || member(&value, &s.user))
+							&& !r
+								.creator
+								.as_ref()
+								.is_some_and(|id| old.admins.contains(id) && !value.admins.contains(id)))
+				});
+			}
 			replace(&mut dir.organizations, value, |a, b| a.id == b.id);
 		},
 		RemoveOrganization { id } => {
@@ -780,6 +793,9 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		RemoveUser { id } => {
 			require(who.platform_admin)?;
 			dir.users.retain(|u| u.id != id);
+			dir
+				.pending
+				.retain(|r| r.binding.scope.user != id && r.creator.as_ref() != Some(&id));
 		},
 		SaveWorkspace { value } => {
 			check_workspace_change(dir, who, &value)?;
@@ -1256,6 +1272,38 @@ mod tests {
 		}
 		d.validate().unwrap();
 		d
+	}
+
+	#[test]
+	fn revocation_cannot_be_undone_by_an_old_invitation() {
+		let mut d = directory();
+		let root = Principal {
+			platform_admin: true,
+			..actor("root")
+		};
+		let owner = actor("owner");
+		let binding = d.bindings.remove(2);
+		let invite = Change::ProposeAccess {
+			invitation: true,
+			binding: binding.clone(),
+			hours: None,
+		};
+		edit(&mut d, &owner, invite).unwrap();
+		let mut org = d.organizations[0].clone();
+		org.members.retain(|id| id != "reader");
+		let mut removed = d.clone();
+		edit(&mut removed, &root, Change::SaveOrganization { value: org }).unwrap();
+		assert!(removed.pending.is_empty());
+		let mut direct = d.clone();
+		edit(&mut direct, &owner, Change::SaveBinding { value: binding }).unwrap();
+		assert!(direct.pending.is_empty());
+		let group = serde_json::from_value(
+			json!({"organization":"a","id":"ops","name":"Ops","kind":"group","members":["reader"],
+            "grants":[{"workspace":"same","role":"viewer","allowedModels":[]}]}),
+		)
+		.unwrap();
+		edit(&mut d, &owner, Change::SaveGroup { value: group }).unwrap();
+		assert!(d.pending.is_empty());
 	}
 
 	#[test]

@@ -361,6 +361,10 @@ impl Directory {
 				"Remove the SCIM assignment first"
 			);
 		}
+		// A new grant supersedes any pending request, including a grant from SCIM.
+		self
+			.pending
+			.retain(|r| !bindings.contains(&r.binding.scope));
 		self.inherited.clear();
 		if self.groups.is_empty() {
 			self.resolved = None;
@@ -449,6 +453,9 @@ impl Directory {
 			b.allowed_models.sort();
 			b.allowed_models.dedup();
 		}
+		self
+			.pending
+			.retain(|r| !self.inherited.contains(&r.binding.scope));
 		self.resolved = Some(effective.into_values().collect());
 		Ok(())
 	}
