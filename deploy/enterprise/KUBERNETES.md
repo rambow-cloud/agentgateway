@@ -99,3 +99,14 @@ kubectl 或 GitOps 创建的对象在 UI 中只读。UI 创建的资源由 UI �
 从仓库根目录运行 `deploy/enterprise/images.sh build` 后，执行 `deploy/enterprise/kind.sh`。需要 Linux、Docker、Go（通过 tools/kind 运行固定版本的 kind）、Helm、kubectl 和上文所列命令行工具。使用自定义镜像时，两步使用相同的 `IMAGE_PREFIX` 与 `IMAGE_TAG`。集群镜像、PostgreSQL 和 Python 测试服务需要联网拉取。
 
 脚本创建独立 kubeconfig 和临时单节点集群，加载三个待测镜像，安装原生与企业控制器。通过真实 Gateway、PVC 和本地模拟供应商验证未知密钥拒绝、有效密钥调用、撤权拒绝及 PostgreSQL 账本归属。退出时删除该测试集群。该测试通过回环端口转发访问代理，不验证生产 CNI 的隔离效果或多节点容灾。
+
+### 双网关故障演练
+
+`deploy/enterprise/kind.sh` 只在新建的临时集群中执行。它为同一个 HTTPRoute 添加第二个 Gateway，分别分配 metering.gateway、持久卷和拒绝外部入站的网络策略。每个 Deployment 始终只有一个 Pod，升级使用 Recreate。不要让多个写入进程共享 outbox。
+
+1. 两个入口分别验证无效凭据被拒和正常请求计量。每次成功请求由模拟供应商返回 110 tokens。
+2. 暂停入账，两个入口继续接收请求。替换第二个 Pod，恢复入账后检查每个入口累计 220 tokens，确认重放没有丢单或重复。
+3. 停止原生控制器和企业 Operator，保持 Kubernetes API 与数据库在线。检查已下发的授权仍然生效。控制器离线期间新撤权不能保证实时传播，紧急情况请先在入口阻断流量。
+4. 重启两个控制器，检查两个入口累计分别为 330 和 220 tokens。撤销角色，确认两端均拒绝原凭据。
+
+生产部署还需跨故障域调度、支持重新挂载的独立卷和上游健康检查。使用客户集群的故障切换与存储恢复指标单独验收。单节点 kind 无法验证节点或可用区故障。
