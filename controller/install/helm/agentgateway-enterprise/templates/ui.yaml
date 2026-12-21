@@ -1,4 +1,6 @@
-{{- if .Values.ui.enabled }}
+{{- $ui := .Values.ui | default dict -}}
+{{- if $ui.enabled }}
+{{- $features := $ui.features | default dict -}}
 {{- $name := printf "%s-ui" .Release.Name -}}
 {{- $review := printf "%s-%s" .Release.Namespace $name -}}
 apiVersion: v1
@@ -86,7 +88,7 @@ spec:
         args:
         - {{ printf "--audience=%s" .Values.audience | quote }}
         - --ui-dir=/ui
-        - {{ printf "--cost-management=%t" .Values.ui.features.costManagement | quote }}
+        - {{ printf "--cost-management=%t" ($features.costManagement | default false) | quote }}
         - --tls-dir=/var/run/tls
         ports:
         - name: https

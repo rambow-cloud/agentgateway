@@ -139,10 +139,8 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			permissions[kind] = []string{"list"}
-			for _, verb := range []string{"create", "update", "delete"} {
-				if allowed(kind, verb, "") {
-					permissions[kind] = append(permissions[kind], verb)
-				}
+			if allowed(kind, "create", "") {
+				permissions[kind] = append(permissions[kind], "create")
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -162,6 +160,16 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		name = parts[1]
 		if len(validation.IsDNS1123Label(name)) != 0 {
 			http.Error(w, "Invalid local name", http.StatusBadRequest)
+			return
+		}
+		// A role can restrict writes with resourceNames even when list is global.
+		if r.Method == "GET" && r.URL.Query().Has("permissions") {
+			if !allowed(kind, "list", "") {
+				http.Error(w, "Access denied", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(fields{"update": allowed(kind, "update", name), "delete": allowed(kind, "delete", name)})
 			return
 		}
 		verb = map[string]string{"GET": "get", "POST": "create", "PUT": "update", "DELETE": "delete"}[r.Method]
@@ -250,6 +258,21 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if decoder.Decode(&body) != nil || decoder.Decode(&struct{}{}) != io.EOF || body.Spec == nil {
 		http.Error(w, "Expected a resource spec", http.StatusBadRequest)
 		return
+	}
+	if kind == "roles" {
+		seen := map[string]bool{}
+		subjects, _, _ := unstructured.NestedSlice(body.Spec, "subjects")
+		for _, s := range subjects {
+			subject, _ := s.(fields)
+			for _, field := range []string{"virtualKey", "keyHash"} {
+				key := value(subject, field)
+				if seen[key] {
+					http.Error(w, "Virtual key names and digests must be unique", http.StatusBadRequest)
+					return
+				}
+				seen[key] = true
+			}
+		}
 	}
 	if verb == "create" {
 		obj = &object{Object: fields{"kind": "EnterpriseAgentgateway" + kinds[kind], "apiVersion": Group + "/" + Version, "spec": body.Spec}}

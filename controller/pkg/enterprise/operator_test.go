@@ -117,8 +117,9 @@ func TestNamespaceController(t *testing.T) {
 		check(t, err)
 		return saved
 	}
-	permissions := []string{"get", "list", "create", "update", "delete"}
-	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{Name: "manager", Rules: []rbac.PolicyRule{{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions}}}, metav1.CreateOptions{})
+	permissions := []string{"get", "list", "create"}
+	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{Name: "manager", Rules: []rbac.PolicyRule{{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions},
+		{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: []string{"update", "delete"}, ResourceNames: []string{"design", "chat", "engineers", "git", "research"}}}}, metav1.CreateOptions{})
 	check(t, err)
 	_, err = kube.RbacV1().RoleBindings("red").Create(ctx, &rbac.RoleBinding{Name: "manager", Subjects: []rbac.Subject{{Kind: "ServiceAccount", Name: "manager", Namespace: "red"}}, RoleRef: rbac.RoleRef{Kind: "Role", APIGroup: rbac.GroupName, Name: "manager"}}, metav1.CreateOptions{})
 	check(t, err)
@@ -139,6 +140,14 @@ func TestNamespaceController(t *testing.T) {
 	call("red", "POST", "policies/invalid", `{"spec":{"namespace":"blue","roleBindingRef":"engineers","role":"developer"}}`, "", 400)
 	hash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("test-virtual-key")))
 	role := `{"roles":["developer"],"subjects":[{"virtualKey":"alice","user":"staff","keyHash":"` + hash + `"}]}`
+	if call("red", "GET", "roles/design?permissions", "", "", 200)["update"] != true || call("red", "GET", "roles/other?permissions", "", "", 200)["update"] != false {
+		t.Fatal("resourceNames ignored")
+	}
+	for _, duplicate := range []string{role, strings.Replace(role, "alice", "bob", 1), strings.Replace(role, hash, "sha256:"+strings.Repeat("b", 64), 1)} {
+		_, suffix, _ := strings.Cut(duplicate, `"subjects":[`)
+		repeated := strings.TrimSuffix(role, "]}") + "," + suffix
+		call("red", "POST", "roles/repeated", `{"spec":`+repeated+`}`, "", 400)
+	}
 	managed := create("red", "roles", "git", role)
 	call("red", "DELETE", "roles/git", "", managed.GetResourceVersion(), 403)
 	permissionsByKind := call("red", "GET", "session", "", "", 200)["permissions"].(fields)

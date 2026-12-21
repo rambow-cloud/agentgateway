@@ -55,12 +55,24 @@ async function run() {
 		await field("Virtual key name").fill("design-assistant");
 		await field("User ID").fill("morgan");
 		await field("Key digest").fill("sha256:" + "c".repeat(64));
+		await click("Add virtual key");
+		await field("Virtual key name").last().fill("design-backup");
+		await field("Key digest")
+			.last()
+			.fill("sha256:" + "c".repeat(64));
+		await click("Save");
+		await expect(
+			page.getByText("Virtual key names and digests must be unique."),
+		).toBeVisible();
+		await field("Key digest")
+			.last()
+			.fill("sha256:" + "d".repeat(64));
 		await click("Save");
 		const created = row("design-assistant");
 		await expect(created).toContainText("designer");
 		await snap("virtual-keys");
 		await created.getByRole("button").click();
-		await field("User ID").fill("parker");
+		await field("User ID").first().fill("parker");
 		await click("Save");
 		await expect(created).toContainText("parker");
 		await created.getByRole("button").click();

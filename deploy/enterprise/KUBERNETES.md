@@ -95,6 +95,12 @@ UI 和 API 由同一服务提供。每次操作检查 TokenReview、SubjectAcces
 
 当前对齐范围为[官方界面](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/explore/)中的策略、虚拟密钥和预算操作。原生 OIDC 会话、全局角色映射、完整 Inventory、追踪和成本分析尚未接入。人员目录仍属于 Standalone。
 
+### 界面截图
+
+以下截图来自 Chromium 和隔离的 Kubernetes API 测试环境。测试程序模拟身份代理，使用演示账号和资源。
+
+[策略状态](screenshots/policies.png) · [虚拟密钥绑定](screenshots/virtual-keys.png) · [预算列表](screenshots/budgets.png) · [创建预算](screenshots/budget-editor.png) · [管理授权](screenshots/access.png)
+
 ## 常见故障
 
 - **策略一直未就绪**。检查 `kubectl -n red logs deployment/access-access`、同名 chat 路由、生成的 agw-access-chat 策略和原生控制器状态。已有同名 Secret 或策略时控制器拒绝接管，先排查归属。

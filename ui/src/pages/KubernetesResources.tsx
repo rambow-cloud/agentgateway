@@ -13,8 +13,9 @@ import {
 import { Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
-import { ApiError } from '@/api/base';
+import { ApiError, requestJson } from '@/api/base';
 import {
+	type Binding,
 	type Budget,
 	type Kind,
 	listResources,
@@ -191,9 +192,7 @@ export function KubernetesResources({ kind, session, title }: PageProps) {
 								align: 'right',
 								render: (_, row) => (
 									<Button onClick={() => setEditing(row)}>
-										{!row.managed && (verbs.includes('update') || verbs.includes('delete'))
-											? 'Manage'
-											: 'View'}
+										{row.managed ? 'View' : 'Details'}
 									</Button>
 								)
 							}
@@ -243,7 +242,15 @@ function ResourceEditor({
 }) {
 	const [form] = Form.useForm();
 	const [confirm, setConfirm] = useState(false);
-	const writable = !row?.managed && verbs.includes(row ? 'update' : 'create');
+	const rights = useQuery({
+		queryKey: ['permissions', kind, row?.name],
+		enabled: !!row && !row.managed,
+		queryFn: () =>
+			requestJson<{ update: boolean; delete: boolean }>(`/api/${kind}/${row?.name}?permissions`),
+		gcTime: 0,
+		retry: false
+	});
+	const writable = row ? !row.managed && rights.data?.update === true : verbs.includes('create');
 	const save = useMutation({
 		mutationFn: ({ name, spec }: { name: string; spec?: Spec }) =>
 			saveResource(kind, name, row?.resourceVersion, spec),
@@ -262,11 +269,11 @@ function ResourceEditor({
 			error={
 				conflict
 					? 'The name is taken or the resource has changed. Close and refresh before retrying.'
-					: error?.message
+					: (error?.message ?? rights.error?.message)
 			}
 			footer={
 				<>
-					{row && !row.managed && verbs.includes('delete') && (
+					{row && !row.managed && rights.data?.delete && (
 						<Button danger disabled={save.isPending} onClick={() => setConfirm(true)}>
 							Delete
 						</Button>
@@ -401,8 +408,21 @@ function BindingFields({ writable }: { writable: boolean }) {
 					placeholder="Enter a role and press Enter"
 				/>
 			</Form.Item>
-			<Form.List name="subjects">
-				{(fields, { add, remove }) => (
+			<Form.List
+				name="subjects"
+				rules={[
+					{
+						validator: async (_, subjects: Binding['subjects']) => {
+							for (const key of ['virtualKey', 'keyHash'] as const) {
+								const values = subjects.map(s => s?.[key]).filter(Boolean);
+								if (new Set(values).size !== values.length)
+									throw new Error('Virtual key names and digests must be unique.');
+							}
+						}
+					}
+				]}
+			>
+				{(fields, { add, remove }, { errors }) => (
 					<>
 						{fields.map(({ name, key }) => (
 							<div key={key}>
@@ -441,6 +461,7 @@ function BindingFields({ writable }: { writable: boolean }) {
 								</Form.Item>
 							</div>
 						))}
+						<Form.ErrorList errors={errors} />
 						{writable && fields.length < 64 && (
 							<Button icon={<Plus size={15} />} onClick={() => add()}>
 								Add virtual key
