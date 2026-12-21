@@ -10,7 +10,9 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Principal {
-	subject: Option<String>,
+	pub(super) subject: Option<String>,
+	pub(super) audit: bool,
+	pub(super) audit_export: bool,
 	pub(super) platform_admin: bool,
 }
 
@@ -30,6 +32,8 @@ pub(super) fn authenticate(
 		return Ok(Principal {
 			subject: None,
 			platform_admin: true,
+			audit: true,
+			audit_export: true,
 		});
 	}
 	// Consume verified claims only. Neither request headers nor the editable
@@ -47,14 +51,35 @@ pub(super) fn authenticate(
 		.ok_or_else(denied)?;
 	let platform_admin = cfg.admins.iter().any(|s| s == sub);
 	let path = req.uri().path();
+	let mut audit = platform_admin;
+	let mut audit_export = platform_admin;
+	for policy in cfg
+		.policies
+		.iter()
+		.filter(|policy| policy.matches(sub, claims.inner.get("groups")))
+	{
+		for grant in &policy.grants {
+			use crate::rbac::{Access, Resource};
+			match (grant.resource, grant.access) {
+				(Resource::Audit, Access::View) => audit = true,
+				(Resource::Audit, Access::Export) => audit_export = true,
+			}
+		}
+	}
 	if !platform_admin {
-		require(matches!(
-			path,
-			"/api/runtime" | "/api/config/access" | "/api/auth/login"
-		))?;
+		require(
+			(audit && path == "/api/audit")
+				|| (audit_export && path == "/api/audit/export")
+				|| matches!(
+					path,
+					"/api/runtime" | "/api/config/access" | "/api/auth/login"
+				),
+		)?;
 	}
 	Ok(Principal {
 		subject: Some(sub.into()),
+		audit,
+		audit_export,
 		platform_admin,
 	})
 }
@@ -284,6 +309,47 @@ pub(super) enum Change {
 	RevokeKey { id: String },
 }
 
+impl Change {
+	// Allow-list identifiers only. Names, credentials and model lists never enter the audit log.
+	fn audit(&self) {
+		use Change::*;
+		match self {
+			SaveOrganization { value } => {
+				audit::target("saveOrganization", "organization", &value.id, &value.id, "")
+			},
+			RemoveOrganization { id } => audit::target("removeOrganization", "organization", id, id, ""),
+			SaveWorkspace { value } => audit::target(
+				"saveWorkspace",
+				"workspace",
+				&value.id,
+				&value.organization,
+				&value.id,
+			),
+			RemoveWorkspace { organization, id } => {
+				audit::target("removeWorkspace", "workspace", id, organization, id)
+			},
+			SaveUser { value } => audit::target("saveUser", "user", &value.id, "", ""),
+			RemoveUser { id } => audit::target("removeUser", "user", id, "", ""),
+			SaveBinding { value } => audit::target(
+				"saveBinding",
+				"membership",
+				&value.scope.user,
+				&value.scope.organization,
+				&value.scope.workspace,
+			),
+			RemoveBinding { scope } => audit::target(
+				"removeBinding",
+				"membership",
+				&scope.user,
+				&scope.organization,
+				&scope.workspace,
+			),
+			IssueKey { scope, .. } => audit::key("issueKey", scope),
+			RevokeKey { .. } => audit::target("revokeKey", "llm.apiKey", "", "", ""),
+		}
+	}
+}
+
 fn replace<T>(items: &mut Vec<T>, value: T, matches: impl Fn(&T, &T) -> bool) {
 	if let Some(item) = items.iter_mut().find(|old| matches(old, &value)) {
 		*item = value;
@@ -391,6 +457,7 @@ pub(super) async fn update(
 	Json(change): Json<Change>,
 ) -> Result<impl IntoResponse, ErrorResponse> {
 	let Extension(who) = principal.ok_or_else(denied)?;
+	change.audit();
 	// A second browser tab may have switched sessions since this form opened.
 	// This optional client precondition can only reject a write. Authorization
 	// always uses the verified principal above.
@@ -406,6 +473,7 @@ pub(super) async fn update(
 	}
 	app.ensure_writable()?;
 	let (store, snap, mut dir) = load(&app, true).await?;
+	audit::version(Some(snap.generation));
 	if parse_if_match(&headers)? != Some(snap.generation) {
 		return Err(ErrorResponse::Status(
 			StatusCode::PRECONDITION_FAILED,
@@ -435,6 +503,7 @@ pub(super) async fn update(
 				.flatten();
 			writes =
 				config_store::prepare_resources(Kind::LlmApiKey, request).map_err(resource_api_error)?;
+			audit::key_id(&writes[0].id);
 			AuthorizationContext::default().authorize_write(&mut writes[0], "", None)?;
 		},
 		Change::RevokeKey { id } => {
@@ -445,10 +514,27 @@ pub(super) async fn update(
 				.and_then(|row| row.value.get("scope"))
 				.and_then(|v| serde_json::from_value(v.clone()).ok())
 				.ok_or_else(denied)?;
+			audit::key("revokeKey", &scope);
+			audit::key_id(&id);
 			require(who.permissions(&dir).can_revoke(&scope))?;
 			delete = Some(id);
 		},
 		other => {
+			if let Change::SaveBinding { value } = &other {
+				let old = dir.bindings.iter().find(|b| b.scope == value.scope);
+				let role = |b: &Binding| match b.role {
+					Role::Developer => "developer",
+					Role::WorkspaceAdmin => "workspaceAdmin",
+					Role::Viewer => "viewer",
+				};
+				let changed = old.is_none_or(|b| b.allowed_models != value.allowed_models);
+				audit::summary(format!(
+					"Role {} → {}. Model grants {}",
+					old.map(role).unwrap_or("none"),
+					role(value),
+					if changed { "changed" } else { "unchanged" }
+				));
+			}
 			edit(&mut dir, &who, other)?;
 			writes.push(PreparedResource {
 				kind: Kind::AccessDirectory,
@@ -490,6 +576,7 @@ pub(super) async fn update(
 		}
 		result.generation.unwrap_or(snap.generation)
 	};
+	audit::version(Some(generation));
 	Ok((
 		[("cache-control", "no-store")],
 		Json(json!({"generation": generation,"key":secret})),
@@ -504,6 +591,8 @@ mod tests {
 		Principal {
 			subject: Some(id.into()),
 			platform_admin: false,
+			audit: false,
+			audit_export: false,
 		}
 	}
 
@@ -638,6 +727,8 @@ mod tests {
 		let root = Principal {
 			subject: None,
 			platform_admin: true,
+			audit: true,
+			audit_export: true,
 		};
 		assert!(
 			edit(
@@ -741,6 +832,7 @@ mod tests {
 		let cfg = ManagementRbac {
 			issuer: "issuer".into(),
 			admins: vec!["root".into()],
+			policies: vec![],
 		};
 		let mut req = axum::http::Request::builder()
 			.uri("/api/config/raw")

@@ -178,22 +178,35 @@ impl LocalClient {
 		let mut resource_changes = lc.resource_manager.subscribe_changes();
 		tokio::task::spawn(async move {
 			let mut retry_at = None;
+			let mut rearm_at = None;
 			loop {
 				tokio::select! {
-					changed = watched.changed_invalidated() => {
+					changed = async {
+						if let Some(deadline) = rearm_at {
+							tokio::time::sleep_until(deadline).await;
+							Some(true)
+						} else {
+							watched.changed_invalidated().await
+						}
+					} => {
 						let Some(invalidated) = changed else {
 							break;
 						};
-						next_state = lc.reload_config_after_change(next_state, &mut retry_at).await;
+						// A projected ConfigMap can rotate again as soon as we report a
+						// rejected revision. Arm the replacement watch before reading it.
 						if invalidated {
 							match crate::util::watch_files_with_options(vec![path.clone()], watch_options) {
-								Ok(new_watched) => watched = new_watched,
+								Ok(new_watched) => {
+									watched = new_watched;
+									rearm_at = None;
+								}
 								Err(e) => {
-									warn!("failed to re-watch config file {}: {e}", path.display());
-									break;
+									warn!("failed to re-watch config file {}: {e}; retrying", path.display());
+									rearm_at = Some(tokio::time::Instant::now() + CONFIG_STORE_RETRY_DELAY);
 								},
 							}
 						}
+						next_state = lc.reload_config_after_change(next_state, &mut retry_at).await;
 					}
 					changed = resource_changes.changed() => {
 						if changed.is_err() {

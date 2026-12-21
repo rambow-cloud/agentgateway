@@ -78,7 +78,10 @@ export function Shell() {
 	const { theme, toggleTheme } = useTheme();
 	useEffect(preloadEditors, []);
 	const access = runtime.data?.ui.access;
-	const restricted = access && !access.platformAdmin;
+	const restricted =
+		access &&
+		!access.platformAdmin &&
+		!(access.audit && router.location.pathname === '/access/audit');
 	const navGroups = navigationGroups({
 		access,
 		hasLlm: !dumpMode && (sections?.llm ?? true),
@@ -251,7 +254,7 @@ function UserMenu({ user }: { user: RuntimeUser }) {
 }
 
 function navigationGroups(options: {
-	access?: { platformAdmin: boolean };
+	access?: { platformAdmin: boolean; audit?: boolean };
 	hasBinds: boolean;
 	hasLlm: boolean;
 	hasMcp: boolean;
@@ -259,8 +262,14 @@ function navigationGroups(options: {
 	dumpMode: boolean;
 }): ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }> {
 	const directory = { to: '/access/directory', label: 'Users & roles', icon: Building2 };
+	const accessItems = [
+		directory,
+		...(options.access?.audit
+			? [{ to: '/access/audit', label: 'Audit log', icon: ScrollText }]
+			: [])
+	];
 	if (options.access && !options.access.platformAdmin)
-		return [{ title: 'Access', items: [directory] }];
+		return [{ title: 'Access', items: accessItems }];
 	const groups: Array<{ title: string; items: readonly NavItemConfig[] }> = [
 		{
 			title: 'Gateway',
@@ -309,7 +318,7 @@ function navigationGroups(options: {
 		groups.push({
 			title: 'Access',
 			items: [
-				...(options.access ? [directory] : []),
+				...(options.access ? accessItems : []),
 				{ to: '/access/api-keys', label: 'API Keys', icon: KeyRound },
 				{ to: '/access/authentication', label: 'Authentication', icon: ShieldCheck },
 				{ to: '/access/client-setup', label: 'Client Setup', icon: Cable }

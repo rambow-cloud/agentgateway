@@ -2992,3 +2992,57 @@ test('platform key deletion distinguishes same-named keys in different organizat
 		llm: { policies: { apiKey: { keys: [{ scope: { organization: 'north' } }] } } }
 	});
 });
+
+test('audit grant shows denied changes and separates viewing from export', async ({ page }) => {
+	const gateway = await mockGateway(page);
+	const access = { subject: 'sara', platformAdmin: false, audit: true, auditExport: false };
+	gateway.useHybridStore({ access });
+	const seen: string[] = [];
+	await page.route('**/api/audit*', route => {
+		seen.push(route.request().url());
+		return route.fulfill({
+			json: {
+				events: [
+					{
+						id: 'audit-1',
+						requestId: 'batch-1',
+						summary: 'Role viewer → developer',
+						persistence: '',
+						resourceId: '',
+						occurredMs: 1781000000000,
+						actor: 'alice',
+						origin: 'idp',
+						action: 'saveBinding',
+						resource: 'membership',
+						organization: 'north',
+						workspace: 'ops',
+						target: 'bob',
+						generation: 23,
+						status: 403
+					}
+				],
+				next: null
+			}
+		});
+	});
+	await page.goto('/access/audit');
+	await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
+	await expect(page.getByRole('row').filter({ hasText: 'alice' })).toContainText('Denied');
+	await expect(page.getByText('Export page')).toHaveCount(0);
+	await page.getByLabel('Actor', { exact: true }).fill('alice');
+	await page.getByLabel('Resource', { exact: true }).fill('membership');
+	await page.getByRole('button', { name: 'Search' }).click();
+	await expect.poll(() => seen.at(-1)).toContain('actor=alice&resource=membership');
+	gateway.useHybridStore({ access: { ...access, auditExport: true } });
+	await page.reload();
+	await expect(page.getByRole('link', { name: 'Export page' })).toHaveAttribute(
+		'href',
+		/\/api\/audit\/export/
+	);
+	gateway.useHybridStore({ access: { ...access, audit: false } });
+	await page.evaluate(() =>
+		document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+	);
+	await expect(page.getByText('Denied', { exact: true })).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Audit log' })).toHaveCount(0);
+});

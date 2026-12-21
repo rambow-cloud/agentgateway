@@ -1,0 +1,54 @@
+# Use the Standalone chart with an image built from this revision.
+mode: database
+replicaCount: 2
+gateway:
+  service:
+    type: ClusterIP
+    ports:
+    - name: llm
+      port: 4000
+      targetPort: 4000
+database:
+  postgres:
+    url: "${DATABASE_URL}"
+extraEnv:
+- name: ADMIN_ADDR
+  value: "127.0.0.1:15000"
+- name: ADMIN_UI_ENABLED
+  value: "true"
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: standalone-rbac
+      key: DATABASE_URL
+- name: OPENAI_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: standalone-rbac
+      key: OPENAI_API_KEY
+config:
+  config:
+    rbac:
+      issuer: https://id.example.com
+      admins: [platform-admin]
+    logging:
+      database:
+        enabled: false
+  llm:
+    port: 4000
+    discovery: disabled
+    policies:
+      apiKey:
+        mode: strict
+        keys: []
+    models:
+    - name: team/fast
+      provider: openAI
+      params:
+        apiKey: "${OPENAI_API_KEY}"
+        model: gpt-4o-mini
+    - name: team/large
+      provider: openAI
+      params:
+        apiKey: "${OPENAI_API_KEY}"
+        model: gpt-4o

@@ -74,6 +74,14 @@
 |`config.rbac`|object|Enable scoped Standalone management. Requires hybrid storage and a trusted UI JWT/OIDC issuer.|
 |`config.rbac.issuer`|string|Expected iss of verified JWT or OIDC credentials on the UI listener.|
 |`config.rbac.admins`|[]string|Platform administrators identified by immutable subject (sub). Keep the admin port private.|
+|`config.rbac.policies`|[]object|Additional management grants for verified subjects and IdP groups.|
+|`config.rbac.policies[].name`|string||
+|`config.rbac.policies[].subjects`|[]object||
+|`config.rbac.policies[].subjects[].user`|string||
+|`config.rbac.policies[].subjects[].group`|string||
+|`config.rbac.policies[].grants`|[]object||
+|`config.rbac.policies[].grants[].resource`|enum|Possible values: `audit`.|
+|`config.rbac.policies[].grants[].access`|enum|Possible values: `view`, `export`.|
 |`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
 |`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
 |`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|

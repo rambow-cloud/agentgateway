@@ -29,6 +29,7 @@ use crate::types::local::RuntimeConfigInfo;
 use crate::{Config, ConfigSource, ConfigStoreMode, yaml};
 
 mod access;
+mod audit;
 pub(crate) mod client_setup;
 mod model_hints;
 #[derive(Clone, Copy)]
@@ -131,6 +132,8 @@ pub fn router(
 			}),
 		)
 		.route("/api/runtime", get(get_runtime))
+		.route("/api/audit", get(audit::search))
+		.route("/api/audit/export", get(audit::search))
 		// Legacy path
 		.route("/cel", axum::routing::post(handle_cel))
 		.route("/api/cel", axum::routing::post(handle_cel))
@@ -145,6 +148,10 @@ pub fn router(
 		.route_layer(axum::middleware::from_fn_with_state(
 			app.clone(),
 			authorize_route,
+		))
+		.route_layer(axum::middleware::from_fn_with_state(
+			app.clone(),
+			audit::middleware,
 		));
 	// The gateway serves login and bundled assets on its public ui:login route.
 	// Static files carry no application data or validated identity. Keep all
@@ -196,6 +203,7 @@ impl PendingWrite<'_> {
 	}
 
 	fn committed(self) {
+		audit::persistence("committed");
 		if let Some(mut waiters) = self.0 {
 			let (tx, rx) = tokio::sync::oneshot::channel();
 			waiters.retain(|w| !w.is_closed());
@@ -241,7 +249,10 @@ async fn wait_for_reload(
 			.unwrap_or_else(|_| Err("reload interrupted".into()))
 	};
 	let (status, error) = match tokio::time::timeout(Duration::from_secs(30), outcome).await {
-		Ok(Ok(())) => return Ok(response),
+		Ok(Ok(())) => {
+			audit::persistence("applied");
+			return Ok(response);
+		},
 		Ok(Err(error)) => (
 			StatusCode::INTERNAL_SERVER_ERROR,
 			if restricted {
@@ -255,6 +266,11 @@ async fn wait_for_reload(
 			"Configuration saved, but timed out waiting for reload".into(),
 		),
 	};
+	audit::persistence(if status == StatusCode::GATEWAY_TIMEOUT {
+		"reloadTimeout"
+	} else {
+		"reloadFailed"
+	});
 	// The original JSON may contain a generated API key that can only be returned once.
 	let body = axum::body::to_bytes(response.into_body(), usize::MAX)
 		.await
@@ -932,6 +948,8 @@ async fn upsert_config_resources(
 		let mut prepared =
 			crate::config_store::prepare_resources(kind, request.clone()).map_err(resource_api_error)?;
 		let snapshot = store.snapshot(None).await.map_err(resource_api_error)?;
+		audit::version(Some(snapshot.generation));
+		audit::batch(&prepared);
 		ensure_expected_generation(expected, snapshot.generation)?;
 		let file_config = if create_only {
 			Some(read_file_config(app).await?)
@@ -961,6 +979,7 @@ async fn upsert_config_resources(
 			.upsert_prepared(prepared, Some(snapshot.generation))
 			.await
 			.map_err(resource_api_error)?;
+		audit::version(response.generation);
 		if response.changed() {
 			pending.committed();
 		}
@@ -1079,6 +1098,8 @@ async fn update_config_resource(
 			.resources
 			.iter()
 			.find(|old| old.kind == kind && old.id == id);
+		audit::version(Some(snapshot.generation));
+		audit::resource("update", kind, &id, &resource.value);
 		ensure_revision(if_match, kind, &id, old)?;
 		let mut prepared = prepare_stored_update(old, kind, &id, resource.value.clone())?;
 		auth.authorize_write(&mut prepared, &id, old.map(|old| &old.value))?;
@@ -1119,6 +1140,7 @@ async fn update_config_resource(
 				.await
 				.map_err(resource_api_error)?
 		};
+		audit::version(response.generation);
 		if response.changed() {
 			pending.committed();
 		}
@@ -1269,6 +1291,8 @@ async fn delete_config_resource(
 				"config resource not found: {kind}/{id}"
 			))));
 		};
+		audit::version(Some(snapshot.generation));
+		audit::resource("delete", kind, &id, &old.value);
 		ensure_revision(if_match, kind, &id, Some(old))?;
 		let candidate = crate::config_store::apply_delete(snapshot.resources, kind, &id);
 		validate_materialized_config(&app, &candidate).await?;
@@ -1277,6 +1301,7 @@ async fn delete_config_resource(
 			.delete(kind, &id, Some(snapshot.generation))
 			.await
 			.map_err(resource_api_error)?;
+		audit::version(Some(generation));
 		pending.committed();
 		Ok(generation)
 	})
@@ -1807,6 +1832,99 @@ mod tests {
 					.is_some_and(|key| !key.is_empty())
 			);
 		}
+	}
+
+	#[tokio::test]
+	async fn audit_filters_denials_without_recording_secrets() {
+		let mut app = test_app(false);
+		let state = Arc::get_mut(&mut app.state).unwrap();
+		state.storage.mode = ConfigStoreMode::Hybrid;
+		state.rbac=Some(serde_json::from_value(serde_json::json!({"issuer":"issuer","policies":[{"name":"inspect","subjects":[{"group":"auditors"}],"grants":[{"resource":"audit","access":"view"}]}]})).unwrap());
+		let store = crate::config_store::setup(&crate::database::DatabaseConfig {
+			url: "sqlite::memory:".into(),
+			max_connections: Some(1),
+		})
+		.await
+		.unwrap();
+		let router = router(
+			app.state,
+			app.model_catalog,
+			Some(store),
+			app.resource_manager,
+			&EMPTY_ASSETS_DIR,
+		);
+		let send = |method: &str, uri: &str, body: &'static str, auditor: bool| {
+			let groups = if auditor { vec!["auditors"] } else { vec![] };
+			let claims = serde_json::json!({"iss":"issuer","sub":"subject","groups":groups});
+			let req = axum::extract::Request::builder()
+				.method(method)
+				.uri(uri)
+				.header("content-type", "application/json")
+				.header("authorization", "Bearer token-marker")
+				.header("if-match", "99999")
+				.extension(crate::http::jwt::Claims {
+					inner: claims.as_object().unwrap().clone(),
+					jwt: "token-marker".into(),
+				})
+				.body(axum::body::Body::from(body))
+				.unwrap();
+			router.clone().oneshot(req)
+		};
+		let denied=send(
+"PUT",
+"/api/config/access",
+r#"{"action":"issueKey","name":"secret-marker","scope":{"organization":"org","workspace":"space","user":"subject"}}"#,
+false,
+).await.unwrap();
+		assert_eq!(denied.status(), StatusCode::PRECONDITION_FAILED);
+		let id = denied.headers()["x-agentgateway-audit-id"]
+			.to_str()
+			.unwrap();
+		let denied = send("POST", "/api/config/raw", "prompt-marker", false)
+			.await
+			.unwrap();
+		assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+		assert_eq!(
+			send("GET", "/api/audit", "", false).await.unwrap().status(),
+			StatusCode::FORBIDDEN
+		);
+		assert_eq!(
+			send("GET", "/api/audit/export", "", true)
+				.await
+				.unwrap()
+				.status(),
+			StatusCode::FORBIDDEN
+		);
+		let response = send(
+			"GET",
+			"/api/audit?actor=subject&organization=org&workspace=space",
+			"",
+			true,
+		)
+		.await
+		.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+		let bytes = axum::body::to_bytes(response.into_body(), 100000)
+			.await
+			.unwrap();
+		let data: Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(data["events"].as_array().unwrap().len(), 1);
+		assert_eq!(data["events"][0]["requestId"], id);
+		assert_eq!(data["events"][0]["action"], "issueKey");
+		let response = send("GET", "/api/audit", "", true).await.unwrap();
+		let bytes = axum::body::to_bytes(response.into_body(), 100000)
+			.await
+			.unwrap();
+		let data: Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(data["events"].as_array().unwrap().len(), 4);
+		assert!(!data.to_string().contains("marker"));
+		let raw = data["events"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|e| e["resource"] == "/api/config/raw")
+			.unwrap();
+		assert!(raw["generation"].is_null());
 	}
 
 	#[tokio::test]
@@ -2375,6 +2493,7 @@ mod tests {
 		Arc::get_mut(&mut app.state).unwrap().rbac = Some(crate::rbac::ManagementRbac {
 			issuer: "issuer".into(),
 			admins: vec![],
+			policies: vec![],
 		});
 		let router = router(
 			app.state,

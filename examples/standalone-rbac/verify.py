@@ -37,7 +37,15 @@ def token(user):
     body = (
         b64({"kid": "test", "alg": "RS256"})
         + "."
-        + b64({"iss": issuer, "sub": user, "aud": "ui", "exp": int(time.time() + 1200)})
+        + b64(
+            {
+                "iss": issuer,
+                "sub": user,
+                "aud": "ui",
+                "groups": ["other", "auditors"] if user == "auditor" else [],
+                "exp": int(time.time() + 1200),
+            }
+        )
     )
     return (
         body
@@ -89,6 +97,17 @@ def verify(tmp):
     base = Path(__file__).with_name("config.yaml").read_text()
     # Keep even a mistakenly allowed test call off the provider network.
     base = base.replace('apiKey: "${OPENAI_API_KEY}"', "baseUrl: http://127.0.0.1:1/v1")
+    base = base.replace(
+        "    admins: [platform-admin]",
+        """    admins: [platform-admin]
+    policies:
+    - name: inspect
+      subjects: [{group: auditors}]
+      grants: [{resource: audit, access: view}]
+    - name: download
+      subjects: [{user: exporter}]
+      grants: [{resource: audit, access: export}]""",
+    )
     management = (
         base
         + f"""
@@ -314,6 +333,36 @@ ui:
         assert get("dev")["keys"][0]["scope"] == scope("dev")
         write("revokeKey", user="dev", id=resource["id"])
         print("Owner and immutable key scope verified", flush=True)
+        batch = request(
+            port,
+            KEYS + WAIT,
+            "PUT",
+            {
+                "resources": [
+                    {
+                        "value": {
+                            "scope": scope("dev", org),
+                            "metadata": {"name": "private-marker"},
+                        }
+                    }
+                    for org in ("a", "b")
+                ]
+            },
+            **auth("platform-admin"),
+        )["resources"]
+        events = request(
+            port,
+            "/api/audit?resource=llm.apiKey&actor=platform-admin",
+            **auth("auditor"),
+        )["events"]
+        members = [e for e in events if e["resourceId"] in {r["id"] for r in batch}]
+        assert len(members) == 2 and {e["organization"] for e in members} == {"a", "b"}
+        assert len({e["requestId"] for e in members}) == 1
+        assert all(
+            e["persistence"] == "applied" and e["target"] == "dev" for e in members
+        )
+        for row in batch:
+            write("revokeKey", user="dev", id=row["id"])
         result = write("issueKey", user="dev", scope=scope("dev"), name="demo")
         key = result["key"]
         assert key and key not in str(get("dev")) and not get("other")["keys"]
@@ -334,9 +383,95 @@ ui:
                 Authorization=f"Bearer {key}",
             )
         print("filtered models on both replicas", flush=True)
+        audit = "/api/audit"
+        assert request(port, "/api/runtime", **auth("auditor"))["ui"]["access"]["audit"]
+        request(port, audit, status=403, **auth("reader"))
+        request(port, audit, status=403, **auth("exporter"))
+        request(port, audit + "/export", status=403, **auth("auditor"))
+        request(port, audit + "/export", status=403, **auth("dev"))
+        request(port, audit, "DELETE", status=405, **auth("platform-admin"))
+        request(
+            port,
+            "/api/config/raw",
+            "POST",
+            "prompt-secret-marker",
+            status=403,
+            **{"If-Match": "99999"},
+            **auth("dev"),
+        )
+        write(
+            "issueKey",
+            user="reader",
+            name="token-secret-marker",
+            scope=scope("reader"),
+            status=403,
+        )
+        filters = "?resource=llm.apiKey&organization=a&workspace=same"
+        events = request(port, audit + filters, **auth("auditor"))["events"]
+        assert any(
+            e["action"] == "issueKey"
+            and e["status"] == 200
+            and e["actor"] == "dev"
+            and e["generation"] == result["generation"]
+            and e["resourceId"] == kid
+            for e in events
+        )
+        assert any(
+            e["action"] == "revokeKey" and e["status"] == 403 and e["actor"] == "other"
+            for e in events
+        )
+        assert all(
+            e["workspace"] == "same" and e["organization"] == "a" and e["id"]
+            for e in events
+        )
+        first = request(port, audit + filters + "&limit=1", **auth("auditor"))
+        page = request(
+            port, audit + filters + "&before=" + first["next"], **auth("auditor")
+        )
+        assert first["events"] + page["events"] == events
+        actor_events = request(port, audit + "?actor=reader&from=0", **auth("auditor"))[
+            "events"
+        ]
+        assert actor_events and all(e["actor"] == "reader" for e in actor_events)
+        assert not request(port, audit + "?to=1", **auth("auditor"))["events"]
+        request(port, audit + "?from=100&to=1", status=400, **auth("auditor"))
+        before_export = request(port, audit, **auth("auditor"))
+        trace = request(port, audit + "/export", **auth("exporter"))
+        assert trace == before_export and all(e["status"] for e in trace["events"])
+        assert "private-marker" not in json.dumps(trace)
+        assert all(
+            value not in json.dumps(trace)
+            for value in (
+                key,
+                "prompt-secret-marker",
+                "token-secret-marker",
+                "Bearer ",
+                "keyHash",
+            )
+        )
+        assert any(
+            e["status"] == 403
+            and e["resource"] == "/api/config/raw"
+            and e["action"] == "POST"
+            and e["generation"] is None
+            and e["actor"] == "dev"
+            for e in trace["events"]
+        )
+        assert request(r.admin, audit + filters)["events"] == events
+        print(
+            "Audit grants, denied writes, filters, redaction and cross-replica reads verified",
+            flush=True,
+        )
         write("removeBinding", user="owner", scope=scope("dev"), status=422)
         bind("dev", "viewer", models=[])
         write("issueKey", user="dev", scope=scope("dev"), name="fail", status=403)
+        history = request(
+            port, audit + "?resource=membership&organization=a", **auth("auditor")
+        )["events"]
+        assert any(
+            "developer → viewer" in e["summary"] and "grants changed" in e["summary"]
+            for e in history
+        )
         assert w.models(key) == []
         eventually(lambda: r.generation() == w.generation())
         assert r.models(key) == []
