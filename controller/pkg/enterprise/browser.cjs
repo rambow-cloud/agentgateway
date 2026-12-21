@@ -9,7 +9,7 @@ async function run() {
 	try {
 		const page = await browser.newPage();
 		page.setDefaultTimeout(6000);
-		await page.goto(process.argv[2]);
+		await page.goto(process.env.AGW_TEST_URL);
 		await page.locator("#token").fill(fs.readFileSync(0, "utf8"));
 		const click = (name) =>
 			page.getByRole("button", { name, exact: true }).click();
