@@ -57,15 +57,19 @@ key=$(openssl rand -hex 32)
 hash=$(printf %s "$key" | sha256sum | cut -d' ' -f1)
 sed "s/sha256:0\{64\}/sha256:$hash/" examples/kubernetes-enterprise/resources.yaml | k apply -f -
 deploy/enterprise/attach-route.sh red
-: >"$work/forward"
-kubectl -n red port-forward --address 127.0.0.1 svc/ingress :8080 >"$work/forward" &
-forward=$!
-for _ in {1..30}; do
-  port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/forward")
-  [[ -n $port ]] && break
-  sleep 1
-done
-[[ -n $port ]]
+forward_to() {
+  if [[ -n ${forward:-} ]]; then kill "$forward" 2>/dev/null || true; wait "$forward" || true; fi
+  : >"$work/forward"
+  kubectl -n red port-forward --address 127.0.0.1 "svc/$1" :8080 >"$work/forward" &
+  forward=$!
+  for _ in {1..30}; do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/forward")
+    if [[ -n $port ]]; then return; fi
+    sleep 1
+  done
+  return 1
+}
+forward_to ingress
 probe() {
   local status
   for _ in {1..30}; do
@@ -83,12 +87,89 @@ probe() {
 probe invalid '^(401|403)$'
 probe "$key" '^200$'
 jq -e '.choices[0].message.content=="hello"' "$work/result"
-for attempt in {1..30}; do
-  if k exec db -- psql -U postgres -Atc "SELECT sum(tokens) FROM agw_charges JOIN agw_usage_events ON event_id=id
-  WHERE organization='red' AND workspace='chat' AND principal='alice'" | grep -x 110; then break; fi
-  if [[ $attempt == 30 ]]; then exit 1; fi
+sql() { k exec db -- psql -U postgres -Atc "$1"; }
+settled() {
+  for _ in {1..30}; do
+    if sql "SELECT gateway,sum(tokens) FROM agw_charges JOIN agw_usage_events ON event_id=id
+      WHERE organization='red' AND workspace='chat' AND principal='alice' GROUP BY gateway ORDER BY gateway" |
+        diff -u <(printf '%s\n' "$@") -; then return; fi
+    sleep 1
+  done
+  return 1
+}
+settled 'red-ingress|110'
+
+# A second Gateway has a separate identity, network isolation and outbox PVC.
+# Only the database Secret and provider are shared.
+sed -e '/^kind: AgentgatewayBackend/,$d' -e 's/ingress$/ingress-ha/' \
+  -e 's/chat-outbox/chat-outbox-ha/g' -e 's/^  name: chat-runtime$/  name: chat-runtime-ha/' \
+  -e 's/^      name: chat-runtime$/      name: chat-runtime-ha/' deploy/enterprise/gateway-api.yaml |
+  sed '$d' | k apply -f -
+k wait --for=create deploy/ingress-ha --timeout=120s
+k rollout status deploy/ingress-ha --timeout=180s
+k wait --for=jsonpath='{.status.phase}'=Bound pvc/chat-outbox-ha --timeout=60s
+k patch httproute chat --type=json -p='[{"op":"add","path":"/spec/parentRefs/-","value":{"name":"ingress-ha"}}]'
+forward_to ingress-ha
+probe invalid '^(401|403)$'
+probe "$key" '^200$'
+settled 'red-ingress|110' 'red-ingress-ha|110'
+
+# Keep reservations online, force settlement to fail, then replace one Pod.
+sql 'ALTER TABLE agw_charges ADD CONSTRAINT offline CHECK(false) NOT VALID'
+probe "$key" '^200$'
+forward_to ingress
+probe "$key" '^200$'
+gateway_pod() {
+  k get pods -l "gateway.networking.k8s.io/gateway-name=$1" -o json |
+    jq -er --arg pvc "$2" '
+      select(.items | length == 1) | .items[0] |
+      select(any(.status.conditions[]; .type=="Ready" and .status=="True")) |
+      select(any(.spec.volumes[]; .name=="usage" and .persistentVolumeClaim.claimName==$pvc)) |
+      select(any(.spec.containers[].volumeMounts[]?; .name=="usage" and .mountPath=="/var/lib/agentgateway")) |
+      [.metadata.name,.metadata.uid] | @tsv'
+}
+gateway_pod ingress chat-outbox
+old=$(gateway_pod ingress-ha chat-outbox-ha)
+k delete pod "${old%%$'\t'*}" --timeout=120s
+k rollout status deployment/ingress-ha --timeout=180s
+new=$(gateway_pod ingress-ha chat-outbox-ha)
+[[ ${old#*$'\t'} != "${new#*$'\t'}" ]]
+sql 'ALTER TABLE agw_charges DROP CONSTRAINT offline'
+settled 'red-ingress|220' 'red-ingress-ha|220'
+
+# Retained routes still enforce authorization while both controllers are down.
+controller=deployment/agw-agentgateway
+pods=$(kubectl -n agw-system get pods -o name)
+operator=$(k get pods -l app.kubernetes.io/name=access-access -o name)
+kubectl -n agw-system scale "$controller" --replicas=0
+k scale deploy/access-access --replicas=0
+kubectl -n agw-system wait --for=delete "$pods" --timeout=120s
+k wait --for=delete "$operator" --timeout=120s
+probe invalid '^(401|403)$'
+probe "$key" '^200$'
+kubectl -n agw-system scale "$controller" --replicas=1
+k scale deploy/access-access --replicas=1
+kubectl -n agw-system rollout status "$controller" --timeout=120s
+k rollout status deploy/access-access --timeout=120s
+forward_to ingress-ha
+probe "$key" '^200$'
+settled 'red-ingress|330' 'red-ingress-ha|330'
+# Ready=False records the companion decision, not the native controller's
+# reconciliation after reconnect. Check both parents at the deny generation.
+revoked_at=$SECONDS
+k delete enterpriseagentgatewayrolebinding engineers
+k wait --for=jsonpath='{.status.conditions[0].reason}'=MissingRoleBinding enterpriseagentgatewaypolicy/chat --timeout=60s
+for attempt in {1..60}; do
+  if k get agentgatewaypolicy agw-access-chat -o json | jq -e '
+    .metadata.generation as $current |
+    .spec.traffic.authorization.policy.matchExpressions == ["false"] and
+    ([.status.ancestors[]? | select(.controllerName=="agentgateway.dev/agentgateway"
+      and any(.conditions[]?; .observedGeneration==$current and .type=="Accepted"))
+      | .ancestorRef.name] | sort == ["ingress","ingress-ha"])' >/dev/null; then break; fi
+  if [[ $attempt == 60 ]]; then exit 1; fi
   sleep 1
 done
-k delete enterpriseagentgatewayrolebinding engineers
-k wait --for=condition=Ready=false enterpriseagentgatewaypolicy/chat --timeout=60s
 probe "$key" '^(401|403)$'
+forward_to ingress
+probe "$key" '^(401|403)$'
+echo "Both gateways denied the revoked credential within $((SECONDS-revoked_at))s"
