@@ -642,6 +642,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			require(
 				!dir.pending.iter().any(|r| r.binding.scope == *scope)
 					&& !dir.suspended.contains(&scope.user)
+					&& !dir.exclusions.contains(scope)
 					&& !dir.effective().iter().any(|b| b.scope == *scope)
 					&& dir
 						.workspaces

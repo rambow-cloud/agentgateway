@@ -321,6 +321,9 @@ ui:
         r.models(inherited["key"], 401)
         assert get("owner")["exclusions"] == [scope("dev")]
         assert not get("dev")["bindings"]
+        proposal = dict(scope=scope("dev"), role="developer", allowedModels=["team/fast"])
+        for actor, invite in [("dev", False), ("owner", True)]:
+            write("proposeAccess", user=actor, invitation=invite, binding=proposal, status=403)
         write("restoreInheritance", user="dev", scope=scope("dev"), status=403)
         write("restoreInheritance", user="owner", scope=scope("dev"))
         assert not get()["keys"]
@@ -389,7 +392,6 @@ ui:
         assert not get()["provisioned"]
         print("Scoped SCIM provisioning, role preservation, retries and deactivation verified")
 
-        proposal = dict(scope=scope("dev"), role="developer", allowedModels=["team/fast"])
         write("proposeAccess", user="owner", invitation=True, binding=proposal, hours=8)
         invitation = get("dev")["pending"][0]["id"]
         write("decideAccess", user="owner", id=invitation, accept=True, status=403)
