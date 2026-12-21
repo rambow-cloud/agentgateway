@@ -488,6 +488,8 @@ async fn persist(dir: &Path, e: &Event) -> anyhow::Result<()> {
 }
 
 async fn drain(pool: &PgPool, dir: &Path) -> anyhow::Result<()> {
+	// Amortize commits under load without holding two organizations' locks.
+	let mut batch: Vec<(Event, PathBuf)> = Vec::new();
 	let mut files = fs::read_dir(dir).await?;
 	while let Some(file) = files.next_entry().await? {
 		let path = file.path();
@@ -503,10 +505,39 @@ async fn drain(pool: &PgPool, dir: &Path) -> anyhow::Result<()> {
 				continue;
 			},
 		};
-		deliver(pool, &event).await?;
-		fs::remove_file(path).await?;
+		if batch.len() == 16
+			|| batch
+				.first()
+				.is_some_and(|(first, _)| first.organization() != event.organization())
+		{
+			deliver_batch(pool, &mut batch).await?;
+		}
+		batch.push((event, path));
+	}
+	if !batch.is_empty() {
+		deliver_batch(pool, &mut batch).await?;
 	}
 	budget::cleanup(pool).await
+}
+
+impl Event {
+	fn organization(&self) -> &str {
+		self.scope.as_ref().map_or("", |s| s.organization.as_str())
+	}
+}
+
+async fn deliver_batch(pool: &PgPool, batch: &mut Vec<(Event, PathBuf)>) -> anyhow::Result<()> {
+	let mut tx = pool.begin().await?;
+	lock_period(&mut tx, batch[0].0.organization()).await?;
+	for (event, _) in batch.iter() {
+		deliver(&mut tx, event).await?;
+	}
+	tx.commit().await?;
+	// A failed commit leaves every file available for idempotent replay.
+	for (_, path) in batch.drain(..) {
+		fs::remove_file(path).await?;
+	}
+	Ok(())
 }
 
 // A month close and an arriving event take the same per-organization lock.
@@ -523,8 +554,10 @@ pub(crate) async fn lock_period(
 	Ok(())
 }
 
-async fn deliver(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
-	let mut tx = pool.begin().await?;
+async fn deliver(
+	tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+	event: &Event,
+) -> anyhow::Result<()> {
 	if !event.attempts.is_empty() {
 		let (org, ws, principal) = event
 			.scope
@@ -537,11 +570,11 @@ async fn deliver(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
 				)
 			})
 			.unwrap_or_default();
-		lock_period(&mut tx, org).await?;
+
 		let inserted=sqlx::query("INSERT INTO agw_usage_events(id,version,gateway,organization,workspace,principal,cost_center,price_version,allocation_bps,started_ms,completed_ms)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
             .bind(&event.id).bind(i32::from(event.version)).bind(&event.gateway).bind(org).bind(ws).bind(principal)
-            .bind(&event.cost_center).bind(&event.price_version).bind(i64::from(event.allocation_bps)).bind(event.started_ms).bind(event.completed_ms).execute(&mut *tx).await?;
+            .bind(&event.cost_center).bind(&event.price_version).bind(i64::from(event.allocation_bps)).bind(event.started_ms).bind(event.completed_ms).execute(&mut **tx).await?;
 		if inserted.rows_affected() == 0 {
 			return Ok(());
 		}
@@ -558,7 +591,7 @@ async fn deliver(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
 		)
 		.bind(&service)
 		.bind(org)
-		.fetch_one(&mut *tx)
+		.fetch_one(&mut **tx)
 		.await?;
 		for a in &event.attempts {
 			let allocated = a.nanos.and_then(|n| {
@@ -570,12 +603,10 @@ async fn deliver(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
                 .bind(a.status.map(i32::from)).bind(a.streaming).bind(a.interrupted)
                 .bind(a.input.and_then(|n|n.to_i64())).bind(a.cached_tokens.and_then(|n|n.to_i64())).bind(a.output.and_then(|n|n.to_i64()))
                 .bind(a.tokens).bind(a.nanos).bind(allocated).bind(&service).bind(&period).bind(&a.catalog)
-                .execute(&mut *tx).await?;
+                .execute(&mut **tx).await?;
 		}
 	}
-	budget::settle(&mut tx, event).await?;
-	tx.commit().await?;
-	Ok(())
+	budget::settle(tx, event).await
 }
 
 #[cfg(test)]

@@ -396,13 +396,14 @@ if __name__ == "__main__":
         help="Run the load drill instead of the upgrade drill",
     )
     parser.add_argument("--clients", type=int, default=4)
+    parser.add_argument("--max-drain-seconds", type=int, default=15)
     parser.add_argument("--max-p95-ms", type=int, default=300)
     parser.add_argument("--min-rps", type=int, default=10)
     args = parser.parse_args()
     if (
         args.load_seconds < 0
         or not 2 <= args.clients <= 128
-        or min(args.max_p95_ms, args.min_rps) <= 0
+        or min(args.max_p95_ms, args.min_rps, args.max_drain_seconds) <= 0
     ):
         parser.error("Expected positive SLOs, nonnegative duration and 2–128 clients")
     Model.pause.set()

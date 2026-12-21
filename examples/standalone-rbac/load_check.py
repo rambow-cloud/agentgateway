@@ -8,7 +8,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
-from verify import eventually
 
 
 def measure(args, digest, drained, period, calls):
@@ -25,7 +24,8 @@ def measure(args, digest, drained, period, calls):
 
     with ThreadPoolExecutor(args.clients) as pool:
         samples = list(pool.map(client, range(args.clients)))
-    elapsed = time.monotonic() - start
+    finished = time.monotonic()
+    elapsed = finished - start
     latency = sum(samples, Counter())
     count = latency.total()
     expected = {
@@ -44,13 +44,19 @@ def measure(args, digest, drained, period, calls):
     with psycopg.connect(
         os.environ["AGW_TEST_TENANT_DATABASE_URL"], autocommit=True
     ) as db:
-        eventually(
-            lambda: (
-                drained()
-                and db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
-                >= count
-            )
-        )
+
+        def pending():
+            return count - db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
+
+        backlog = pending()
+        print(f"{count} requests, {backlog} pending at end of load", flush=True)
+        while not drained() or pending() > 0:
+            if time.monotonic() - finished >= args.max_drain_seconds:
+                raise AssertionError(
+                    f"Ledger drain timed out, {pending()} missing charges"
+                )
+            time.sleep(0.25)
+        drain_seconds = time.monotonic() - finished
         rows = db.execute("""
             SELECT gateway, count(DISTINCT id), count(*),
               count(*) FILTER (WHERE organization='north' AND workspace='ops'
@@ -71,11 +77,18 @@ def measure(args, digest, drained, period, calls):
 
     rps = count / elapsed
     p95 = percentile(0.95)
-    passed = rps >= args.min_rps and p95 <= args.max_p95_ms
+    passed = (
+        rps >= args.min_rps
+        and p95 <= args.max_p95_ms
+        and drain_seconds <= args.max_drain_seconds
+    )
     print(
         json.dumps(
             dict(
                 passed=passed,
+                backlog=backlog,
+                drain_seconds=round(drain_seconds, 3),
+                max_drain_seconds=args.max_drain_seconds,
                 gateway_sha256=digest,
                 clients=args.clients,
                 seconds=round(elapsed, 3),
