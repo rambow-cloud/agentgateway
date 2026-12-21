@@ -4,7 +4,8 @@ use super::*;
 use crate::config_store::{self, ConfigResourceKind as Kind};
 use crate::http::apikey::TenantScope;
 use crate::rbac::{
-	AccessRequest, Binding, Directory, Group, ManagementRbac, Organization, Role, User, Workspace,
+	AccessRequest, AccessReview, Binding, Directory, Exit, Group, ManagementRbac, Organization, Role,
+	User, Workspace,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -260,6 +261,9 @@ impl Principal {
 			.collect();
 		json!({
 				"principal": self,
+								"reviews":dir.reviews.iter().filter(|r|p.org_admin(&r.binding.scope.organization)).collect::<Vec<_>>(),
+								"exclusions":dir.exclusions.iter().filter(|s|p.org_admin(&s.organization)).collect::<Vec<_>>(),
+								"exits":if self.platform_admin {dir.exits.as_slice()} else {&[]},
 								"pending":dir.pending.iter().filter(|r| r.deadline>Utc::now().timestamp() &&
 										(self.is(&r.binding.scope.user)||p.org_admin(&r.binding.scope.organization))).collect::<Vec<_>>(),
 				"generation":generation, "organizations":organizations, "workspaces":workspaces,
@@ -363,6 +367,16 @@ fn issuance_enabled(app: &App) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Change {
+	ReviewAccess {
+		scope: TenantScope,
+		keep: bool,
+	},
+	RestoreInheritance {
+		scope: TenantScope,
+	},
+	ConfirmExit {
+		value: Exit,
+	},
 	ProposeAccess {
 		invitation: bool,
 		binding: Binding,
@@ -435,6 +449,25 @@ impl Change {
 	fn audit(&self) {
 		use Change::*;
 		match self {
+			ReviewAccess { scope, keep } => audit::target(
+				if *keep {
+					"certifyAccess"
+				} else {
+					"revokeAccess"
+				},
+				"membership",
+				&scope.user,
+				&scope.organization,
+				&scope.workspace,
+			),
+			RestoreInheritance { scope } => audit::target(
+				"restoreInheritance",
+				"membership",
+				&scope.user,
+				&scope.organization,
+				&scope.workspace,
+			),
+			ConfirmExit { value } => audit::target("confirmExit", "user", &value.user, "", ""),
 			ProposeAccess {
 				invitation,
 				binding,
@@ -528,6 +561,52 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	let offboard = matches!(change, OffboardUser { .. });
 	let resume = matches!(change, ResumeUser { .. });
 	match change {
+		ReviewAccess { scope, keep } => {
+			require(who.permissions(dir).org_admin(&scope.organization) && !who.is(&scope.user))?;
+			let binding = dir
+				.effective()
+				.iter()
+				.find(|b| b.scope == scope)
+				.ok_or_else(denied)?;
+			if keep {
+				let now = Utc::now().timestamp();
+				require(binding.expires_at.is_none_or(|end| now < end))?;
+				let review = AccessReview {
+					binding: binding.clone(),
+					reviewer: who.subject.clone(),
+					reviewed_at: now,
+				};
+				replace(&mut dir.reviews, review, |a, b| {
+					a.binding.scope == b.binding.scope
+				});
+			} else {
+				dir.bindings.retain(|b| b.scope != scope);
+				if dir.inherited.contains(&scope) {
+					dir.exclusions.push(scope);
+				}
+			}
+		},
+		RestoreInheritance { scope } => {
+			require(who.permissions(dir).org_admin(&scope.organization) && !who.is(&scope.user))?;
+			dir.exclusions.retain(|s| s != &scope);
+		},
+		ConfirmExit { value } => {
+			require(who.platform_admin && !who.is(&value.user))?;
+			let index = dir
+				.exits
+				.iter()
+				.position(|e| e.user == value.user)
+				.ok_or_else(denied)?;
+			audit::summary(format!(
+				"IdP {}. Kubernetes {}. Traffic policies {}",
+				value.idp, value.kubernetes, value.policies
+			));
+			if value.idp && value.kubernetes && value.policies {
+				dir.exits.remove(index);
+			} else {
+				dir.exits[index] = value;
+			}
+		},
 		ProposeAccess {
 			invitation,
 			binding,
@@ -563,6 +642,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			require(
 				!dir.pending.iter().any(|r| r.binding.scope == *scope)
 					&& !dir.suspended.contains(&scope.user)
+					&& !dir.exclusions.contains(scope)
 					&& !dir.effective().iter().any(|b| b.scope == *scope)
 					&& dir
 						.workspaces
@@ -691,6 +771,11 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		SaveOrganization { value } => {
 			require(who.platform_admin)?;
 			if let Some(old) = dir.organizations.iter().find(|o| o.id == value.id) {
+				if old.allowed_models != value.allowed_models {
+					dir
+						.reviews
+						.retain(|r| r.binding.scope.organization != value.id);
+				}
 				let member =
 					|o: &Organization, id: &String| o.members.contains(id) || o.admins.contains(id);
 				dir.pending.retain(|r| {
@@ -768,6 +853,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		SuspendUser { id } | OffboardUser { id } | ResumeUser { id } => {
 			require(who.platform_admin && !who.is(&id) && dir.users.iter().any(|u| u.id == id))?;
 			if resume {
+				require(!dir.exits.iter().any(|e| e.user == id))?;
 				dir.suspended.remove(&id);
 			} else {
 				dir.suspended.insert(id.clone());
@@ -775,6 +861,14 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					.pending
 					.retain(|r| r.binding.scope.user != id && r.creator.as_ref() != Some(&id));
 				if offboard {
+					if !dir.exits.iter().any(|e| e.user == id) {
+						dir.exits.push(Exit {
+							user: id.clone(),
+							idp: false,
+							kubernetes: false,
+							policies: false,
+						});
+					}
 					for org in &mut dir.organizations {
 						org.admins.retain(|u| u != &id);
 						org.members.retain(|u| u != &id);
@@ -799,6 +893,16 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SaveWorkspace { value } => {
 			check_workspace_change(dir, who, &value)?;
+			if dir.workspaces.iter().any(|w| {
+				w.organization == value.organization
+					&& w.id == value.id
+					&& w.allowed_models != value.allowed_models
+			}) {
+				dir.reviews.retain(|r| {
+					r.binding.scope.organization != value.organization
+						|| r.binding.scope.workspace != value.id
+				});
+			}
 			replace(&mut dir.workspaces, value, |a, b| {
 				a.id == b.id && a.organization == b.organization
 			});
@@ -1098,6 +1202,7 @@ pub(super) async fn update(
 				)?;
 			}
 			let affected_org = match &other {
+				Change::ReviewAccess { scope, keep: false } => Some(scope.organization.clone()),
 				Change::RemoveBinding { scope }
 					if dir
 						.bindings
