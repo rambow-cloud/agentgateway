@@ -67,6 +67,7 @@ spec:
                       - policies
                       - budgets
                       - access
+                      - inventory
                     verbs:
                       type: array
                       minItems: 1

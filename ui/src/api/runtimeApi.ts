@@ -1,4 +1,5 @@
 import { requestJson } from '@/api/base';
+import type { Session } from '@/api/governance';
 
 export interface RuntimeUser {
 	/** Identity resolved by config.standardAttributes.user, including its default mapping. */
@@ -45,7 +46,15 @@ export interface RuntimeInfo {
 			llm?: { baseUrl?: string; oauth?: ClientOAuthDefaults };
 			mcp?: { baseUrl?: string };
 		};
-		gatewayMode: 'standalone' | 'xds';
+		gatewayMode: 'standalone' | 'xds' | 'managed';
+		governance?: Session;
+		features?: {
+			telemetry?: boolean;
+			catalog?: boolean;
+			costManagement?: boolean;
+			playground?: boolean;
+			configuration?: boolean;
+		};
 		configStoreMode: 'file' | 'hybrid' | 'readOnly';
 		configReadOnly?: boolean;
 		fileReadOnly?: boolean;

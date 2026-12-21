@@ -13,6 +13,7 @@ import {
 import { catalogProviderKeys } from '@/components/CatalogModelSelector';
 import { ConfigDiffSaveActions, ConfigSaveButton } from '@/components/ConfigDiffDrawer';
 import { FreeformCombobox } from '@/components/FreeformCombobox';
+import { GovernancePanel } from '@/components/GovernancePanel';
 import {
 	ConfirmDialog,
 	Drawer,
@@ -158,6 +159,15 @@ function reachablePrices(rows: Price[], models: LlmModel[], providers: LlmProvid
 }
 
 export function CostsPage() {
+	const ui = useRuntimeInfo().data?.ui;
+	return (
+		<div className="page-stack">
+			{ui?.features?.catalog !== false ? <CostsEditor /> : <PageHeader title="LLM Costs" />}
+			<GovernancePanel kind="budgets" />
+		</div>
+	);
+}
+function CostsEditor() {
 	const client = useQueryClient();
 	const runtime = useRuntimeInfo();
 	const hybrid = runtime.data?.ui.configStoreMode === 'hybrid';

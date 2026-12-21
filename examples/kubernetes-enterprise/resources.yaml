@@ -8,6 +8,7 @@ spec:
   subjects:
   - {kind: Group, name: gateway-managers}
   grants:
+  - {resource: inventory, verbs: [list]}
   - {resource: roles, verbs: [get, list, create, update, delete]}
   - {resource: policies, verbs: [get, list, create, update, delete]}
   - {resource: budgets, verbs: [get, list, create, delete]}
@@ -18,6 +19,12 @@ kind: Role
 metadata:
   name: gateway-managers
 rules:
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [gateways, httproutes]
+  verbs: [list]
+- apiGroups: [agentgateway.dev]
+  resources: [agentgatewaymodels, agentgatewaybackends]
+  verbs: [list]
 - apiGroups: [enterprise.agentgateway.dev]
   resources: [enterpriseagentgatewaypolicies, enterpriseagentgatewayrolebindings, enterpriseagentgatewaybudgets]
   verbs: [get, list, create, update, delete]

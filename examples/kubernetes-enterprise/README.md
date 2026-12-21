@@ -82,6 +82,13 @@ release access). Use `ui.features.costManagement=true` for Virtual Keys and
 budget management. Both flags default to false. See the
 [installation steps](../../deploy/enterprise/KUBERNETES.md#启用共用管理界面).
 
+Both deployments serve the same UI bundle. The API maps authorized namespace
+inventory onto the gateway resource contract. Update the RBAC policy CRD
+before adding the `inventory` grant. Also grant native list access for each
+allowed collection. Native list access exposes the full objects to kubectl.
+Keep credentials in Secrets. The console returns only inventory metadata.
+Optionally set `ui.playgroundOrigin` to the public HTTPS inference origin.
+
 Protect /ui/ and /api/ on the same origin with an OIDC proxy. Strip client
 Authorization headers, forward only a per-user bearer token accepted by
 Kubernetes for the configured audience, verify upstream TLS and block other
@@ -96,6 +103,10 @@ and parent conditions, then probe the gateway to verify data plane convergence.
 
 Set KUBEBUILDER_ASSETS to the directory containing kube-apiserver and etcd.
 For the browser check run `(cd ui && pnpm install --frozen-lockfile && pnpm build && pnpm exec playwright install chromium)`. Set AGW_SCREENSHOTS to an absolute directory for screenshots.
+To compare both consoles, set AGW_STANDALONE_URL to the local admin UI URL
+of a disposable Standalone deployment using the same build, hybrid storage,
+RBAC enabled, one gateway named ingress and a model named team/fast.
+Use a private loopback admin listener with ADMIN_UI_ENABLED=true.
 Use an absolute AGENTGATEWAY_BIN path and a fresh, disposable PostgreSQL
 database for the live proxy check. The following example assumes a local
 PostgreSQL server accepting the current user and an envtest tools directory.

@@ -1,0 +1,305 @@
+import { useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { Button, Input, Space, Table, Tag } from 'antd';
+import { Bot, ChevronRight, Network, RefreshCw, Route, Search, Server } from 'lucide-react';
+import { useState } from 'react';
+
+import type { ConfigResource, ConfigResourceKind } from '@/api/configResourcesApi';
+import { analyticsSummary } from '@/api/logsApi';
+import { GovernancePanel } from '@/components/GovernancePanel';
+import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
+import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
+import { DumpPoliciesPage } from '@/pages/DumpPolicies';
+
+export const collections = [
+	{
+		key: 'gateways',
+		label: 'Gateways',
+		kind: 'traffic.gateway',
+		icon: Network,
+		configure: '/traffic/gateways'
+	},
+	{
+		key: 'routes',
+		label: 'Routes',
+		kind: 'traffic.route',
+		icon: Route,
+		configure: '/traffic/routes'
+	},
+	{
+		key: 'destinations',
+		label: 'Destinations',
+		kind: 'llm.provider',
+		icon: Server,
+		configure: '/llm/models'
+	},
+	{ key: 'models', label: 'Models', kind: 'llm.model', icon: Bot, configure: '/llm/models' }
+] as const;
+type Collection = (typeof collections)[number];
+
+function InventoryCount({ item }: { item: Collection }) {
+	const query = useConfigResourcesByKind(item.kind);
+	const Icon = item.icon;
+	return (
+		<Link to="/inventory/$collection" params={{ collection: item.key }} className="inventory-count">
+			<Icon size={18} />
+			<span>{item.label}</span>
+			<strong>
+				{query.forbidden
+					? 'Restricted'
+					: query.error
+						? 'Unavailable'
+						: (query.data?.resources.length ?? '…')}
+			</strong>
+			<ChevronRight size={15} />
+		</Link>
+	);
+}
+
+export function Dashboard() {
+	const runtime = useRuntimeInfo();
+	const telemetry = runtime.data?.ui.features?.telemetry !== false;
+	const stats = useQuery({
+		queryKey: ['dashboard', runtime.data?.user?.subject],
+		queryFn: () =>
+			analyticsSummary({
+				timeRange: {
+					from: new Date(Date.now() - 86400000).toISOString(),
+					to: new Date().toISOString()
+				},
+				bucketSeconds: 3600
+			}),
+		enabled: telemetry,
+		retry: false,
+		staleTime: 30000,
+		gcTime: 0
+	});
+	const total = stats.data?.buckets.reduce(
+		(sum, b) => ({
+			requests: sum.requests + b.requests,
+			errors: sum.errors + b.errors,
+			tokens: sum.tokens + b.totalTokens
+		}),
+		{ requests: 0, errors: 0, tokens: 0 }
+	);
+	return (
+		<div className="page-stack">
+			<PageHeader
+				title="Gateway Overview"
+				description="Current inventory and traffic across your authorized resources."
+			/>
+			<div className="inventory-counts">
+				{collections.map(item => (
+					<InventoryCount key={item.key} item={item} />
+				))}
+			</div>
+			<Panel>
+				<div className="key-toolbar">
+					<strong>Traffic</strong>
+					<Tag>Last 24 hours</Tag>
+				</div>
+				{total ? (
+					<div className="traffic-totals">
+						{[
+							['Requests', total.requests.toLocaleString()],
+							['Tokens', total.tokens.toLocaleString()],
+							['Errors', total.errors.toLocaleString()],
+							[
+								'Error rate',
+								total.requests ? ((total.errors * 100) / total.requests).toFixed(2) + '%' : '—'
+							]
+						].map(([label, value]) => (
+							<div key={label}>
+								<span>{label}</span>
+								<strong>{value}</strong>
+							</div>
+						))}
+					</div>
+				) : (
+					<span className="muted-copy">
+						{!telemetry
+							? 'Connect a telemetry source to see request volume, token usage and errors.'
+							: stats.error
+								? 'Traffic data is unavailable. Check logging and access permissions.'
+								: 'Loading traffic…'}
+					</span>
+				)}
+			</Panel>
+			<Resources kind="traffic.gateway" title="Gateways" preview />
+			<Resources kind="traffic.route" title="Routes" preview />
+		</div>
+	);
+}
+
+// Only show inventory metadata. Local configuration may also contain credentials.
+function summary(row: ConfigResource) {
+	const v = (row.value ?? {}) as Record<string, unknown>;
+	const list = (key: string) =>
+		Array.isArray(v?.[key]) ? v[key].filter(x => typeof x === 'string').join(', ') : '';
+	const text = (key: string) => (typeof v?.[key] === 'string' ? v[key] : '');
+	switch (row.kind) {
+		case 'traffic.gateway':
+			return [
+				text('class') || 'Gateway',
+				Array.isArray(v.listeners)
+					? v.listeners
+							.map(l => [l?.name, l?.protocol, l?.port].filter(Boolean).join(' · '))
+							.join(', ')
+					: String(v.port ?? '')
+			];
+		case 'traffic.route':
+			return [
+				list('gateways') || text('gateways'),
+				list('backends') ||
+					(Array.isArray(v.backends)
+						? `${v.backends.length} targets`
+						: (v.policies as { directResponse?: unknown })?.directResponse
+							? 'Direct response'
+							: '')
+			];
+		case 'llm.model':
+			return [text('provider') || 'Model', text('name')];
+		case 'llm.provider':
+			return [text('type') || text('provider') || 'Provider', text('name')];
+		default:
+			return [row.kind.split('.')[0].toUpperCase(), row.id];
+	}
+}
+
+function Resources({
+	kind,
+	title,
+	preview = false
+}: {
+	kind: ConfigResourceKind;
+	title: string;
+	preview?: boolean;
+}) {
+	const query = useConfigResourcesByKind(kind);
+	const [search, setSearch] = useState('');
+	if (preview && query.forbidden) return null;
+	if (query.forbidden)
+		return (
+			<StatusBanner state="warn" title={`${title} are restricted`}>
+				Your current permissions do not include this collection.
+			</StatusBanner>
+		);
+	if (query.error)
+		return (
+			<StatusBanner state="bad" title={`Unable to load ${title}`}>
+				{query.error.message}
+			</StatusBanner>
+		);
+	const rows =
+		query.data?.resources
+			.map(row => ({ id: row.id, source: row.source, uid: row.uid, details: summary(row) }))
+			.filter(row =>
+				[row.id, ...row.details].join(' ').toLowerCase().includes(search.toLowerCase().trim())
+			) ?? [];
+	return (
+		<Panel>
+			<div className="key-toolbar">
+				<Space>
+					<strong>{title}</strong>
+					<Tag>{rows.length}</Tag>
+				</Space>
+				{preview ? (
+					<Link
+						to="/inventory/$collection"
+						params={{ collection: kind === 'traffic.gateway' ? 'gateways' : 'routes' }}
+					>
+						View all
+					</Link>
+				) : (
+					<Space wrap>
+						<Input
+							prefix={<Search size={16} />}
+							placeholder={`Search ${title.toLowerCase()}`}
+							aria-label={`Search ${title.toLowerCase()}`}
+							value={search}
+							onChange={e => setSearch(e.target.value)}
+							allowClear
+						/>
+						<Button
+							aria-label="Refresh"
+							icon={<RefreshCw size={15} />}
+							loading={query.isFetching}
+							onClick={() => query.refetch()}
+						/>
+					</Space>
+				)}
+			</div>
+			<Table
+				rowKey={row => JSON.stringify([row.source, row.id, row.uid])}
+				scroll={{ x: 640 }}
+				pagination={preview ? false : { hideOnSinglePage: true, pageSize: 15 }}
+				loading={query.isLoading}
+				dataSource={preview ? rows.slice(0, 3) : rows}
+				columns={[
+					{
+						title: 'Name',
+						dataIndex: 'id',
+						sorter: (a, b) => a.id.localeCompare(b.id),
+						render: name => <strong>{name}</strong>
+					},
+					{
+						title: kind === 'traffic.route' ? 'Gateways' : 'Type',
+						render: (_, r) => r.details[0] || '—'
+					},
+					{
+						title:
+							kind === 'traffic.gateway'
+								? 'Listeners'
+								: kind === 'traffic.route'
+									? 'Destinations'
+									: 'Match',
+						render: (_, r) => r.details[1] || '—'
+					},
+					{ title: 'Source', render: (_, r) => <Tag>{r.source}</Tag> }
+				]}
+			/>
+		</Panel>
+	);
+}
+
+export function InventoryPage() {
+	const { collection } = useParams({ from: '/app/inventory/$collection' });
+	const runtime = useRuntimeInfo();
+	const item = collections.find(i => i.key === collection);
+	if (!item) return <StatusBanner state="warn" title="Unknown collection" />;
+	return (
+		<div className="page-stack">
+			<PageHeader
+				title={item.label}
+				actions={
+					runtime.data?.ui.configStoreMode !== 'readOnly' && (
+						<Link to={item.configure}>Configure</Link>
+					)
+				}
+			/>
+			<Resources key={item.kind} kind={item.kind} title={item.label} />
+		</div>
+	);
+}
+
+export function InventoryPolicies() {
+	const mode = useConfigDumpMode();
+	const runtime = useRuntimeInfo();
+	if (mode.data?.mode === 'dump') return <DumpPoliciesPage />;
+	const config = runtime.data?.config;
+	return (
+		<div className="page-stack">
+			<PageHeader title="Policies" description="Inspect policies and the resources they protect." />
+			<GovernancePanel kind="policies" />
+			{!runtime.data?.ui.governance && !config?.llm && !config?.mcp && (
+				<StatusBanner state="info" title="No policies configured">
+					Enable a gateway service to configure policies.
+				</StatusBanner>
+			)}
+			{runtime.data?.ui.features?.configuration !== false && runtime.data?.config?.llm && (
+				<Resources kind="llm.policy" title="LLM policies" />
+			)}
+			{runtime.data?.config?.mcp && <Resources kind="mcp.policy" title="MCP policies" />}
+		</div>
+	);
+}

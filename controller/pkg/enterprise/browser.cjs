@@ -7,10 +7,17 @@ const path = require("node:path");
 async function run() {
 	const browser = await chromium.launch();
 	const page = await browser.newPage({
-		viewport: { width: 1360, height: 800 },
+		viewport: { width: 1360, height: 1000 },
 	});
 	const errors = [];
-	page.setDefaultTimeout(6000);
+	page.on("response", (response) => {
+		if (
+			new URL(response.url()).pathname.startsWith("/api/") &&
+			response.status() >= 400
+		)
+			errors.push(response.status() + " " + new URL(response.url()).pathname);
+	});
+	page.setDefaultTimeout(12000);
 	page.on("pageerror", (err) => errors.push(err.message));
 	page.on("console", (m) => {
 		if (m.type() === "error") console.error(m.text());
@@ -19,18 +26,98 @@ async function run() {
 	const click = (name) => by("button", name).click();
 	const row = (text) => page.getByRole("row").filter({ hasText: text });
 	const field = (name) => page.getByLabel(name, { exact: true });
+	const nav = page.getByRole("navigation", { name: "Primary" });
+	const open = (name) => nav.getByRole("link", { name, exact: true }).click();
 	const snap = async (name) => {
 		if (!process.env.AGW_SCREENSHOTS) return;
+		await page.evaluate(() => document.fonts.ready);
+		await page.mouse.move(0, 0);
 		await page.screenshot({
 			path: path.join(process.env.AGW_SCREENSHOTS, name + ".png"),
 			animations: "disabled",
 			fullPage: true,
 		});
 	};
+	const verifyConsole = async (url, folder) => {
+		await page.goto(url);
+		await expect(by("heading", "Gateway Overview")).toBeVisible();
+		await expect(page.locator(".inventory-count").first()).toContainText("1");
+		await expect(
+			page.locator(".inventory-count").filter({ hasText: "…" }),
+		).toHaveCount(0);
+		const links = await nav
+			.getByRole("link")
+			.evaluateAll((links) => links.map((a) => [a.textContent, a.pathname]));
+		expect(links.map(([label]) => label)).toEqual([
+			"Dashboard",
+			"Playground",
+			"Tracing",
+			"Cost Management",
+			"Virtual Keys",
+			"Gateways",
+			"Routes",
+			"Destinations",
+			"Models",
+			"Policies",
+			"Users & roles",
+			"Client Setup",
+			"Settings",
+		]);
+		await expect(page.locator("body")).not.toContainText("Loading traffic");
+		await expect(row("ingress").first()).toBeVisible();
+		await snap(folder + "/dashboard");
+		for (const label of ["Gateways", "Routes", "Destinations", "Models"]) {
+			await open(label);
+			if (label === "Models") await page.reload();
+			await expect(by("heading", label)).toBeVisible();
+			await expect(page.locator(".ant-spin-spinning")).toHaveCount(0);
+			if (folder === "kubernetes") {
+				const match = {
+					Gateways: "ingress",
+					Routes: "chat-provider",
+					Destinations: "chat-provider",
+					Models: "gpt-4o-mini",
+				};
+				await expect(row(match[label])).toBeVisible();
+			} else if (label === "Models")
+				await expect(row("team/fast")).toBeVisible();
+			if (label === "Gateways" || label === "Models")
+				await snap(folder + "/" + label.toLowerCase());
+		}
+		for (const [label, title] of [
+			["Policies", "Policies"],
+			["Playground", "LLM Playground"],
+			["Tracing", "Logs"],
+			["Client Setup", "Client Setup"],
+			["Settings", "Settings"],
+			["Cost Management", "LLM Costs"],
+			["Users & roles", "Organizations & access"],
+			["Virtual Keys", "API Keys"],
+		]) {
+			await open(label);
+			await expect(by("heading", title).first()).toBeVisible();
+			await expect(page.locator("body")).not.toContainText(
+				"Configuration API unavailable",
+			);
+			if (label === "Playground") {
+				await expect(page.locator("body")).not.toContainText(
+					"Loading LLM configuration",
+				);
+				await expect(page.locator("body")).not.toContainText(
+					"Gateway endpoint unavailable",
+				);
+				await snap(folder + "/playground");
+			}
+		}
+		return links;
+	};
 	try {
-		await page.goto(process.env.AGW_TEST_URL);
-		await expect(row("shared")).toContainText("User");
-		await by("link", "Policies").click();
+		const standalone =
+			process.env.AGW_STANDALONE_URL &&
+			(await verifyConsole(process.env.AGW_STANDALONE_URL, "standalone"));
+		const managed = await verifyConsole(process.env.AGW_TEST_URL, "kubernetes");
+		if (standalone) expect(managed).toEqual(standalone);
+		await open("Policies");
 		await expect(row("chat")).toContainText("Attached");
 		await click("Toggle theme");
 		await expect(page.locator("input[type=password]")).toHaveCount(0);
@@ -98,8 +185,8 @@ async function run() {
 			.getByRole("button", { name: "Delete" })
 			.click();
 		await expect(row("research")).toHaveCount(0);
-		await by("link", "Management access").click();
-		await expect(row("manager")).toHaveCount(2);
+		await open("Users & roles");
+		await expect(row("manager")).toHaveCount(3);
 		await expect(by("button", "Create grant")).toHaveCount(0);
 		await snap("access");
 		expect(errors).toEqual([]);

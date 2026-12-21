@@ -9,20 +9,22 @@ import {
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { kubernetesUI, routerBasePath } from '@/basePath';
+import { routerBasePath } from '@/basePath';
 import { registerPreload } from '@/components/lazyEditor';
+import { StatusBanner } from '@/components/Primitives';
 import { Shell } from '@/components/Shell';
+import { useRuntimeInfo } from '@/hooks';
 import { AccessPage } from '@/pages/Access';
 import { AccountingPage } from '@/pages/Accounting';
 import { AuditPage } from '@/pages/Audit';
 import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
 import { CostsPage } from '@/pages/Costs';
-import { DumpPoliciesPage } from '@/pages/DumpPolicies';
 import { FleetPage } from '@/pages/Fleet';
 import { LlmGetStartedPage, McpGetStartedPage, TrafficGetStartedPage } from '@/pages/GetStarted';
 import { GuardrailsPage } from '@/pages/Guardrails';
 import { HomePage } from '@/pages/Home';
+import { InventoryPage, InventoryPolicies } from '@/pages/Inventory';
 import { KeysPage } from '@/pages/Keys';
 import { LoginPage } from '@/pages/Login';
 import { AnalyticsPage, LogsPage } from '@/pages/Logs';
@@ -56,13 +58,26 @@ const LazyRawConfigPage = React.lazy(() =>
 	}))
 );
 
+function configurationPage(Page: React.ComponentType) {
+	return function ConfigurationPage() {
+		const ui = useRuntimeInfo().data?.ui;
+		if (ui?.features?.configuration === false)
+			return (
+				<StatusBanner state="info" title="Configuration is managed externally">
+					Use Inventory to inspect the resources available to your account.
+				</StatusBanner>
+			);
+		return <Page />;
+	};
+}
+
 const rootRoute = createRootRoute();
 
 // Keep login outside Shell so it does not fetch protected application data.
 const loginRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: '/login',
-	component: kubernetesUI ? Shell : LoginPage
+	component: LoginPage
 });
 
 const appRoute = createRoute({
@@ -80,19 +95,25 @@ const indexRoute = createRoute({
 const dumpPoliciesRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/traffic/policies',
-	component: DumpPoliciesPage
+	component: InventoryPolicies
+});
+
+const inventoryRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/inventory/$collection',
+	component: InventoryPage
 });
 
 const modelsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/models',
-	component: ModelsPage
+	component: configurationPage(ModelsPage)
 });
 
 const llmGetStartedRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/get-started',
-	component: LlmGetStartedPage
+	component: configurationPage(LlmGetStartedPage)
 });
 
 const providersRoute = createRoute({
@@ -122,19 +143,19 @@ const logsRoute = createRoute({
 const analyticsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/analytics',
-	component: AnalyticsPage
+	component: configurationPage(AnalyticsPage)
 });
 
 const policiesRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/policies',
-	component: PoliciesPage
+	component: configurationPage(PoliciesPage)
 });
 
 const guardrailsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/guardrails',
-	component: GuardrailsPage
+	component: configurationPage(GuardrailsPage)
 });
 
 const ledgerRoute = createRoute({
@@ -200,61 +221,61 @@ const legacyClientSetupRoutes = ['/llm/client-setup', '/mcp/client-setup'].map(p
 const mcpServersRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/mcp/servers',
-	component: McpServersPage
+	component: configurationPage(McpServersPage)
 });
 
 const mcpPoliciesRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/mcp/policies',
-	component: McpPoliciesPage
+	component: configurationPage(McpPoliciesPage)
 });
 
 const mcpGetStartedRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/mcp/get-started',
-	component: McpGetStartedPage
+	component: configurationPage(McpGetStartedPage)
 });
 
 const mcpPlaygroundRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/mcp/playground',
-	component: McpPlaygroundPage
+	component: configurationPage(McpPlaygroundPage)
 });
 
 const trafficListenersRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/traffic/listeners',
-	component: TrafficListenersPage
+	component: configurationPage(TrafficListenersPage)
 });
 
 const trafficGatewaysRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/traffic/gateways',
-	component: TrafficGatewaysPage
+	component: configurationPage(TrafficGatewaysPage)
 });
 
 const trafficGetStartedRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/traffic/get-started',
-	component: TrafficGetStartedPage
+	component: configurationPage(TrafficGetStartedPage)
 });
 
 const trafficRoutesRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/traffic/routes',
-	component: TrafficRoutesPage
+	component: configurationPage(TrafficRoutesPage)
 });
 
 const celRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/cel',
-	component: CelPage
+	component: configurationPage(CelPage)
 });
 
 const rawConfigRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/raw-config',
-	component: RawConfigRoute
+	component: configurationPage(RawConfigRoute)
 });
 
 const settingsRoute = createRoute({
@@ -274,7 +295,7 @@ const settingsIndexRoute = createRoute({
 const authenticationSettingsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/access/authentication',
-	component: AuthenticationSettingsPage
+	component: configurationPage(AuthenticationSettingsPage)
 });
 
 const uiSettingsRoute = createRoute({
@@ -315,6 +336,7 @@ const router = createRouter({
 		loginRoute,
 		appRoute.addChildren([
 			indexRoute,
+			inventoryRoute,
 			dumpPoliciesRoute,
 			llmGetStartedRoute,
 			modelsRoute,

@@ -4,7 +4,7 @@ export type Kind = 'policies' | 'roles' | 'budgets' | 'access';
 export type Session = {
 	user: string;
 	namespace: string;
-	permissions: Partial<Record<Kind, string[]>>;
+	permissions: Partial<Record<string, string[]>>;
 };
 export type Binding = {
 	roles: string[];
@@ -32,9 +32,6 @@ export type Resource = {
 	status?: { conditions?: { observedGeneration: number; reason: string; status: string }[] };
 };
 
-export function getSession() {
-	return requestJson<Session>('/api/session');
-}
 export function listResources(kind: Kind) {
 	return requestJson<{ namespace: string; items: Resource[] }>(`/api/${kind}`);
 }

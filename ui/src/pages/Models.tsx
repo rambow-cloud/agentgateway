@@ -152,8 +152,8 @@ import { type SchemaHelp, useSchemaHelp } from '@/schemaHelp';
 import type { LlmModel, LlmProvider, LlmVirtualModel, ProviderName } from '@/types';
 
 type ModelRow =
-	| { kind: 'model'; model: LlmModel; source: 'file' | 'database' }
-	| { kind: 'virtual'; model: LlmVirtualModel; source: 'file' | 'database' };
+	| { kind: 'model'; model: LlmModel; source: ConfigResource['source'] }
+	| { kind: 'virtual'; model: LlmVirtualModel; source: ConfigResource['source'] };
 type VirtualRoutingStrategy = 'weighted' | 'failover' | 'conditional';
 type ConditionalVirtualTarget = NonNullable<
 	LlmVirtualModel['routing']['conditional']

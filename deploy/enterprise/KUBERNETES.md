@@ -77,6 +77,16 @@ curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $CLIENT_
 
 按 [Solo 企业版的 UI 部署方式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/ui-observability/)，控制器只负责调谐。旧版 Operator 的 8080 页面和令牌输入框已移除。新版本默认关闭 UI。升级需使用包含本次更改的镜像和配套 Chart，旧版 enterprise-v0.1.0 不支持这些参数。若原来配置了 tlsSecret 和入口，升级前先准备新后端与身份代理，然后切换入口。
 
+Standalone 和 Kubernetes 共用同一个 React 应用、主导航、登录页和业务路由。两侧均提供 `/api/runtime` 和 `/api/config/resources/{kind}`。Standalone 从文件和 PostgreSQL 读取，集群后端只读当前命名空间的 Gateway、HTTPRoute、AgentgatewayBackend 和 AgentgatewayModel，返回清单所需字段。集群策略、绑定和预算仍由 CRD 管理，控制台不会另写一份本地配置。
+
+先升级管理授权 CRD，再给需要看清单的组配置 `inventory: list` 及相应原生资源的 `list` 权限，参见[授权样例](../../examples/kubernetes-enterprise/resources.yaml)。Helm 不会自动更新已安装的 CRD。原生 list 权限允许用户通过 kubectl 读取完整对象，请只授权给受信任的组。工作负载凭据应使用 Secret 引用。
+
+```bash
+kubectl apply -f "$CHART/agentgateway-enterprise/crds/enterpriseagentgatewayrbacpolicies.yaml"
+kubectl -n "$NS" auth can-i list gateways.gateway.networking.k8s.io
+kubectl -n "$NS" auth can-i list agentgatewaymodels.agentgateway.dev
+```
+
 1. 配置受信任的 OIDC 反向代理。对同一域名的 /ui/ 和 /api/ 强制登录，清除来访请求的 Authorization，在服务端设置 Authorization Bearer 为该用户的短效令牌。集群 TokenReview 必须认可该签发者和受众。将下方 AUDIENCE 设为实际受众，核对 Kubernetes 映射后的组名。禁止用共享服务账号替代登录用户。代理应禁止跨域访问，保留 X-Requested-With 和 If-Match，校验后端证书。
 2. 在 red 命名空间中创建名为 access-ui-tls 的 TLS Secret，证书须覆盖 access-ui.red.svc。使用网络策略只允许身份代理连接 UI 的 8443 端口。使用同一版本的镜像升级，保留原有自定义 values。
 
@@ -93,11 +103,27 @@ kubectl -n "$NS" rollout status deployment/access-ui
 
 UI 和 API 由同一服务提供。每次操作检查 TokenReview、SubjectAccessReview 和 EnterpriseAgentgatewayRBACPolicy。管理授权只读。kubectl 或 GitOps 创建的对象只读。UI 创建的对象支持表单管理，修改额度需新建预算再切换引用。虚拟密钥仅提交 SHA-256 摘要。ui.features.costManagement 默认关闭，同时隐藏并禁用虚拟密钥绑定和预算接口，不影响已有策略执行。
 
-当前对齐范围为[官方界面](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/explore/)中的策略、虚拟密钥和预算操作。原生 OIDC 会话、全局角色映射、完整 Inventory、追踪和成本分析尚未接入。人员目录仍属于 Standalone。
+按[官方界面](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/explore/)的能力开关和权限模型验收，使用有样例权限的管理账号，开启成本功能。
+
+| 入口 | 验收内容 |
+| --- | --- |
+| Dashboard、Inventory | 检查四类资源的数量和名称，刷新 `/ui/inventory/models` 仍可访问。样例路由直接使用后端，未创建 AgentgatewayModel 时模型数为 0。无权读取的集合显示 Restricted。 |
+| Policies、Virtual Keys、Cost Management | 分别检查 chat、engineers、monthly。关闭成本开关后绑定和预算 API 应拒绝访问。 |
+| Playground、Client Setup | 可选设置 Helm 参数 `--set-string ui.playgroundOrigin=https://gateway.example.com`，换成实际推理入口，仅允许 HTTPS 源，可带端口。推理入口须允许来自控制台的浏览器请求。管理 API 继续禁止跨域。使用有模型读取权限的账号及单独的推理凭据。未设置入口时页面会提示配置。 |
+| Tracing | 集群后端尚未接入流量日志，页面明确提示未配置，Dashboard 不生成模拟数据。 |
+| Users & roles、Settings | 核对命名空间、主体和实际管理授权。组织人员目录依赖 Standalone 的 PostgreSQL，集群授权由 Kubernetes 或 GitOps 维护。本地编辑器位于 Settings。 |
+
+原生 OIDC 会话、全局角色映射、更多资源类型和完整遥测分析分别跟踪在 #30–#33。
 
 ### 界面截图
 
-以下截图来自 Chromium 和隔离的 Kubernetes API 测试环境。测试程序模拟身份代理，使用演示账号和资源。
+以下截图使用相同的生产构建和 Chromium 窗口。Standalone 使用临时 PostgreSQL 和配置文件，集群测试使用 kube-apiserver、etcd 与演示资源，测试程序模拟身份代理。
+
+| 页面 | Standalone | Kubernetes |
+| --- | --- | --- |
+| Dashboard | [打开](screenshots/standalone/dashboard.png) | [打开](screenshots/kubernetes/dashboard.png) |
+| Models | [打开](screenshots/standalone/models.png) | [打开](screenshots/kubernetes/models.png) |
+| Playground | [打开](screenshots/standalone/playground.png) | [打开](screenshots/kubernetes/playground.png) |
 
 [策略状态](screenshots/policies.png) · [虚拟密钥绑定](screenshots/virtual-keys.png) · [预算列表](screenshots/budgets.png) · [创建预算](screenshots/budget-editor.png) · [管理授权](screenshots/access.png)
 

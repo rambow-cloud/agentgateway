@@ -38,6 +38,12 @@ kind: Role
 metadata:
   name: {{ $name }}
 rules:
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["gateways","httproutes"]
+  verbs: ["list"]
+- apiGroups: ["agentgateway.dev"]
+  resources: ["agentgatewaymodels","agentgatewaybackends"]
+  verbs: ["list"]
 - apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewayrbacpolicies"]
   verbs: ["get","list"]
@@ -89,6 +95,9 @@ spec:
         - {{ printf "--audience=%s" .Values.audience | quote }}
         - --ui-dir=/ui
         - {{ printf "--cost-management=%t" ($features.costManagement | default false) | quote }}
+        {{- with $ui.playgroundOrigin }}
+        - {{ printf "--playground-origin=%s" . | quote }}
+        {{- end }}
         - --tls-dir=/var/run/tls
         ports:
         - name: https

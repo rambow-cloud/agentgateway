@@ -19,6 +19,7 @@ import {
 	useUpsertConfigResource
 } from '@/hooks';
 import { mcpTargetEndpoints } from '@/mcp';
+import { Dashboard } from '@/pages/Inventory';
 import { McpSettingsDrawer } from '@/pages/McpServers';
 import { applyLlmSettings, LlmSettingsDrawer } from '@/pages/models/LlmSettingsDrawer';
 import { useStartupModels } from '@/pages/StartupModels';
@@ -27,8 +28,17 @@ import { useSchemaHelp } from '@/schemaHelp';
 import { trafficGatewayMap, trafficStats } from '@/traffic';
 import type { GatewayConfig } from '@/types';
 import { featureAccess, useAuthentication } from '@/useAuthentication';
-
 export function HomePage() {
+	const runtime = useRuntimeInfo();
+	const mode = useConfigDumpMode();
+	return (
+		<div className="page-stack">
+			{mode.data?.mode === 'local' && <Dashboard />}
+			{runtime.data?.ui.features?.configuration !== false && <GatewaySetup />}
+		</div>
+	);
+}
+function GatewaySetup() {
 	const mode = useConfigDumpMode();
 	const dumpMode = mode.data?.mode === 'dump';
 	const enabled = Boolean(mode.data && mode.data.mode !== 'dump');
@@ -249,8 +259,6 @@ export function HomePage() {
 
 	return (
 		<div className="page-stack">
-			<PageHeader title="Gateway Overview" />
-
 			{enable.isError || update.isError ? (
 				<StatusBanner state="bad" title="Save failed">
 					{enable.error?.message ?? update.error?.message}

@@ -71,7 +71,12 @@ import {
 } from '@/config';
 import { contentKeys } from '@/contentKeys';
 import { queryParam, useStickyQueryParam } from '@/drawerRouteState';
-import { useConfigResourcesByKind, useRawGatewayConfig, useUpdateConfig } from '@/hooks';
+import {
+	useConfigResourcesByKind,
+	useRawGatewayConfig,
+	useRuntimeInfo,
+	useUpdateConfig
+} from '@/hooks';
 import { llmModelOptions } from '@/llmModelOptions';
 import {
 	ANALYTICS_DIMENSIONS,
@@ -99,8 +104,20 @@ import type {
 	SearchLogsResponse,
 	TimeRange
 } from '@/types';
-
 export function LogsPage() {
+	const runtime = useRuntimeInfo();
+	if (runtime.data?.ui.features?.telemetry === false)
+		return (
+			<div className="page-stack">
+				<PageHeader title="Logs" />
+				<StatusBanner state="info" title="Telemetry is not configured">
+					Connect a traffic log source to inspect requests, traces and token usage.
+				</StatusBanner>
+			</div>
+		);
+	return <TrafficLogs />;
+}
+function TrafficLogs() {
 	const navigate = useNavigate({ from: '/llm/logs' });
 	const modelQuery = useConfigResourcesByKind('llm.model');
 	const virtualModelQuery = useConfigResourcesByKind('llm.virtualModel');

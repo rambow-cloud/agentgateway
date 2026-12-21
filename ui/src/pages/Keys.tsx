@@ -22,6 +22,7 @@ import type { ConfigResource } from '@/api/configResourcesApi';
 import { ConfigDiffSaveActions } from '@/components/ConfigDiffDrawer';
 import { CopyButton } from '@/components/CopyButton';
 import { LostFieldsWarning, useMergedEdits, useRowKeys } from '@/components/EditorContracts';
+import { GovernancePanel } from '@/components/GovernancePanel';
 import {
 	ButtonLink,
 	ConfirmDialog,
@@ -198,6 +199,15 @@ function KeyAccess({ access }: { access: ReturnType<typeof useKeyAccess> }) {
 }
 
 export function KeysPage() {
+	const ui = useRuntimeInfo().data?.ui;
+	return (
+		<div className="page-stack">
+			{ui?.features?.configuration !== false ? <KeysEditor /> : <PageHeader title="API Keys" />}
+			<GovernancePanel kind="roles" />
+		</div>
+	);
+}
+function KeysEditor() {
 	const runtime = useRuntimeInfo();
 	const access = useKeyAccess();
 	const llmEnabled = access.llmUsable;

@@ -41,7 +41,9 @@ test('core pages render with mocked gateway data', async ({ page }) => {
 
 	for (const [path, heading] of pages) {
 		if (path !== '/') {
-			await page.locator(`.nav-list a[href="${path}"]`).click();
+			const link = page.locator(`.nav-list a[href="${path}"]`).first();
+			if (!(await link.count())) await page.locator('.nav-list a[href="/settings"]').click();
+			await link.click();
 		}
 		await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
 		await expect(page.locator('body')).not.toContainText('Configuration API unavailable');

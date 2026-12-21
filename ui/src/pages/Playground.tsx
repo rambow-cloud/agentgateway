@@ -121,6 +121,19 @@ const legacySecretStorageKeys = [
 ];
 
 export function PlaygroundPage() {
+	const runtime = useRuntimeInfo();
+	if (runtime.data?.ui.features?.playground === false)
+		return (
+			<div className="page-stack">
+				<PageHeader title="LLM Playground" />
+				<StatusBanner state="info" title="Gateway endpoint unavailable">
+					Ask your administrator to configure the public gateway URL and grant model access.
+				</StatusBanner>
+			</div>
+		);
+	return <PlaygroundContent />;
+}
+function PlaygroundContent() {
 	const {
 		models,
 		virtualModels,

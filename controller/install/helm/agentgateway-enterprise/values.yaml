@@ -11,6 +11,7 @@ resources:
   limits:
     memory: 256Mi
 ui:
+  playgroundOrigin: ""
   enabled: false
   features:
     costManagement: false

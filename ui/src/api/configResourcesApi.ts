@@ -78,7 +78,7 @@ export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKin
 	id: string;
 	uid?: string;
 	value: ConfigResourceValue<K>;
-	source: 'file' | 'database';
+	source: 'file' | 'database' | 'managed';
 	revision?: number;
 	createdAt?: string;
 	updatedAt?: string;

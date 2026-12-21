@@ -34,6 +34,7 @@ import {
 } from '@/api/accessApi';
 import { ApiError } from '@/api/base';
 import type { RuntimeInfo } from '@/api/runtimeApi';
+import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
@@ -93,25 +94,23 @@ function groupTree(groups: Group[]) {
 }
 
 export function AccessPage() {
-	const runtime = useRuntimeInfo({ watchAccess: true });
-	const access = runtime.data?.ui.access;
-	if (runtime.isPending) return null;
-	if (runtime.isError) return <Alert type="error" message={runtime.error.message} />;
-	if (!access)
-		return (
-			<Alert
-				type="info"
-				message="Enable config.rbac with Standalone hybrid storage to manage access."
-			/>
-		);
-	// Remount on an account switch so pending callbacks, drafts and plaintext
-	// keys from the previous session cannot be rendered for its successor.
+	const ui = useRuntimeInfo().data?.ui;
 	return (
-		<DirectoryPage
-			key={JSON.stringify(access)}
-			access={access}
-			readOnly={!!runtime.data.ui.configReadOnly}
-		/>
+		<div className="page-stack">
+			{ui?.access ? (
+				<DirectoryPage
+					key={JSON.stringify(ui.access)}
+					access={ui.access}
+					readOnly={!!ui.configReadOnly}
+				/>
+			) : (
+				<PageHeader title="Organizations & access" />
+			)}
+			{!ui?.access && !ui?.governance && (
+				<Alert type="info" message="Enable config.rbac with hybrid storage to manage access." />
+			)}
+			<GovernancePanel kind="access" />
+		</div>
 	);
 }
 

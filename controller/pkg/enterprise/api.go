@@ -29,6 +29,7 @@ type API struct {
 	Reviews        kubernetes.Interface
 	Audience       string
 	CostManagement bool
+	Playground     string
 }
 
 func gitOps(o *object) bool {
@@ -74,7 +75,7 @@ func granted(p *object, user authn.UserInfo, kind, verb string) bool {
 
 // Build the permission check once per request. The UI uses the same checks
 // for navigation that the API repeats on each operation.
-func (a API) permissions(ctx context.Context, token string) (string, func(string, string, string) bool) {
+func (a API) permissions(ctx context.Context, token string) (string, permissionCheck) {
 	if token == "" || a.Audience == "" || len(validation.IsDNS1123Label(a.Namespace)) != 0 {
 		return "", nil
 	}
@@ -98,7 +99,17 @@ func (a API) permissions(ctx context.Context, token string) (string, func(string
 		if (kind == "access" && verb != "list" && verb != "get") || (kind == "budgets" && verb == "update") {
 			return false
 		}
-		if !slices.ContainsFunc(grants.Items, func(p object) bool { return granted(&p, user, kind, verb) }) {
+		gvr, nativeRead := inventory[kind]
+		grant := kind
+		if nativeRead {
+			grant = "inventory"
+			if verb != "list" {
+				return false
+			}
+		} else {
+			gvr = resources[kind]
+		}
+		if !slices.ContainsFunc(grants.Items, func(p object) bool { return granted(&p, user, grant, verb) }) {
 			return false
 		}
 		if verb == "create" {
@@ -106,7 +117,7 @@ func (a API) permissions(ctx context.Context, token string) (string, func(string
 		}
 		sar, err := a.Reviews.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authz.SubjectAccessReview{Spec: authz.SubjectAccessReviewSpec{
 			User: user.Username, UID: user.UID, Groups: user.Groups, Extra: extra,
-			ResourceAttributes: &authz.ResourceAttributes{Namespace: a.Namespace, Group: Group, Version: Version, Resource: resources[kind].Resource, Name: name, Verb: verb},
+			ResourceAttributes: &authz.ResourceAttributes{Namespace: a.Namespace, Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Name: name, Verb: verb},
 		}}, metav1.CreateOptions{})
 		return err == nil && sar.Status.Allowed && !sar.Status.Denied
 	}
@@ -132,19 +143,11 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
+	if r.Method == "GET" && a.console(ctx, w, r, user, allowed) {
+		return
+	}
 	if r.URL.Path == "/api/session" && r.Method == "GET" {
-		permissions := map[string][]string{}
-		for kind := range resources {
-			if !allowed(kind, "list", "") {
-				continue
-			}
-			permissions[kind] = []string{"list"}
-			if allowed(kind, "create", "") {
-				permissions[kind] = append(permissions[kind], "create")
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(fields{"user": user, "namespace": a.Namespace, "permissions": permissions})
+		respond(w, fields{"user": user, "namespace": a.Namespace, "permissions": managementPermissions(allowed)})
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/"), "/")

@@ -99,9 +99,14 @@ export function useRuntimeInfo(options?: { watchAccess?: boolean }) {
 	return useQuery({
 		queryKey: ['runtime'],
 		queryFn: getRuntimeInfo,
-		refetchInterval: query => (options?.watchAccess && query.state.data?.ui.access ? 10000 : false),
+		refetchInterval: query =>
+			options?.watchAccess && (query.state.data?.ui.access || query.state.data?.ui.governance)
+				? 10000
+				: false,
 		refetchOnWindowFocus: query =>
-			options?.watchAccess && query.state.data?.ui.access ? 'always' : false,
+			options?.watchAccess && (query.state.data?.ui.access || query.state.data?.ui.governance)
+				? 'always'
+				: false,
 		retry: false
 	});
 }
@@ -122,15 +127,19 @@ export function useConfigResourcesByKind<K extends ConfigResourceKind>(
 	kind: K,
 	options?: { enabled?: boolean }
 ) {
+	const { data } = useRuntimeInfo();
+	const scope = data?.ui.governance;
+	const hidden = !!scope && !scope.permissions[kind]?.includes('list');
 	const query = useQuery({
-		queryKey: ['configResources', kind],
+		queryKey: scope ? ['configResources', kind, scope] : ['configResources', kind],
 		queryFn: () => listConfigResourcesByKind(kind),
-		enabled: options?.enabled ?? true,
+		enabled: !hidden && (options?.enabled ?? true),
+		gcTime: scope ? 0 : undefined,
 		retry: false
 	});
 	// Access can be granted per kind. A refused kind is hidden rather than a failure of the page,
 	// and is reported apart from the data so that hidden is never taken for empty.
-	const forbidden = query.error instanceof ApiError && query.error.status === 403;
+	const forbidden = hidden || (query.error instanceof ApiError && query.error.status === 403);
 	return { ...query, forbidden, error: forbidden ? null : query.error };
 }
 

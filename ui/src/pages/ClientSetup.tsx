@@ -107,6 +107,19 @@ type RequestModelOption =
 	| { kind: 'virtual'; name: string; icon: ReactNode; searchText: string };
 
 export function ClientSetupPage() {
+	const runtime = useRuntimeInfo();
+	if (runtime.data?.ui.features?.playground === false)
+		return (
+			<div className="page-stack">
+				<PageHeader title="Client Setup" />
+				<StatusBanner state="info" title="Gateway endpoint unavailable">
+					Ask your administrator to configure the public gateway URL and grant model access.
+				</StatusBanner>
+			</div>
+		);
+	return <ClientSetupContent />;
+}
+function ClientSetupContent() {
 	const mode = useConfigDumpMode();
 	// XDS mode has no local LLM config: models come from the config dump instead.
 	const dumpMode = mode.data?.mode === 'dump';
@@ -237,7 +250,7 @@ export function ClientSetupPage() {
 	const ready = openCode || (!!requestModel && !requestModel.includes('<model>'));
 	const canSuggestSignIn =
 		runtime.data?.config?.ui &&
-		runtime.data.ui.gatewayMode === 'standalone' &&
+		runtime.data.ui.features?.configuration !== false &&
 		!runtime.data.ui.configReadOnly &&
 		runtime.data.ui.configStoreMode !== 'readOnly' &&
 		(!integration || supportedOAuth);

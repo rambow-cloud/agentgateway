@@ -1,16 +1,12 @@
-import { useQuery } from '@tanstack/react-query';
-import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { Button, Dropdown, Layout, Menu, type MenuProps } from 'antd';
 import {
-	BarChart3,
-	Bolt,
 	Bot,
 	Braces,
 	Building2,
 	Cable,
 	ChevronDown,
 	Coins,
-	FileCode2,
 	GitFork,
 	Globe,
 	Home,
@@ -23,8 +19,6 @@ import {
 	Play,
 	Route,
 	ScrollText,
-	Server,
-	Shield,
 	ShieldCheck,
 	SlidersHorizontal,
 	Sun,
@@ -33,17 +27,15 @@ import {
 import { useEffect, useRef, useState } from 'react';
 
 import { apiBase } from '@/api/base';
-import { getSession } from '@/api/kubernetes';
 import type { RuntimeInfo, RuntimeUser } from '@/api/runtimeApi';
 import logoDark from '@/assets/agw-dark.svg';
 import logoLight from '@/assets/agw-light.svg';
-import { kubernetesUI } from '@/basePath';
 import { buildVersionLabel } from '@/buildVersion';
 import { preloadEditors } from '@/components/lazyEditor';
 import { StatusBanner, Tooltip, useDismissiblePopover } from '@/components/Primitives';
 import { useConfigDumpMode, useRuntimeInfo } from '@/hooks';
 import { AccessPage } from '@/pages/Access';
-import { KubernetesResources } from '@/pages/KubernetesResources';
+import { collections } from '@/pages/Inventory';
 import { useTheme } from '@/theme';
 
 type NavItemConfig = {
@@ -72,109 +64,19 @@ const projectLinks = [
 	}
 ] as const;
 
-export const Shell = kubernetesUI ? Kubernetes : Standalone;
-
-function Kubernetes() {
-	const path = useRouterState({ select: r => r.location.pathname });
-	const { data, error } = useQuery({
-		queryKey: ['kubernetes-session'],
-		queryFn: getSession,
-		retry: false,
-		refetchInterval: 30000,
-		refetchOnWindowFocus: 'always'
-	});
-	if (error || !data)
-		return (
-			<StatusBanner
-				state={error ? 'bad' : 'loading'}
-				title={error ? 'Unable to verify access' : 'Checking access'}
-			>
-				{error?.message}
-			</StatusBanner>
-		);
-	const pages = [
-		{ group: '', kind: 'budgets', to: '/llm/costs', label: 'Cost Management', icon: Coins },
-		{
-			group: '',
-			kind: 'roles',
-			to: '/access/api-keys',
-			label: 'Virtual Keys',
-			icon: KeyRound
-		},
-		{
-			group: 'Inventory',
-			kind: 'policies',
-			to: '/traffic/policies',
-			label: 'Policies',
-			icon: ShieldCheck
-		},
-		{
-			group: 'Settings',
-			kind: 'access',
-			to: '/access/directory',
-			label: 'Management access',
-			icon: Building2
-		}
-	] as const;
-	const visible = pages.filter(item => data.permissions[item.kind]);
-	const navGroups = [...new Set(visible.map(item => item.group))].map(title => ({
-		title,
-		items: visible.filter(item => item.group === title)
-	}));
-	if (visible.length && (path === '/' || path === '/login'))
-		return <Navigate replace to={visible[0].to} />;
-	const page = visible.find(item => item.to === path);
-	if (!visible.length)
-		return (
-			<StatusBanner state="warn" title="No management access">
-				Contact the administrator of {data.namespace}.
-			</StatusBanner>
-		);
-	return (
-		<AppLayout
-			navGroups={navGroups}
-			user={{ subject: data.user, name: null, email: null, canLogout: false }}
-		>
-			{page ? (
-				<KubernetesResources
-					key={`${data.user}:${page.kind}`}
-					kind={page.kind}
-					title={page.label}
-					session={data}
-				/>
-			) : (
-				<StatusBanner state="warn" title="Page unavailable">
-					Choose an available page in the navigation.
-				</StatusBanner>
-			)}
-		</AppLayout>
-	);
-}
-
-function Standalone() {
+export function Shell() {
 	const router = useRouterState();
 
-	const runtime = useRuntimeInfo();
+	const runtime = useRuntimeInfo({ watchAccess: true });
 	const mode = useConfigDumpMode();
 	const dumpMode = mode.data?.mode === 'dump';
-	const sections = runtime.data?.config;
-
 	useEffect(preloadEditors, []);
 	const access = runtime.data?.ui.access;
 	const restricted =
 		access &&
 		!access.platformAdmin &&
 		!(access.audit && router.location.pathname === '/access/audit');
-	const navGroups = navigationGroups({
-		fleet: runtime.data?.ui.fleet?.name,
-		metering: runtime.data?.ui.metering,
-		access,
-		hasLlm: !dumpMode && (sections?.llm ?? true),
-		hasMcp: !dumpMode && (sections?.mcp ?? true),
-		hasTraffic: dumpMode || (sections?.traffic ?? true),
-		hasBinds: dumpMode || (sections?.binds ?? false),
-		dumpMode
-	});
+	const navGroups = navigationGroups(runtime.data?.ui, dumpMode);
 	return (
 		<AppLayout navGroups={navGroups} user={runtime.data?.user} build={runtime.data?.build}>
 			{runtime.data?.configReload && !runtime.data.configReload.synchronized && (
@@ -183,12 +85,20 @@ function Standalone() {
 					configuration. Fix the configuration and save it to retry.
 				</StatusBanner>
 			)}
-			{(runtime.data?.ui.configReadOnly || runtime.data?.ui.configStoreMode === 'readOnly') && (
+			{runtime.data?.ui.configReadOnly && (
 				<StatusBanner state="info" title="Read-only mode">
 					The UI is configured as read-only. Editing is disabled.
 				</StatusBanner>
 			)}
-			{runtime.isPending ? null : restricted ? <AccessPage /> : <Outlet />}
+			{runtime.isError ? (
+				<StatusBanner state="bad" title="Unable to verify access">
+					{runtime.error.message}
+				</StatusBanner>
+			) : runtime.isPending ? null : restricted ? (
+				<AccessPage />
+			) : (
+				<Outlet key={JSON.stringify([runtime.data.user?.subject, runtime.data.ui.governance])} />
+			)}
 		</AppLayout>
 	);
 }
@@ -358,146 +268,61 @@ function UserMenu({ user }: { user: RuntimeUser }) {
 	);
 }
 
-function navigationGroups(options: {
-	fleet?: string;
-	metering?: boolean;
-	access?: { platformAdmin: boolean; audit?: boolean };
-	hasBinds: boolean;
-	hasLlm: boolean;
-	hasMcp: boolean;
-	hasTraffic: boolean;
-	dumpMode: boolean;
-}): ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }> {
+function navigationGroups(
+	ui: RuntimeInfo['ui'] | undefined,
+	dumpMode: boolean
+): ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }> {
+	const access = ui?.access;
 	const directory = { to: '/access/directory', label: 'Users & roles', icon: Building2 };
 	const accessItems = [
 		directory,
-		...(options.access?.audit
-			? [{ to: '/access/audit', label: 'Audit log', icon: ScrollText }]
-			: [])
+		...(access?.audit ? [{ to: '/access/audit', label: 'Audit log', icon: ScrollText }] : [])
 	];
-	if (options.access && !options.access.platformAdmin)
-		return [{ title: 'Access', items: accessItems }];
-	const groups: Array<{ title: string; items: readonly NavItemConfig[] }> = [
-		{
-			title: 'Gateway',
-			items: [
-				{ to: '/', label: 'Overview', icon: Home },
-				...(options.metering
-					? [{ to: '/accounting', label: 'Usage & statements', icon: Coins }]
-					: []),
-				...(options.fleet
-					? [{ to: '/fleet', label: 'Fleet · ' + options.fleet, icon: Network }]
-					: [])
-			]
-		}
-	];
-	if (!options.dumpMode) {
-		groups.push({
-			title: 'LLM',
-			items: options.hasLlm
-				? [
-						{ to: '/llm/models', label: 'Models', icon: Bot },
-						{ to: '/llm/policies', label: 'Policies', icon: Bolt },
-						{ to: '/llm/guardrails', label: 'Guardrails', icon: Shield },
-						{ to: '/llm/costs', label: 'Costs', icon: Coins },
-						{ to: '/llm/analytics', label: 'Analytics', icon: BarChart3 },
-						{ to: '/llm/logs', label: 'Logs', icon: ScrollText },
-						{ to: '/llm/playground', label: 'LLM Playground', icon: Play }
-					]
-				: [
-						{
-							to: '/llm/get-started',
-							label: 'Get started',
-							icon: Bot,
-							placeholder: true
-						}
-					]
-		});
-		groups.push({
-			title: 'MCP',
-			items: options.hasMcp
-				? [
-						{ to: '/mcp/servers', label: 'Servers', icon: Server },
-						{ to: '/mcp/policies', label: 'Policies', icon: ShieldCheck },
-						{ to: '/mcp/playground', label: 'MCP Playground', icon: Play }
-					]
-				: [
-						{
-							to: '/mcp/get-started',
-							label: 'Get started',
-							icon: Server,
-							placeholder: true
-						}
-					]
-		});
-		groups.push({
-			title: 'Access',
-			items: [
-				...(options.access ? accessItems : []),
-				{ to: '/access/api-keys', label: 'API Keys', icon: KeyRound },
-				{ to: '/access/authentication', label: 'Authentication', icon: ShieldCheck },
-				{ to: '/access/client-setup', label: 'Client Setup', icon: Cable }
-			]
-		});
-	} else {
-		groups.push({
-			title: 'LLM',
-			items: [
-				{ to: '/llm/models', label: 'Models', icon: Bot },
-				{ to: '/access/client-setup', label: 'Client Setup', icon: Cable }
-			]
-		});
+	if (access && !access.platformAdmin) return [{ title: 'Access', items: accessItems }];
+	const features = ui?.features;
+	const grants = ui?.governance?.permissions;
+	const groups: Array<{ title: string; items: NavItemConfig[] }> = [];
+	function group(title: string, ...items: (NavItemConfig | false | undefined)[]) {
+		const visible = items.filter((item): item is NavItemConfig => !!item);
+		if (visible.length) groups.push({ title, items: visible });
 	}
-	groups.push({
-		title: 'Traffic',
-		items: options.dumpMode
+	group(
+		'',
+		{ to: '/', label: 'Dashboard', icon: Home },
+		!dumpMode && { to: '/llm/playground', label: 'Playground', icon: Play },
+		!dumpMode && { to: '/llm/logs', label: 'Tracing', icon: ScrollText },
+		!dumpMode &&
+			features?.costManagement !== false &&
+			(!grants || !!grants.budgets) && { to: '/llm/costs', label: 'Cost Management', icon: Coins },
+		!dumpMode &&
+			features?.costManagement !== false &&
+			(!grants || !!grants.roles) && {
+				to: '/access/api-keys',
+				label: 'Virtual Keys',
+				icon: KeyRound
+			},
+		ui?.metering && { to: '/accounting', label: 'Usage & statements', icon: Coins },
+		!!ui?.fleet?.name && { to: '/fleet', label: `Fleet · ${ui?.fleet?.name}`, icon: Network }
+	);
+	group(
+		'Inventory',
+		...(dumpMode
 			? [
-					{ to: '/traffic/listeners', label: 'Listeners', icon: Network },
 					{ to: '/traffic/routes', label: 'Routes', icon: Route },
-					{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck }
+					{ to: '/llm/models', label: 'Models', icon: Bot },
+					{ to: '/traffic/listeners', label: 'Listeners', icon: Network }
 				]
-			: options.hasTraffic
-				? [
-						{ to: '/traffic/gateways', label: 'Gateways', icon: Network },
-						...(options.hasBinds
-							? [
-									{
-										to: '/traffic/listeners',
-										label: 'Listeners',
-										icon: Network
-									}
-								]
-							: []),
-						{ to: '/traffic/routes', label: 'Routes', icon: Route }
-					]
-				: [
-						{
-							to: '/traffic/get-started',
-							label: 'Get started',
-							icon: Network,
-							placeholder: true
-						}
-					]
-	});
-	groups.push({
-		title: 'Tools',
-		items: options.dumpMode
-			? [{ to: '/cel', label: 'CEL Playground', icon: Braces }]
-			: [
-					{ to: '/cel', label: 'CEL Playground', icon: Braces },
-					{
-						to: '/raw-config',
-						label: 'Raw Configuration',
-						icon: FileCode2,
-						exact: true
-					},
-					{
-						to: '/settings',
-						label: 'Settings',
-						icon: SlidersHorizontal
-					}
-				]
-	});
+			: collections.map(({ key, label, icon }) => ({ to: '/inventory/' + key, label, icon }))),
+		{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck }
+	);
+	group(
+		'Access',
+		...(access || grants?.access ? [directory] : []),
+		{ to: '/access/client-setup', label: 'Client Setup', icon: Cable },
+		dumpMode
+			? { to: '/cel', label: 'CEL Playground', icon: Braces }
+			: { to: '/settings', label: 'Settings', icon: SlidersHorizontal }
+	);
 	return groups;
 }
 

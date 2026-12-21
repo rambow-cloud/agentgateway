@@ -59,6 +59,11 @@ func TestNamespaceController(t *testing.T) {
 	}
 	base := "../../install/helm"
 	env := envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(base, "agentgateway-enterprise/crds"), filepath.Join(base, "agentgateway-crds/files/crds")}, ErrorIfCRDPathMissing: true}
+	if os.Getenv("AGW_TEST_BROWSER") == "1" {
+		dir, err := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
+		check(t, err)
+		env.CRDDirectoryPaths = append(env.CRDDirectoryPaths, filepath.Join(strings.TrimSpace(string(dir)), "config/crd/standard"))
+	}
 	cfg, err := env.Start()
 	check(t, err)
 	defer func() { check(t, env.Stop()) }()
@@ -118,7 +123,10 @@ func TestNamespaceController(t *testing.T) {
 		return saved
 	}
 	permissions := []string{"get", "list", "create"}
-	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{Name: "manager", Rules: []rbac.PolicyRule{{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions},
+	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{Name: "manager", Rules: []rbac.PolicyRule{
+		{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"gateways", "httproutes"}, Verbs: []string{"list"}},
+		{APIGroups: []string{"agentgateway.dev"}, Resources: []string{"agentgatewaymodels", "agentgatewaybackends"}, Verbs: []string{"list"}},
+		{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions},
 		{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: []string{"update", "delete"}, ResourceNames: []string{"design", "chat", "engineers", "git", "research"}}}}, metav1.CreateOptions{})
 	check(t, err)
 	_, err = kube.RbacV1().RoleBindings("red").Create(ctx, &rbac.RoleBinding{Name: "manager", Subjects: []rbac.Subject{{Kind: "ServiceAccount", Name: "manager", Namespace: "red"}}, RoleRef: rbac.RoleRef{Kind: "Role", APIGroup: rbac.GroupName, Name: "manager"}}, metav1.CreateOptions{})
@@ -135,6 +143,15 @@ func TestNamespaceController(t *testing.T) {
 		create(n, "budgets", "shared", spec)
 	}
 	call("blue", "GET", "policies", "", "", 403)
+	call("red", "GET", "config/resources/traffic.gateway", "", "", 403)
+	call("red", "GET", "config/resources/identity.apiKey", "", "", 403)
+	call("red", "GET", "config/resources/llm.model", "", "", 403)
+	for _, n := range ns {
+		create(n, "access", "assets", `{"subjects":[{"kind":"User","name":"system:serviceaccount:red:manager"}],"grants":[{"resource":"inventory","verbs":["list"]}]}`)
+	}
+	call("blue", "GET", "config/resources/llm.model", "", "", 403)
+	call("red", "GET", "config/resources/llm.model", "", "", 200)
+	call("red", "GET", "config/resources/ui.policy", "", "", 403)
 	call("red", "POST", "access/self", `{"spec":{}}`, "", 403)
 	call("red", "POST", "policies/invalid", `{"spec":{"roleBindingRef":"blue/engineers","role":"developer"}}`, "", 400)
 	call("red", "POST", "policies/invalid", `{"spec":{"namespace":"blue","roleBindingRef":"engineers","role":"developer"}}`, "", 400)
@@ -234,8 +251,24 @@ func TestNamespaceController(t *testing.T) {
 	setStatus("Valid", p.GetGeneration())
 	eventually(t, func() bool { return reason("red") == "Attached" })
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
+		for _, row := range []struct{ kind, apiKind, name, spec string }{
+			{"traffic.gateway", "Gateway", "ingress", `{"gatewayClassName":"agentgateway","listeners":[{"name":"http","protocol":"HTTP","port":8080}]}`},
+			{"traffic.route", "HTTPRoute", "chat", `{"parentRefs":[{"name":"ingress"}],"rules":[{"backendRefs":[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"chat-provider"}]}]}`},
+			{"llm.provider", "AgentgatewayBackend", "chat-provider", `{"ai":{"provider":{"openai":{"model":"gpt-4o-mini"}}},"policies":{"auth":{"secretRef":{"name":"private-provider"}}}}`},
+			{"llm.model", "AgentgatewayModel", "chat-mini", `{"parentRefs":[{"name":"ingress"}],"provider":"OpenAI","match":{"model":"gpt-4o-mini"}}`},
+		} {
+			gvr := inventory[row.kind]
+			obj := &object{}
+			check(t, json.Unmarshal([]byte(`{"apiVersion":"`+gvr.GroupVersion().String()+`","kind":"`+row.apiKind+`","metadata":{"annotations":{"hidden":"private-annotation"},"name":"`+row.name+`"},"spec":`+row.spec+`}`), obj))
+			_, err := client.Resource(gvr).Namespace("red").Create(ctx, obj, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
+			check(t, err)
+			body := fmt.Sprint(call("red", "GET", "config/resources/"+row.kind, "", "", 200))
+			if strings.Contains(body, "private-") || !strings.Contains(body, row.name) {
+				t.Fatalf("invalid projection: %s", body)
+			}
+		}
 		create("red", "access", "finance", `{"subjects":[{"kind":"User","name":"system:serviceaccount:red:manager"}],"grants":[{"resource":"budgets","verbs":["get","list","create","delete"]},{"resource":"access","verbs":["get","list"]}]}`)
-		api := API{Operator: Operator{Client: client, Namespace: "red"}, Reviews: kube, Audience: audience, CostManagement: true}
+		api := API{Operator: Operator{Client: client, Namespace: "red"}, Reviews: kube, Audience: audience, CostManagement: true, Playground: "https://gateway.example.test"}
 		dist := os.Getenv("AGW_UI_DIST")
 		if dist == "" {
 			dist = "../../../ui/dist"
@@ -323,8 +356,16 @@ func TestSharedUI(t *testing.T) {
 		if res.Code != tc.status {
 			t.Errorf("%s: %d", tc.path, res.Code)
 		}
-		if tc.status == 200 && !strings.Contains(res.Body.String(), `<base href="/ui/" data-kubernetes>`) {
+		if tc.status == 200 && !strings.Contains(res.Body.String(), `<base href="/ui/">`) {
 			t.Error("missing shared UI base")
+		}
+	}
+}
+
+func TestPlaygroundOrigin(t *testing.T) {
+	for _, bad := range []string{"http://example.test", "https://*.example.test", "https://example.test/", "https://example.test:65536", "https://example.test;", "https://user@example.test"} {
+		if _, err := NewUI(fstest.MapFS{"index.html": {}}, API{Playground: bad}); err == nil {
+			t.Errorf("accepted %s", bad)
 		}
 	}
 }

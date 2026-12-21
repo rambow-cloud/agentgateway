@@ -23,15 +23,16 @@ import {
 	type Session,
 	type Spec,
 	saveResource
-} from '@/api/kubernetes';
-import { ConfirmDialog, Drawer, PageHeader, Panel, StatusBanner } from '@/components/Primitives';
+} from '@/api/governance';
+import { ConfirmDialog, Drawer, Panel, StatusBanner } from '@/components/Primitives';
+import { useRuntimeInfo } from '@/hooks';
 
 const labels = { policies: 'policy', roles: 'binding', budgets: 'budget', access: 'grant' };
 const descriptions = {
 	policies: 'Review route protection and check whether each policy has been applied.',
 	roles: 'Bind virtual keys to traffic roles. Keys with the same user ID share a personal budget.',
 	budgets: 'Monthly budgets apply across routes. Create a new budget to change a limit.',
-	access: 'Kubernetes RBAC and these grants both apply. Manage grants through Kubernetes.'
+	access: 'Management grants are read-only. Traffic roles are assigned separately.'
 };
 
 function details(row: Resource) {
@@ -113,12 +114,22 @@ function columns(kind: Kind): TableColumnsType<Resource> {
 	return data;
 }
 
-type PageProps = { kind: Kind; session: Session; title: string };
-export function KubernetesResources({ kind, session, title }: PageProps) {
+export function GovernancePanel({ kind }: { kind: Kind }) {
+	const session = useRuntimeInfo().data?.ui.governance;
+	if (!session) return null;
+	if (!session.permissions[kind])
+		return (
+			<StatusBanner state="info" title="Access unavailable">
+				This feature is disabled or your account lacks permission.
+			</StatusBanner>
+		);
+	return <ResourcePanel key={JSON.stringify(session)} kind={kind} session={session} />;
+}
+function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
 	const { namespace, user } = session;
 	const verbs = session.permissions[kind] ?? [];
 	const query = useQuery({
-		queryKey: ['kubernetes', namespace, user, kind],
+		queryKey: ['governance', namespace, user, kind],
 		queryFn: () => listResources(kind),
 		retry: false,
 		refetchOnMount: 'always',
@@ -130,26 +141,23 @@ export function KubernetesResources({ kind, session, title }: PageProps) {
 		query.data?.items.filter(row => row.name.includes(search.trim().toLowerCase())) ?? [];
 	return (
 		<div className="page-stack">
-			<PageHeader
-				title={title}
-				description={descriptions[kind]}
-				actions={
-					<>
-						<Button
-							icon={<RefreshCw size={15} />}
-							loading={query.isFetching}
-							onClick={() => query.refetch()}
-						>
-							Refresh
+			<div className="key-toolbar">
+				<span className="muted-copy">{descriptions[kind]}</span>
+				<Space>
+					<Button
+						icon={<RefreshCw size={15} />}
+						loading={query.isFetching}
+						onClick={() => query.refetch()}
+					>
+						Refresh
+					</Button>
+					{verbs.includes('create') && !query.isError && (
+						<Button type="primary" icon={<Plus size={16} />} onClick={() => setEditing(null)}>
+							Create {labels[kind]}
 						</Button>
-						{verbs.includes('create') && !query.isError && (
-							<Button type="primary" icon={<Plus size={16} />} onClick={() => setEditing(null)}>
-								Create {labels[kind]}
-							</Button>
-						)}
-					</>
-				}
-			/>
+					)}
+				</Space>
+			</div>
 			<Panel>
 				<div className="key-toolbar">
 					<Space>

@@ -1,6 +1,5 @@
 import { apiBaseFrom, uiBaseFrom } from '@/uiBase';
 
-export const kubernetesUI = !!document.querySelector('base[data-kubernetes]');
 function baseElementHref() {
 	// document.baseURI always has a value, so check the server actually injected a <base>.
 	return document.querySelector('base') ? document.baseURI : undefined;

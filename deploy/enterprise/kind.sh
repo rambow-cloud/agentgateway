@@ -80,7 +80,7 @@ test "$(k auth can-i get secrets --as=system:serviceaccount:red:access-ui)" = no
 test "$(k auth can-i create tokenreviews --as=system:serviceaccount:red:access-access)" = no
 forward_to access-ui 443
 ui="https://127.0.0.1:$port"
-curl --cacert "$work/crt" -fsS "$ui/ui/traffic/policies" | grep -q 'data-kubernetes'
+curl --cacert "$work/crt" -fsS "$ui/ui/traffic/policies" | grep -q '<base href="/ui/">'
 test "$(curl --cacert "$work/crt" -sS -o /dev/null -w '%{http_code}' "$ui/api/session")" = 403
 forward_to ingress
 probe() {
