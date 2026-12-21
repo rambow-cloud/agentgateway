@@ -15,7 +15,18 @@ mod custom;
 mod helpers;
 mod types;
 
+pub(crate) fn early_functions(expr: &::cel::IdedExpr) -> bool {
+	ROOT_CONTEXT.get().is_none_or(|root| {
+		expr
+			.references()
+			.functions()
+			.iter()
+			.all(|f| !root.late_functions.contains(*f))
+	})
+}
+
 struct RootContext {
+	late_functions: std::collections::HashSet<String>,
 	context: Context,
 }
 
@@ -26,7 +37,11 @@ fn context() -> &'static Context {
 		.get_or_init(|| {
 			let mut ctx = Context::default();
 			agent_celx::insert_all(&mut ctx);
-			RootContext { context: ctx }
+			ctx.add_qualified_function("ent", "has_role", crate::roles::has_role);
+			RootContext {
+				context: ctx,
+				late_functions: Default::default(),
+			}
 		})
 		.context
 }

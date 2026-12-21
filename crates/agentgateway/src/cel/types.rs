@@ -510,6 +510,7 @@ pub enum BackendProtocol {
 }
 
 struct ExecutorResolver<'a> {
+	roles: Option<&'a crate::roles::Bindings>,
 	executor: &'a Executor<'a>,
 }
 
@@ -531,6 +532,9 @@ impl ExecutorResolver<'_> {
 
 impl<'a> VariableResolver<'a> for ExecutorResolver<'a> {
 	fn resolve(&self, variable: &str) -> Option<Value<'a>> {
+		if variable == crate::roles::ROLE_CONTEXT {
+			return self.roles.map(|r| r.resolve(self.executor));
+		}
 		self.executor.field(variable)
 	}
 	fn variables(&self) -> Option<Value<'a>> {
@@ -769,7 +773,10 @@ impl<'a> Executor<'a> {
 		this
 	}
 	pub fn debug_snapshot(&'a self) -> serde_json::Value {
-		let resolver = ExecutorResolver { executor: self };
+		let resolver = ExecutorResolver {
+			executor: self,
+			roles: None,
+		};
 		resolver.slow_debug()
 	}
 
@@ -788,7 +795,17 @@ impl<'a> Executor<'a> {
 	}
 
 	pub fn eval(&'a self, expr: &'a Expression) -> Result<Value<'a>, Error> {
-		let resolver = ExecutorResolver { executor: self };
+		self.eval_scoped(expr, None)
+	}
+	fn eval_scoped(
+		&'a self,
+		expr: &'a Expression,
+		roles: Option<&'a crate::roles::Bindings>,
+	) -> Result<Value<'a>, Error> {
+		let resolver = ExecutorResolver {
+			executor: self,
+			roles,
+		};
 		let start = dtrace::timed_start();
 		let res = Value::resolve(expr.ast(), context(), &resolver);
 		dtrace::trace(|t| {
@@ -818,8 +835,15 @@ impl<'a> Executor<'a> {
 		}
 	}
 	pub fn eval_bool(&self, expr: &Expression) -> bool {
+		self.eval_authorization(expr, None)
+	}
+	pub(crate) fn eval_authorization(
+		&self,
+		expr: &Expression,
+		roles: Option<&crate::roles::Bindings>,
+	) -> bool {
 		self
-			.eval(expr)
+			.eval_scoped(expr, roles)
 			.map(|v| match v.as_bool() {
 				Ok(b) => b,
 				Err(e) => {

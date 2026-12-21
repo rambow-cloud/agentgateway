@@ -334,6 +334,7 @@ async fn initialization_prunes_expired_rows_and_preloads_live_ones() {
 		"preloaded".to_string(),
 		BudgetCounter::configured(
 			&BudgetDefinition {
+				api_key_id: "key".to_string(),
 				api_key: "key".to_string(),
 				budget,
 				legacy_id: None,

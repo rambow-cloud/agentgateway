@@ -10,6 +10,7 @@ use super::{Attributes, Error, ROOT_CONTEXT};
 
 #[derive(Clone, Debug)]
 struct Definition {
+	late: bool,
 	// True for receiver-style functions such as `"x".matchesFoo()`.
 	receiver: bool,
 	name: String,
@@ -52,9 +53,11 @@ pub fn register(definitions: &str) -> Result<(), Error> {
 	validate_unique_names(&parsed)?;
 	let calls = transitive_custom_calls(&parsed)?;
 	let attributes = transitive_attributes(&parsed, &calls);
+	let late_functions = late_functions(&parsed, &calls);
 
 	let mut ctx = Context::default();
 	agent_celx::insert_all(&mut ctx);
+	ctx.add_qualified_function("ent", "has_role", crate::roles::has_role);
 	reject_builtin_collisions(&parsed, &ctx)?;
 	for definition in parsed {
 		let function = register_function(&definition)?;
@@ -62,7 +65,10 @@ pub fn register(definitions: &str) -> Result<(), Error> {
 	}
 	agent_policy::install_custom_function_attributes(attributes)?;
 	ROOT_CONTEXT
-		.set(super::RootContext { context: ctx })
+		.set(super::RootContext {
+			context: ctx,
+			late_functions,
+		})
 		.map_err(|_| {
 			Error::Variable("custom CEL functions must be registered before CEL is used".to_string())
 		})?;
@@ -148,6 +154,22 @@ fn transitive_custom_calls(
 	}
 
 	Ok(calls)
+}
+
+fn late_functions(
+	defs: &[Definition],
+	calls: &HashMap<String, HashSet<String>>,
+) -> HashSet<String> {
+	let late: HashSet<_> = defs
+		.iter()
+		.filter(|d| d.late)
+		.map(|d| d.name.clone())
+		.collect();
+	defs
+		.iter()
+		.filter(|d| d.late || calls.get(&d.name).is_some_and(|c| !c.is_disjoint(&late)))
+		.map(|d| d.name.clone())
+		.collect()
 }
 
 fn transitive_attributes(
@@ -416,6 +438,7 @@ fn parse_definition(header: &str, body: &str) -> Result<Definition, Error> {
 	}
 
 	Ok(Definition {
+		late: !crate::roles::early_attribute(program.expression()),
 		receiver,
 		name: name.to_string(),
 		params,
@@ -544,6 +567,15 @@ obj() { {"end": "}"} }
 		assert_eq!(defs[0].body, "'}'");
 		assert_eq!(defs[1].name, "obj");
 		assert_eq!(defs[1].body, r#"{"end": "}"}"#);
+	}
+
+	#[test]
+	fn role_subjects_cannot_use_indirect_role_or_body_checks() {
+		let defs=parse_all("first() { second() } second() { third() } third() { ent.has_role('admin') } body() { request['body'] } valid() { jwt.sub }").unwrap();
+		let calls = transitive_custom_calls(&defs).unwrap();
+		let late = late_functions(&defs, &calls);
+		assert_eq!(late.len(), 4);
+		assert!(!late.contains("valid"));
 	}
 
 	#[test]

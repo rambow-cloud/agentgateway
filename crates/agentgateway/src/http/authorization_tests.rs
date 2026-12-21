@@ -447,3 +447,53 @@ fn req(claims: serde_json::Value) -> Option<RequestSnapshot> {
 
 	Some(cel::snapshot_request(&mut req, true))
 }
+
+#[tokio::test]
+async fn file_roles_are_bound_to_each_http_and_mcp_policy_snapshot() {
+	const CONFIG: &str = r#"
+config:
+  standardAttributes:
+    groups: jwt.groups
+roleBindings:
+- roles: [staff, tools]
+  subjects:
+  - {user: alice, groups: finance}
+  - {group: ops}
+- roles: [signed-in]
+  subjects: [{user: "*"}]
+"#;
+	async fn make(source: &str, rule: &str) -> RuleSets {
+		crate::roles::with_file(source, async {
+			let r: RuleSet = serde_json::from_value(json!({"rules":[rule]}))?;
+			Ok(RuleSets::from(vec![r]))
+		})
+		.await
+		.unwrap()
+	}
+	let check = r#"ent.has_role("other", "staff") && ent.has_role("signed-in") && !ent.has_role()"#;
+	let http = make(CONFIG, check).await;
+	let mcp = make(
+		CONFIG,
+		r#"ent.has_role("tools") && mcp.tool.name == "echo""#,
+	)
+	.await;
+	let revoked = make("roleBindings: []", check).await;
+	let alice = req(json!({"sub":"alice","groups":["help","finance"]}));
+	let alice_http = Executor::new_request_snapshot(alice.as_ref());
+	assert!(http.validate(&alice_http));
+	assert!(!revoked.validate(&alice_http));
+	let echo = tool_context("server", "echo");
+	let private = tool_context("server", "private");
+	assert!(mcp.validate(&Executor::new_mcp(alice.as_ref(), &echo)));
+	assert!(!mcp.validate(&Executor::new_mcp(alice.as_ref(), &private)));
+	for claims in [
+		json!({"sub":"bob","groups":["finance","ops"]}),
+		json!({"sub":"alice"}),
+		json!({"groups":["ops"]}),
+	] {
+		let other = req(claims);
+		assert!(!http.validate(&Executor::new_request_snapshot(other.as_ref())));
+	}
+	let ops = req(json!({"sub":"bob","groups":["ops"]}));
+	assert!(http.validate(&Executor::new_request_snapshot(ops.as_ref())));
+}

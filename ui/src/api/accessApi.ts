@@ -34,7 +34,7 @@ export interface Directory {
 	organizations: Organization[];
 	workspaces: Workspace[];
 	bindings: Binding[];
-	keys: { id: string; name: string; scope: Scope }[];
+	keys: { id: string; name: string; scope: Scope; revoke?: boolean; activity?: boolean }[];
 	permissions: {
 		manageOrganizations: boolean;
 		manageWorkspaces: string[];
@@ -68,4 +68,25 @@ export function changeDirectory(change: Change, generation: number, subject: str
 		},
 		body: JSON.stringify(change)
 	});
+}
+
+interface KeyActivity {
+	logs?: Array<{
+		id: string;
+		completedAt: string;
+		model: string | null;
+		status: number | null;
+		usage: { totalTokens: number | null };
+		cost: number | null;
+	}> | null;
+	budgets?: Array<{
+		name: string;
+		limit: { unit: string; amount: string };
+		usage: { used: string; remaining: string; exceeded: boolean };
+		onBudgetExceeded: string;
+	}>;
+}
+
+export function getKeyActivity(id: string) {
+	return requestJson<KeyActivity>(`${endpoint}/activity?keyId=${encodeURIComponent(id)}`);
 }

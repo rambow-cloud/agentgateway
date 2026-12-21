@@ -107,11 +107,11 @@ impl NormalizedLocalConfig {
 		let registration_policy = Arc::new(config.budget_policy.registration_policy());
 		registration_config.budget_policy = registration_policy.clone();
 		let scope = resources.scope_full_computation();
-		let result = Box::pin(async {
+		let result = Box::pin(crate::roles::with_file(&s, async {
 			let local_config: LocalConfig =
 				crate::resource_manager::with_parse_fetcher(resources, || serdes::yaml::from_str(&s))?;
 			convert(resources, gateway_name, &registration_config, local_config).await
-		})
+		}))
 		.await;
 		scope.finish(result.is_ok());
 		let mut t = result?;
@@ -369,6 +369,10 @@ pub struct NormalizedLocalConfig {
 
 #[apply(schema_de!)]
 pub struct LocalConfig {
+	/// File-owned bindings used by ent.has_role in HTTP and MCP authorization rules.
+	#[serde(default)]
+	#[allow(dead_code)]
+	role_bindings: Vec<crate::roles::RoleBinding>,
 	/// config defines top-level settings for DNS, admin, networking, observability, and session
 	/// management. Unlike other sections, these are applied only at startup, except modelCatalog and
 	/// standardAttributes, which are dynamically reloaded.
@@ -3477,6 +3481,7 @@ async fn convert(
 	apply_ui_gateway_login(&mut i)?;
 	validate_local_listener_ports(&i)?;
 	let LocalConfig {
+		role_bindings: _,
 		config: local_runtime_config,
 		mut frontend_policies,
 		binds,

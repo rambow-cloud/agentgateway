@@ -101,6 +101,11 @@ def verify(tmp):
         "    admins: [platform-admin]",
         """    admins: [platform-admin]
     policies:
+    - name: activity
+      subjects: [{user: dev}, {user: reader}]
+      grants:
+      - {resource: logs, access: view, scope: {owner: self}}
+      - {resource: llm.budget, access: view, scope: {owner: self}}
     - name: inspect
       subjects: [{group: auditors}]
       grants: [{resource: audit, access: view}]
@@ -108,15 +113,22 @@ def verify(tmp):
       subjects: [{user: exporter}]
       grants: [{resource: audit, access: export}]""",
     )
+    base = base.replace("enabled: false", "enabled: true")
     management = (
         base
         + f"""
+roleBindings:
+- roles: [suspended]
+  subjects: [{{user: suspended}}]
 gateways:
   management:
     port: {port}
 ui:
   gateways: management
   policies:
+    authorization:
+      rules:
+      - deny: 'ent.has_role("suspended")'
     jwtAuth:
       issuer: {issuer}
       audiences: [ui]
@@ -145,6 +157,27 @@ ui:
 
     with w.running(binary), r.running(binary):
         print("Both replicas started")
+        request(port, endpoint, status=403, **auth("suspended"))
+        w.file.write_text(w.baseline.replace("user: suspended", "user: another"))
+
+        def role_revoked():
+            try:
+                return get("suspended")["principal"]["subject"] == "suspended"
+            except AssertionError:
+                return False
+
+        eventually(role_revoked)
+        w.file.write_text(w.baseline)
+
+        def role_restored():
+            try:
+                request(port, endpoint, status=403, **auth("suspended"))
+                return True
+            except AssertionError:
+                return False
+
+        eventually(role_restored)
+        print("HTTP traffic role removed and restored without restart")
         assert request(w.admin, "/api/runtime")["ui"]["access"]["platformAdmin"]
         assert not request(port, "/api/runtime", **auth("dev"))["ui"]["access"][
             "platformAdmin"
@@ -343,6 +376,13 @@ ui:
                         "value": {
                             "scope": scope("dev", org),
                             "metadata": {"name": "private-marker"},
+                            "budgets": [
+                                {
+                                    "name": "monthly-" + org,
+                                    "limit": {"amount": 40, "unit": "Tokens"},
+                                    "onBudgetExceeded": "Block",
+                                }
+                            ],
                         }
                     }
                     for org in ("a", "b")
@@ -361,8 +401,33 @@ ui:
         assert all(
             e["persistence"] == "applied" and e["target"] == "dev" for e in members
         )
+
+        def activity(row, user="dev", status=200):
+            return request(
+                port,
+                endpoint + "/activity?keyId=" + row["id"],
+                status=status,
+                **auth(user),
+            )
+
+        first, second = batch
+        activity(first, "reader", 403)
+        activity(first, "owner", 403)
+        assert w.models(first["value"]["key"]) == ["team/fast"]
+        eventually(lambda: bool(activity(first)["logs"]))
+        assert not activity(second)["logs"]
         for row in batch:
+            snapshot = activity(row)
+            assert [b["name"] for b in snapshot["budgets"]] == [
+                "monthly-" + row["value"]["scope"]["organization"]
+            ]
+            assert all(
+                set(log) == {"id", "completedAt", "model", "usage", "status", "cost"}
+                for log in snapshot["logs"]
+            )
             write("revokeKey", user="dev", id=row["id"])
+            activity(row, status=403)
+        print("Personal activity and same-name budget isolation verified")
         result = write("issueKey", user="dev", scope=scope("dev"), name="demo")
         key = result["key"]
         assert key and key not in str(get("dev")) and not get("other")["keys"]
@@ -478,7 +543,9 @@ ui:
         request(r.admin, endpoint, "PUT", {"action": "removeUser", "id": "dev"}, 403)
         assert w.file.read_text() == w.baseline
     with w.running(binary):
-        assert get("dev")["keys"] == []
+        (personal,) = get("dev")["keys"]
+        assert personal["activity"] and not personal["revoke"]
+        write("revokeKey", user="dev", id=kid, status=403)
         assert [k["id"] for k in get("owner")["keys"]] == [kid]
         assert w.models(key) == []
         write("revokeKey", user="owner", id=kid)

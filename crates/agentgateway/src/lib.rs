@@ -44,6 +44,7 @@ pub mod parse;
 pub mod proxy;
 pub mod rbac;
 pub mod resource_manager;
+mod roles;
 pub mod serdes;
 pub mod state_manager;
 pub mod store;
@@ -69,9 +70,12 @@ pub struct NestedRawConfig {
 	config: Option<RawConfig>,
 }
 
-#[apply(schema_de!)]
-#[derive(Default)]
+#[derive(Clone, Debug, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RawStandardAttributes {
+	/// Other named CEL mappings usable in traffic role bindings.
+	#[serde(flatten)]
+	pub custom: std::collections::BTreeMap<String, String>,
 	/// CEL expression used to populate the `agentgateway.user` request log attribute.
 	#[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
 	pub user: Option<String>,

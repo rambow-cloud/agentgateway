@@ -2,6 +2,9 @@
 
 |Field|Type|Description|
 |-|-|-|
+|`roleBindings`|[]object|File-owned bindings used by ent.has_role in HTTP and MCP authorization rules.|
+|`roleBindings[].roles`|[]string|Traffic roles granted to a caller matching any one subject.|
+|`roleBindings[].subjects`|[]object|All standard attributes in a single subject must match.|
 |`config`|object|config defines top-level settings for DNS, admin, networking, observability, and session<br>management. Unlike other sections, these are applied only at startup, except modelCatalog and<br>standardAttributes, which are dynamically reloaded.|
 |`config.enableIpv6`|boolean|Enable IPv6 address resolution and binding. Defaults to true.|
 |`config.dns`|object|DNS resolver settings.|
@@ -80,8 +83,10 @@
 |`config.rbac.policies[].subjects[].user`|string||
 |`config.rbac.policies[].subjects[].group`|string||
 |`config.rbac.policies[].grants`|[]object||
-|`config.rbac.policies[].grants[].resource`|enum|Possible values: `audit`.|
+|`config.rbac.policies[].grants[].resource`|enum|Possible values: `audit`, `logs`, `llm.budget`.|
 |`config.rbac.policies[].grants[].access`|enum|Possible values: `view`, `export`.|
+|`config.rbac.policies[].grants[].scope`|object|Required for personal logs and budgets. Only owner: self is supported.|
+|`config.rbac.policies[].grants[].scope.owner`|enum|Possible values: `self`.|
 |`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
 |`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
 |`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|

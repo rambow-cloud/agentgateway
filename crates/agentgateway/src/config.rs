@@ -21,8 +21,9 @@ use crate::{
 	XDSConfig, cel, client, serdes, telemetry, types,
 };
 
-const DEFAULT_UI_USER_ATTRIBUTE: &str = r#"coalesce(jwt.email, jwt.sub, apiKey["agentgateway.dev/owner"], apiKey.user, apiKey.owner, basicAuth.username, source.identity.namespace + "/" + source.identity.serviceAccount, source.subjectCn, null)"#;
-const DEFAULT_UI_GROUP_ATTRIBUTE: &str = r#"coalesce(apiKey.group, jwt.groups[0], null)"#;
+pub(crate) const DEFAULT_UI_USER_ATTRIBUTE: &str = r#"coalesce(jwt.email, jwt.sub, apiKey["agentgateway.dev/owner"], apiKey.user, apiKey.owner, basicAuth.username, source.identity.namespace + "/" + source.identity.serviceAccount, source.subjectCn, null)"#;
+pub(crate) const DEFAULT_UI_GROUP_ATTRIBUTE: &str =
+	r#"coalesce(apiKey.group, jwt.groups[0], null)"#;
 const DYNAMIC_BACKEND_BLOCKED_CIDRS_ENV: &str = "AGENTGATEWAY_DYNAMIC_BACKEND_BLOCKED_CIDRS";
 
 #[derive(Default)]
@@ -748,7 +749,7 @@ fn logging_fields(fields: Option<RawLoggingFields>) -> anyhow::Result<LoggingFie
 pub(crate) fn standard_attributes(
 	standard_attributes: Option<&crate::RawStandardAttributes>,
 ) -> anyhow::Result<LoggingFields> {
-	let add = [
+	let mut add = vec![
 		(
 			"agentgateway.user".to_string(),
 			standard_attributes
@@ -767,6 +768,16 @@ pub(crate) fn standard_attributes(
 		),
 	];
 
+	for (key, value) in standard_attributes
+		.into_iter()
+		.flat_map(|attrs| &attrs.custom)
+	{
+		anyhow::ensure!(
+			crate::rbac::valid(key) && !matches!(key.as_str(), "model" | "provider"),
+			"invalid standard attribute {key}"
+		);
+		add.push((format!("agentgateway.{key}"), value.clone()));
+	}
 	Ok(LoggingFields {
 		remove: Arc::default(),
 		add: Arc::new(

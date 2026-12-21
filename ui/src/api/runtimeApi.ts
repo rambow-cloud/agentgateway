@@ -34,6 +34,8 @@ export interface RuntimeInfo {
 			platformAdmin: boolean;
 			audit?: boolean;
 			auditExport?: boolean;
+			ownLogs?: boolean;
+			ownBudgets?: boolean;
 		};
 		clientSetup?: {
 			llm?: { baseUrl?: string; oauth?: ClientOAuthDefaults };

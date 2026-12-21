@@ -297,6 +297,22 @@ fn user_agent_name(req: Option<&cel::RequestSnapshot>) -> Option<String> {
 	(!name.is_empty()).then(|| name.to_string())
 }
 
+// A single path segment forces both SQLite and PostgreSQL to read only
+// the reserved flat field, never a nested user-configurable object.
+pub(crate) const ACTIVITY_OWNER: &str = "agw_key_scope_v1";
+pub(crate) fn activity_owner(id: &str, scope: &crate::http::apikey::TenantScope) -> String {
+	serde_json::to_string(&(id, scope)).expect("scope only contains strings")
+}
+
+fn snapshot_owner(req: Option<&cel::RequestSnapshot>) -> Option<String> {
+	let metadata = &req?.api_key.as_ref()?.metadata;
+	let id = metadata
+		.get(crate::config_store::API_KEY_ID_METADATA)?
+		.as_str()?;
+	let scope = serde_json::from_value(metadata.get("tenant")?.clone()).ok()?;
+	Some(activity_owner(id, &scope))
+}
+
 fn api_key_name(req: Option<&cel::RequestSnapshot>) -> Option<String> {
 	req?
 		.api_key
@@ -2525,6 +2541,12 @@ impl Drop for DropOnLog {
 							let eval = v.to_f64().map(ValueBag::from_f64);
 							db_kv.push((k, eval));
 						}
+					}
+					// Ignore even user-configured database fields with this reserved name.
+					db_kv.retain(|(k, _)| *k != ACTIVITY_OWNER);
+					let owner = snapshot_owner(log.request_snapshot.as_deref());
+					if let Some(value) = &owner {
+						db_kv.push((ACTIVITY_OWNER, Some(ValueBag::from(value.as_str()))));
 					}
 					let attributes = database_attributes(&db_kv);
 					let total_tokens = llm_response.as_ref().and_then(|llm| {
