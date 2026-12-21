@@ -36,9 +36,13 @@ async function test() {
       await tab.getByText('Sign in with SSO').click();
       const choice = tab.getByText('Log in with '+provider);
       await choice.or(tab.locator('input[name=login]')).first().waitFor();
-      if (await choice.isVisible()) await choice.click();
+      if (provider !== 'Email' || await choice.isVisible()) await choice.click();
+      const connector = provider === 'Email' ? 'local' : 'directory';
+      await tab.waitForURL(url => url.origin === 'http://localhost:5556' &&
+        url.pathname === '/dex/auth/'+connector+'/login');
     };
     const employee = process.env.LDAP_TEST_USER;
+    assert.equal(!!employee, !!process.env.LDAP_TEST_PASSWORD, 'Set both LDAP_TEST_USER and LDAP_TEST_PASSWORD');
     if (employee) {
       const staff = await browser.newPage();
       await login(staff, 'Company directory');
