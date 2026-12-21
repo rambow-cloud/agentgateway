@@ -1574,6 +1574,9 @@ impl Relay {
 			.await?,
 			cel.clone(),
 		);
+		if let Some(log) = &mcp_log {
+			log.non_atomic_mutate(|mcp| mcp.dispatched = true);
+		}
 		if is_directory {
 			// Authorize each entry against the upstream's URI.
 			let policies = self.policies.clone();

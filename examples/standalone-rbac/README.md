@@ -359,3 +359,81 @@ same prerequisites as verify.py and an empty disposable PostgreSQL database.
 ```sh
 python3 examples/standalone-rbac/verify.py --fleet
 ```
+
+## Shared metering and statements
+
+Add the following settings alongside the existing RBAC, hybrid storage and
+PostgreSQL configuration. Give each replica its own private persistent volume
+(mode 0700) and never reuse it across databases or issuers. Replicas sharing a
+budget must use the same rules, issuer and price sources. Fleet supplies the
+gateway name when enabled.
+
+```yaml
+config:
+  metering:
+    gateway: production
+    outbox: /var/lib/agentgateway/usage
+    priceVersion: contract-2026
+    costCenters:
+    - organization: a
+      workspace: eng
+      name: engineering
+      allocationBps: 12500
+      mcpUsers: [alice]
+    budgets:
+    - name: monthly
+      subject: {organization: a, workspace: eng}
+      limit: {unit: USD, amount: 500}
+      reserve: 1
+      onBudgetExceeded: Block
+      timeZone: Asia/Shanghai
+      thresholds: [50, 80, 100]
+      timeoutSeconds: 300
+```
+
+LLM requests use the API key's persisted tenant. Enabling team budgets
+requires scoped keys. MCP uses verified issuer and subject, with each subject
+mapped to at most one workspace. Unmapped tool calls appear under Unassigned
+traffic. Only dispatched calls count. Tool calls have no model token budget.
+
+Omit workspace to share a monthly budget across the organization. Each logical
+request reserves once in every matching budget under a PostgreSQL transaction.
+Use whole tokens or USD with up to nine decimals. Admission checks used,
+overflow and outstanding reservations. A Block rule rejects insufficient funds
+with HTTP 429. Audit rules keep reporting above the limit. Both require a
+healthy database at admission and fail closed when it is unavailable. A missing
+price or usage consumes the corresponding Block reservation and is flagged
+unknown. Audit counts known amounts and records unknown attempts. Alerts are
+unique per threshold and calendar month in Team budgets. Set the reservation
+to the maximum plausible cost across retries and enforce model output limits.
+Actual supplier spend can exceed the reserved amount. Excess remains visible
+as overflow and reduces future admissions. A live request renews its lease.
+An abandoned reservation expires. Late settlement still counts even when its
+lease expired during a partition. Concurrent reservations during that partition
+can exceed the provider spend target. Existing per-key limits apply separately.
+
+Events include identifiers and numeric counters, without prompts, outputs,
+tool arguments or credentials. The asynchronous local writer flushes on
+graceful termination. A crash before fsync can lose queued events. The queue
+admits up to 4096 in-flight or pending requests. Monitor free space, pending
+.usage files and delivery errors. Recover by restarting against the same
+volume and database. The event UUID and attempt number make retries idempotent.
+
+Open **Costs → Usage & statements** as a platform administrator. The ledger
+stores integer nano-USD and reports supplier costs, internal allocations and
+software subscriptions separately. Each price label includes the SHA-256 of
+the effective merged catalog at pricing time. A verified subject is required
+to enter signed adjustments or close a past UTC month. Closure freezes a
+snapshot. Late events retain their service month and post to the first open
+month. Adjustments use UUIDs, a category, workspace, center, signed amount
+and reason. CSV keeps numeric refunds and guards spreadsheet formulas.
+Management reads and exports materialize a full organization-month in memory.
+Size the management replica for the largest statement.
+
+Install psycopg 3 alongside the test prerequisites above. Use an empty,
+disposable PostgreSQL database. The test temporarily renames a ledger table
+to exercise retries, and serves local OpenAI-compatible and MCP fixtures.
+
+```sh
+python3 examples/standalone-rbac/verify.py --usage
+```

@@ -41,6 +41,7 @@ pub mod json;
 pub mod llm;
 pub mod management;
 pub mod mcp;
+pub mod metering;
 pub mod parse;
 pub mod proxy;
 pub mod rbac;
@@ -188,6 +189,8 @@ pub struct RawConfig {
 	/// Enable approved configuration releases for a PostgreSQL-backed Standalone fleet.
 	#[serde(default)]
 	fleet: Option<fleet::Fleet>,
+	/// Opt-in PostgreSQL metering, tenant cost allocation and monthly team budgets.
+	metering: Option<metering::Settings>,
 	/// Restricts which resource files configuration API validation and xDS backend TLS may use.
 	/// The longest matching prefix wins. A tie goes to `deny`.
 	file_access: Option<resource_manager::FileAccess>,
@@ -835,6 +838,8 @@ pub struct Config {
 	pub storage: StorageConfig,
 	pub rbac: Option<rbac::ManagementRbac>,
 	pub fleet: Option<fleet::Fleet>,
+	#[serde(skip)]
+	pub metering: Option<Arc<metering::Meter>>,
 	pub file_access: resource_manager::FileAccess,
 	#[serde_as(as = "Vec<serde_with::DisplayFromStr>")]
 	pub sensitive_headers: Vec<::http::HeaderName>,

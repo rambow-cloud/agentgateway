@@ -868,6 +868,7 @@ pub struct CelLoggingBuildInputs<'a> {
 
 #[derive(Debug)]
 pub struct DropOnLog {
+	body_pending: bool,
 	log: Option<RequestLog>,
 	debug_tracer: Option<dtrace::DebugTracer>,
 }
@@ -1150,6 +1151,7 @@ impl DropOnLog {
 impl From<RequestLog> for DropOnLog {
 	fn from(log: RequestLog) -> Self {
 		Self {
+			body_pending: false,
 			log: Some(log),
 			debug_tracer: dtrace::DebugTracer::active(),
 		}
@@ -1252,6 +1254,7 @@ impl RequestLog {
 			incoming_span: None,
 			outgoing_span: None,
 			model_discovery: false,
+			meter: None,
 			llm_request: None,
 			llm_response: Default::default(),
 			original_model: None,
@@ -1387,6 +1390,14 @@ impl RequestLog {
 		);
 	}
 
+	pub(crate) fn project_usage(&mut self, info: llm::LLMInfo) -> LLMContext {
+		let snapshot = self.model_catalog.snapshot();
+		if let Some(capture) = &mut self.meter {
+			capture.catalog = snapshot.fingerprint.clone();
+		}
+		LLMContext::from_snapshot(info, Some(&snapshot))
+	}
+
 	pub(crate) fn finalize_request_handle_for_attempt(
 		&mut self,
 		end_time: Timestamp,
@@ -1396,6 +1407,16 @@ impl RequestLog {
 		llm_response: Option<&LLMContext>,
 		mcp: Option<&MCPInfo>,
 	) {
+		if let Some(capture) = &mut self.meter {
+			capture.attempt(
+				self.retry_attempt.unwrap_or_default(),
+				status,
+				llm_response,
+				self.llm_request.as_ref(),
+				mcp,
+				false,
+			);
+		}
 		let cel_end_time = cel::RequestTime(end_time.as_datetime());
 		let proxy_timing = proxy_context(self);
 		let cel_exec = self.cel.build(CelLoggingBuildInputs {
@@ -1507,6 +1528,7 @@ pub struct RequestLog {
 	pub outgoing_span: Option<trc::TraceParent>,
 
 	pub model_discovery: bool,
+	pub(crate) meter: Option<crate::metering::Capture>,
 	pub llm_request: Option<llm::LLMRequest>,
 	pub llm_response: AsyncLog<llm::LLMInfo>,
 	pub original_model: Option<String>,
@@ -1697,7 +1719,7 @@ impl Drop for DropOnLog {
 			let mut llm_response: Option<LLMContext> = log
 				.llm_response
 				.take()
-				.map(|llm_info| LLMContext::from_llm_info(llm_info, Some(log.model_catalog.as_ref())));
+				.map(|llm_info| log.project_usage(llm_info));
 			if let Some(llm_response) = llm_response.as_mut() {
 				llm_response.set_token_timing(log.start.as_instant(), end_time.as_instant());
 			}
@@ -1708,6 +1730,17 @@ impl Drop for DropOnLog {
 			}
 
 			let mcp = log.mcp_status.take();
+			if let Some(mut capture) = log.meter.take() {
+				capture.attempt(
+					log.retry_attempt.unwrap_or_default(),
+					log.status,
+					llm_response.as_ref(),
+					log.llm_request.as_ref(),
+					mcp.as_ref(),
+					self.body_pending || downstream_disconnect || log.error.is_some(),
+				);
+				capture.finish();
+			}
 			let guardrails = log.guardrails.take().filter(|g| !g.is_empty());
 			let request_handle = log.request_handle.take();
 			let delegated_provider_request_handle = log.delegated_provider_request_handle.take();
@@ -2614,6 +2647,9 @@ impl Drop for DropOnLog {
 }
 
 impl agent_http::BodyObserver for DropOnLog {
+	fn on_end_stream(&mut self, complete: bool) {
+		self.body_pending = !complete;
+	}
 	fn on_error(&mut self, error: &crate::http::Error) {
 		// Response headers have already been sent; retain the body failure in the log.
 		if let Some(log) = self.as_mut()

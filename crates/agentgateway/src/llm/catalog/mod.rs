@@ -243,10 +243,14 @@ impl ModelCatalog {
 	}
 
 	pub fn project(&self, info: &LLMInfo) -> CostProjection {
+		self.state.load().snapshot.project_info(info)
+	}
+}
+impl CatalogSnapshot {
+	pub(crate) fn project_info(&self, info: &LLMInfo) -> CostProjection {
 		let provider = info.request.provider.as_str();
 		let convention = info.request.cache_convention;
-		let state = self.state.load();
-		let snapshot = &state.snapshot;
+		let snapshot = self;
 		let primary = |resp: &LLMResponse| {
 			for model in [&info.response.served_model, &info.response.provider_model]
 				.into_iter()
@@ -352,6 +356,7 @@ impl agent_llm::model_catalog::ModelCatalogHandle for CatalogSnapshot {
 }
 
 pub struct CatalogSnapshot {
+	pub(crate) fingerprint: String,
 	catalog: Option<CatalogData>,
 	/// Precomputed `model_id -> tags` (merged across providers) for O(1) attribute lookups.
 	model_tags: std::collections::HashMap<String, Arc<std::collections::BTreeSet<String>>>,
@@ -423,6 +428,9 @@ impl CatalogSnapshot {
 			})
 			.collect();
 		CatalogSnapshot {
+			fingerprint: hex::encode(crate::crypto::digest::sha256(
+				&serde_json::to_vec(&merged).expect("serializable catalog"),
+			)),
 			catalog: Some(merged),
 			model_tags,
 			model_info,
@@ -431,6 +439,7 @@ impl CatalogSnapshot {
 
 	fn empty() -> Self {
 		CatalogSnapshot {
+			fingerprint: "empty".into(),
 			catalog: None,
 			model_tags: std::collections::HashMap::new(),
 			model_info: std::collections::HashMap::new(),

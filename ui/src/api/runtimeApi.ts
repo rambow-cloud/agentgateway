@@ -29,6 +29,7 @@ export interface RuntimeInfo {
 		buildTarget: string;
 	};
 	ui: {
+		metering?: boolean;
 		fleet?: { name: string; gateway: string };
 		access?: {
 			subject: string | null;

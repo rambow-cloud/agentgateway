@@ -512,9 +512,30 @@ pub fn parse_config(
 			"config.fleet requires management RBAC and hybrid PostgreSQL storage"
 		);
 	}
+	let metering = if let Some(settings) = raw.metering {
+		let issuer = raw
+			.rbac
+			.as_ref()
+			.ok_or_else(|| anyhow::anyhow!("config.metering requires config.rbac"))?
+			.issuer
+			.clone();
+		anyhow::ensure!(
+			database
+				.as_ref()
+				.is_some_and(|db| crate::database::is_postgres_url(&db.url)),
+			"config.metering requires PostgreSQL"
+		);
+		Some(Arc::new(crate::metering::Meter::new(
+			settings,
+			issuer,
+			fleet.as_ref(),
+		)?))
+	} else {
+		None
+	};
 	let hbone_defaults = agent_hbone::Config::default();
 	Ok(crate::Config {
-		rbac: raw.rbac, fleet,
+		metering,rbac: raw.rbac, fleet,
 		ipv6_enabled,
 		network: network.clone().into(),
 		self_identity,

@@ -48,6 +48,7 @@ impl ProxyError {
 			| ProxyError::MethodNotAllowed
 			| ProxyError::ProcessingString(_)
 			| ProxyError::Processing(_)
+			| ProxyError::MeteringUnavailable
 			| ProxyError::SubstrateEgressUnavailable(_)
 			| ProxyError::SubstrateEgressMisconfigured(_)
 			| ProxyError::RouteCycleDetected
@@ -295,6 +296,8 @@ pub enum ProxyError {
 		raw_body: Vec<u8>,
 		response_headers: Box<http::HeaderMap>,
 	},
+	#[error("metering unavailable")]
+	MeteringUnavailable,
 	#[error(transparent)]
 	BudgetExceeded(#[from] http::budget::BudgetExceeded),
 	#[error("rate limit failed")]
@@ -469,7 +472,9 @@ impl ProxyError {
 			ProxyError::SubstrateIngressCapacityExhausted => "no worker has room for the actor",
 			ProxyError::SubstrateEgressDenied(_) => "actor egress policy denied",
 			ProxyError::SubstrateEgressUpgradeDenied(message) => return (*message).into(),
-			ProxyError::SubstrateEgressUnavailable(_) => "service unavailable",
+			ProxyError::MeteringUnavailable | ProxyError::SubstrateEgressUnavailable(_) => {
+				"service unavailable"
+			},
 			ProxyError::SubstrateEgressMisconfigured(_) => "internal error",
 			ProxyError::RequestLimitExceeded => "request limit exceeded",
 			ProxyError::GuardrailRejected { .. } => "request rejected by guardrail",
@@ -604,7 +609,9 @@ impl ProxyError {
 			ProxyError::SubstrateEgressDenied(_) | ProxyError::SubstrateEgressUpgradeDenied(_) => {
 				StatusCode::FORBIDDEN
 			},
-			ProxyError::SubstrateEgressUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+			ProxyError::MeteringUnavailable | ProxyError::SubstrateEgressUnavailable(_) => {
+				StatusCode::SERVICE_UNAVAILABLE
+			},
 			ProxyError::SubstrateEgressMisconfigured(_) => StatusCode::INTERNAL_SERVER_ERROR,
 			ProxyError::ExternalAuthorizationFailed(status) => status.unwrap_or(StatusCode::FORBIDDEN),
 			ProxyError::DnsResolution { .. } => StatusCode::SERVICE_UNAVAILABLE,

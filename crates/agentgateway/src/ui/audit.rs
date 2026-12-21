@@ -181,7 +181,7 @@ pub(super) async fn middleware(
 	) || (req.method() == axum::http::Method::POST
 		&& !route.starts_with("/api/logs/")
 		&& !route.ends_with("/cel"))
-		|| route == "/api/audit/export";
+		|| matches!(route, "/api/audit/export" | "/api/accounting/export");
 	macro_rules! insert {
 		($db:expr, $status:expr) => {
 			sqlx::query("INSERT INTO agw_audit(id,issuer,occurred_ms,actor,origin,action,resource,generation,status,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
