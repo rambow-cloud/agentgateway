@@ -35,12 +35,14 @@ struct TenantWorkspace {
 #[apply(schema_de!)]
 struct TenantUser {
 	id: String,
+	/// Exclusive membership deadline in Unix seconds. Checked on each request.
+	expires_at: Option<i64>,
 	/// Explicit public model names. Wildcards are not accepted. An empty list revokes model access.
 	allowed_models: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Memberships(HashMap<TenantScope, Vec<String>>);
+pub(super) struct Memberships(HashMap<TenantScope, (Vec<String>, Option<i64>)>);
 
 fn check_id<'a>(kind: &str, id: &'a str, seen: &mut HashSet<&'a str>) -> anyhow::Result<()> {
 	anyhow::ensure!(
@@ -118,7 +120,7 @@ impl LLMTenancy {
 							workspace: workspace.id.clone(),
 							user: user.id.clone(),
 						},
-						models,
+						(models, user.expires_at),
 					);
 				}
 			}
@@ -134,8 +136,8 @@ impl Memberships {
 		scope: TenantScope,
 		metadata: &mut UserMetadata,
 		key_models: &AllowedModels,
-	) -> anyhow::Result<AllowedModels> {
-		let models = self
+	) -> anyhow::Result<(AllowedModels, Option<i64>)> {
+		let (models, deadline) = self
 			.0
 			.get(&scope)
 			.ok_or_else(|| anyhow::anyhow!("unknown API key tenant scope {scope:?}"))?;
@@ -152,12 +154,15 @@ impl Memberships {
 		// Normalize legacy rows as well as file keys at the point of use.
 		object.insert("agentgateway.dev/owner".into(), scope.user.clone().into());
 		object.insert("tenant".into(), serde_json::to_value(scope)?);
-		AllowedModels::compile(Some(
-			models
-				.iter()
-				.filter(|model| key_models.allows(model))
-				.cloned()
-				.collect(),
+		Ok((
+			AllowedModels::compile(Some(
+				models
+					.iter()
+					.filter(|model| key_models.allows(model))
+					.cloned()
+					.collect(),
+			))?,
+			*deadline,
 		))
 	}
 }

@@ -6417,6 +6417,7 @@
 |`llm.policies.tenancy.organizations[].workspaces[].allowedModels`|[]string|Model patterns within the organization's allowance.|
 |`llm.policies.tenancy.organizations[].workspaces[].users`|[]object||
 |`llm.policies.tenancy.organizations[].workspaces[].users[].id`|string||
+|`llm.policies.tenancy.organizations[].workspaces[].users[].expiresAt`|integer|Exclusive membership deadline in Unix seconds. Checked on each request.|
 |`llm.policies.tenancy.organizations[].workspaces[].users[].allowedModels`|[]string|Explicit public model names. Wildcards are not accepted. An empty list revokes model access.|
 |`llm.policies.oidc`|object|Authenticate browser requests with OIDC authorization code flow.|
 |`llm.policies.oidc.issuer`|string|Issuer used for discovery and ID token validation.|

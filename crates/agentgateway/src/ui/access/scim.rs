@@ -171,6 +171,9 @@ fn sync_user(
 		}
 	} else {
 		org.members.retain(|u| u != sub);
+		dir
+			.pending
+			.retain(|r| r.binding.scope.organization != org.id || r.binding.scope.user != *sub);
 		for group in dir.groups.iter_mut().filter(|g| g.organization == org.id) {
 			group.members.retain(|u| u != sub);
 		}

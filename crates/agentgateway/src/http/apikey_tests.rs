@@ -477,7 +477,8 @@ fn tenant_policy(keys: serde_json::Value, mode: &str) -> anyhow::Result<APIKeyAu
 				"id":"dev", "allowedModels":["*-small"],
 				"users":[
 					{"id":"alice", "allowedModels":["gpt-a-small", "gpt-b-small", "gpt-large", "other-small"]},
-					{"id":"bob", "allowedModels":[]}
+					{"id":"bob", "allowedModels":[]},
+										{"id":"expired","allowedModels":["gpt-a-small"],"expiresAt":1}
 				]
 			}]
 		}]
@@ -495,7 +496,8 @@ async fn scoped_key_uses_verified_membership_and_intersects_all_grants() {
 	let scope = json!({"organization":"acme","workspace":"dev","user":"alice"});
 	let auth = tenant_policy(json!([
 		{"keyHash": APIKeyHash::from_raw_key("personal"), "scope":scope, "metadata":{"name":"laptop"}, "allowedModels":["gpt-a*", "other-*", "gpt-large"]},
-		{"key":"revoked", "scope":{"organization":"acme","workspace":"dev","user":"bob"}}
+		{"key":"old", "scope":{"organization":"acme","workspace":"dev","user":"expired"}},
+        {"key":"revoked", "scope":{"organization":"acme","workspace":"dev","user":"bob"}}
 	]), "strict").unwrap();
 	let request = |key: &str| {
 		::http::Request::builder()
@@ -530,7 +532,7 @@ async fn scoped_key_uses_verified_membership_and_intersects_all_grants() {
 	);
 	let revoked = auth.verify(&mut request("revoked")).await.unwrap().unwrap();
 	assert!(!revoked.model_access.allows("gpt-a-small"));
-	for key in ["global", "unknown"] {
+	for key in ["global", "unknown", "old"] {
 		assert!(auth.verify(&mut request(key)).await.is_err());
 	}
 }

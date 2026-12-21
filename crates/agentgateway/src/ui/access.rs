@@ -3,7 +3,9 @@ pub(super) mod scim;
 use super::*;
 use crate::config_store::{self, ConfigResourceKind as Kind};
 use crate::http::apikey::TenantScope;
-use crate::rbac::{Binding, Directory, Group, ManagementRbac, Organization, Role, User, Workspace};
+use crate::rbac::{
+	AccessRequest, Binding, Directory, Group, ManagementRbac, Organization, Role, User, Workspace,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
@@ -107,7 +109,10 @@ impl Principal {
 	fn can_read_activity(&self, dir: &Directory, scope: &TenantScope) -> bool {
 		(self.own_logs || self.own_budgets)
 			&& self.is(&scope.user)
-			&& dir.effective().iter().any(|b| b.scope == *scope)
+			&& dir
+				.effective()
+				.iter()
+				.any(|b| b.scope == *scope && b.expires_at.is_none_or(|end| end > Utc::now().timestamp()))
 	}
 	fn is(&self, id: &str) -> bool {
 		self.subject.as_deref() == Some(id)
@@ -126,7 +131,11 @@ impl Principal {
 				p.organizations.insert(o.id.as_str());
 			}
 		}
+		let now = Utc::now().timestamp();
 		for b in dir.effective() {
+			if b.expires_at.is_some_and(|end| end <= now) {
+				continue;
+			}
 			let s = &b.scope;
 			if self.is(&s.user) && b.role == Role::WorkspaceAdmin {
 				p.workspaces
@@ -153,13 +162,11 @@ impl Principal {
 		let mut places = HashSet::new();
 		let mut orgs = HashSet::new();
 		let mut subjects = HashSet::new();
-		let direct: Vec<_> = dir
-			.bindings
-			.iter()
-			.filter(|b| {
-				self.is(&b.scope.user) || p.space_admin(&b.scope.organization, &b.scope.workspace)
-			})
-			.collect();
+		let visible = |b: &Binding| {
+			p.space_admin(&b.scope.organization, &b.scope.workspace)
+				|| (self.is(&b.scope.user) && b.expires_at.is_none_or(|t| Utc::now().timestamp() < t))
+		};
+		let direct: Vec<_> = dir.bindings.iter().filter(|b| visible(b)).collect();
 		let direct_scopes: HashSet<_> = direct.iter().map(|b| &b.scope).collect();
 		let mut inherited = Vec::new();
 		let mut editable = Vec::new();
@@ -167,7 +174,7 @@ impl Principal {
 		let mut bindings = Vec::new();
 		for b in dir.effective() {
 			let s = &b.scope;
-			if !self.is(&s.user) && !p.space_admin(&s.organization, &s.workspace) {
+			if !visible(b) {
 				continue;
 			}
 			places.insert((s.organization.as_str(), s.workspace.as_str()));
@@ -253,6 +260,8 @@ impl Principal {
 			.collect();
 		json!({
 				"principal": self,
+								"pending":dir.pending.iter().filter(|r| r.deadline>Utc::now().timestamp() &&
+										(self.is(&r.binding.scope.user)||p.org_admin(&r.binding.scope.organization))).collect::<Vec<_>>(),
 				"generation":generation, "organizations":organizations, "workspaces":workspaces,
 				"users":users, "bindings":bindings, "keys":keys,
 				"provisioned":dir.provisioned.iter().filter(|r|p.org_admin(&r.organization)).map(|r|json!({"organization":r.organization,"id":r.id,"subject":r.subject})).collect::<Vec<_>>(),
@@ -354,6 +363,15 @@ fn issuance_enabled(app: &App) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Change {
+	ProposeAccess {
+		invitation: bool,
+		binding: Binding,
+		hours: Option<u32>,
+	},
+	DecideAccess {
+		id: String,
+		accept: bool,
+	},
 	SaveGroup {
 		value: Group,
 	},
@@ -417,6 +435,32 @@ impl Change {
 	fn audit(&self) {
 		use Change::*;
 		match self {
+			ProposeAccess {
+				invitation,
+				binding,
+				..
+			} => audit::target(
+				if *invitation {
+					"invite"
+				} else {
+					"requestAccess"
+				},
+				"membership",
+				&binding.scope.user,
+				&binding.scope.organization,
+				&binding.scope.workspace,
+			),
+			DecideAccess { id, accept } => audit::target(
+				if *accept {
+					"approveAccess"
+				} else {
+					"rejectAccess"
+				},
+				"request",
+				id,
+				"",
+				"",
+			),
 			SaveGroup { value } => {
 				audit::target("saveGroup", "group", &value.id, &value.organization, "")
 			},
@@ -484,6 +528,119 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	let offboard = matches!(change, OffboardUser { .. });
 	let resume = matches!(change, ResumeUser { .. });
 	match change {
+		ProposeAccess {
+			invitation,
+			binding,
+			hours,
+		} => {
+			let scope = &binding.scope;
+			let now = Utc::now().timestamp();
+			require(
+				crate::rbac::valid(&scope.user)
+					&& binding.expires_at.is_none()
+					&& hours.is_none_or(|h| (1..=2160).contains(&h)),
+			)?;
+			let org = dir
+				.organizations
+				.iter()
+				.find(|o| o.id == scope.organization)
+				.ok_or_else(denied)?;
+			if invitation {
+				require(
+					who.permissions(dir).org_admin(&scope.organization)
+						&& !who.is(&scope.user)
+						&& (who.platform_admin
+							|| org.members.contains(&scope.user)
+							|| org.admins.contains(&scope.user)),
+				)?;
+			} else {
+				require(
+					who.is(&scope.user)
+						&& (org.members.contains(&scope.user) || org.admins.contains(&scope.user)),
+				)?;
+			}
+			dir.pending.retain(|r| r.deadline > now);
+			require(
+				!dir.pending.iter().any(|r| r.binding.scope == *scope)
+					&& !dir.suspended.contains(&scope.user)
+					&& !dir.effective().iter().any(|b| b.scope == *scope)
+					&& dir
+						.workspaces
+						.iter()
+						.any(|w| w.organization == scope.organization && w.id == scope.workspace)
+					&& binding
+						.allowed_models
+						.iter()
+						.all(|m| crate::rbac::valid(m) && !m.contains('*')),
+			)?;
+			dir.pending.push(AccessRequest {
+				id: uuid::Uuid::new_v4().to_string(),
+				invitation,
+				creator: who.subject.clone(),
+				binding,
+				hours,
+				deadline: now + 7 * 86400,
+			});
+		},
+		DecideAccess { id, accept } => {
+			let index = dir
+				.pending
+				.iter()
+				.position(|r| r.id == id)
+				.ok_or_else(denied)?;
+			let mut r = dir.pending.remove(index);
+			let s = &r.binding.scope;
+			let member = who.is(&s.user);
+			let admin = who.permissions(dir).org_admin(&s.organization);
+			require(member || admin)?;
+			audit::target(
+				if accept {
+					"approveAccess"
+				} else {
+					"rejectAccess"
+				},
+				"membership",
+				&s.user,
+				&s.organization,
+				&s.workspace,
+			);
+			if accept {
+				let now = Utc::now().timestamp();
+				require(
+					r.deadline > now
+						&& !dir.suspended.contains(&s.user)
+						&& !dir.effective().iter().any(|b| b.scope == *s)
+						&& if r.invitation {
+							member
+						} else {
+							admin && !member
+						},
+				)?;
+				let org = dir
+					.organizations
+					.iter_mut()
+					.find(|o| o.id == s.organization)
+					.ok_or_else(denied)?;
+				if !org.members.contains(&s.user) && !org.admins.contains(&s.user) {
+					require(
+						r.invitation
+							&& !dir
+								.provisioned
+								.iter()
+								.any(|p| p.organization == org.id && p.subject.as_ref() == Some(&s.user)),
+					)?;
+					org.members.push(s.user.clone());
+					if !dir.users.iter().any(|u| u.id == s.user) {
+						dir.users.push(User {
+							id: s.user.clone(),
+							name: s.user.clone(),
+						});
+					}
+				}
+				r.binding.expires_at = r.hours.map(|h| now + i64::from(h) * 3600);
+				dir.bindings.push(r.binding);
+			}
+		},
 		SaveGroup { value } => {
 			require(who.permissions(dir).org_admin(&value.organization))?;
 			if dir
@@ -533,11 +690,25 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SaveOrganization { value } => {
 			require(who.platform_admin)?;
+			if let Some(old) = dir.organizations.iter().find(|o| o.id == value.id) {
+				let member =
+					|o: &Organization, id: &String| o.members.contains(id) || o.admins.contains(id);
+				dir.pending.retain(|r| {
+					let s = &r.binding.scope;
+					s.organization != old.id
+						|| ((!member(old, &s.user) || member(&value, &s.user))
+							&& !r
+								.creator
+								.as_ref()
+								.is_some_and(|id| old.admins.contains(id) && !value.admins.contains(id)))
+				});
+			}
 			replace(&mut dir.organizations, value, |a, b| a.id == b.id);
 		},
 		RemoveOrganization { id } => {
 			require(who.platform_admin)?;
 			dir.organizations.retain(|o| o.id != id);
+			dir.pending.retain(|r| r.binding.scope.organization != id);
 		},
 		Onboard {
 			users,
@@ -587,6 +758,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					dir.users.push(user);
 				}
 				dir.bindings.push(Binding {
+					expires_at: None,
 					scope,
 					role,
 					allowed_models: allowed_models.clone(),
@@ -599,6 +771,9 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 				dir.suspended.remove(&id);
 			} else {
 				dir.suspended.insert(id.clone());
+				dir
+					.pending
+					.retain(|r| r.binding.scope.user != id && r.creator.as_ref() != Some(&id));
 				if offboard {
 					for org in &mut dir.organizations {
 						org.admins.retain(|u| u != &id);
@@ -618,6 +793,9 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		RemoveUser { id } => {
 			require(who.platform_admin)?;
 			dir.users.retain(|u| u.id != id);
+			dir
+				.pending
+				.retain(|r| r.binding.scope.user != id && r.creator.as_ref() != Some(&id));
 		},
 		SaveWorkspace { value } => {
 			check_workspace_change(dir, who, &value)?;
@@ -627,14 +805,17 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		RemoveWorkspace { organization, id } => {
 			require(who.permissions(dir).org_admin(&organization))?;
+			dir.pending.retain(|r| {
+				r.binding.scope.organization != organization || r.binding.scope.workspace != id
+			});
 			dir
 				.workspaces
 				.retain(|w| w.organization != organization || w.id != id);
 		},
 		SaveBinding { value } => {
-			require(who.permissions(dir).can_manage(&value))?;
+			require(value.expires_at.is_none() && who.permissions(dir).can_manage(&value))?;
 			if let Some(old) = dir.effective().iter().find(|b| b.scope == value.scope) {
-				require(who.permissions(dir).can_manage(old))?;
+				require(old.expires_at.is_none() && who.permissions(dir).can_manage(old))?;
 			}
 			replace(&mut dir.bindings, value, |a, b| a.scope == b.scope);
 		},
@@ -899,7 +1080,32 @@ pub(super) async fn update(
 					if changed { "changed" } else { "unchanged" }
 				));
 			}
+			if let Change::DecideAccess { id, accept: true } = &other
+				&& let Some(r) = dir.pending.iter().find(|r| r.id == *id && r.invitation)
+				&& let Some(issuer) = &r.creator
+			{
+				require(
+					!dir.suspended.contains(issuer)
+						&& (app
+							.state
+							.rbac
+							.as_ref()
+							.is_some_and(|cfg| cfg.admins.contains(issuer))
+							|| dir
+								.organizations
+								.iter()
+								.any(|o| o.id == r.binding.scope.organization && o.admins.contains(issuer))),
+				)?;
+			}
 			let affected_org = match &other {
+				Change::RemoveBinding { scope }
+					if dir
+						.bindings
+						.iter()
+						.any(|b| b.scope == *scope && b.expires_at.is_some()) =>
+				{
+					Some(scope.organization.clone())
+				},
 				Change::SaveGroup { value } => Some(value.organization.clone()),
 				Change::RemoveGroup { organization, .. } => Some(organization.clone()),
 				_ => None,
@@ -1053,6 +1259,7 @@ mod tests {
 					_ => Role::Developer,
 				};
 				d.bindings.push(Binding {
+					expires_at: None,
 					scope: TenantScope {
 						organization: id.into(),
 						workspace: "same".into(),
@@ -1065,6 +1272,53 @@ mod tests {
 		}
 		d.validate().unwrap();
 		d
+	}
+
+	#[test]
+	fn revocation_cannot_be_undone_by_an_old_invitation() {
+		let mut d = directory();
+		let root = Principal {
+			platform_admin: true,
+			..actor("root")
+		};
+		let owner = actor("owner");
+		let binding = d.bindings.remove(2);
+		let invite = Change::ProposeAccess {
+			invitation: true,
+			binding: binding.clone(),
+			hours: None,
+		};
+		edit(&mut d, &owner, invite).unwrap();
+		let mut org = d.organizations[0].clone();
+		org.members.retain(|id| id != "reader");
+		let mut removed = d.clone();
+		edit(&mut removed, &root, Change::SaveOrganization { value: org }).unwrap();
+		assert!(removed.pending.is_empty());
+		let mut direct = d.clone();
+		edit(&mut direct, &owner, Change::SaveBinding { value: binding }).unwrap();
+		assert!(direct.pending.is_empty());
+		let group = serde_json::from_value(
+			json!({"organization":"a","id":"ops","name":"Ops","kind":"group","members":["reader"],
+            "grants":[{"workspace":"same","role":"viewer","allowedModels":[]}]}),
+		)
+		.unwrap();
+		edit(&mut d, &owner, Change::SaveGroup { value: group }).unwrap();
+		assert!(d.pending.is_empty());
+	}
+
+	#[test]
+	fn expired_roles_no_longer_manage_or_issue() {
+		let mut d = directory();
+		d.bindings[0].expires_at = Some(1);
+		let who = actor("manager");
+		let perms = who.permissions(&d);
+		assert!(!perms.space_admin("a", "same"));
+		assert!(!perms.can_issue(&d.bindings[0].scope));
+		assert_eq!(who.view(&d, &[], 1, true, &[])["workspaces"], json!([]));
+		assert_eq!(
+			d.tenancy()["organizations"][0]["workspaces"][0]["users"][0]["expiresAt"],
+			1
+		);
 	}
 
 	#[test]

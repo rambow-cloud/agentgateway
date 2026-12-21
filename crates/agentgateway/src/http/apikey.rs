@@ -171,6 +171,7 @@ pub struct APIKeyAuthentication {
 
 #[derive(Debug, Clone)]
 pub struct APIKeyPolicy {
+	pub expires_at: Option<i64>,
 	pub metadata: UserMetadata,
 	pub allowed_models: AllowedModels,
 	pub budgets: Option<MatchedBudgets>,
@@ -348,6 +349,7 @@ impl APIKeyAuthentication {
 						(
 							key.sha256(),
 							APIKeyPolicy {
+								expires_at: None,
 								metadata,
 								allowed_models: AllowedModels::default(),
 								budgets: None,
@@ -383,7 +385,11 @@ impl APIKeyAuthentication {
 
 		let key = APIKey::new(key);
 		let hash = key.sha256();
-		if let Some(policy) = self.users.get(&hash).or_else(|| self.globals.get(&hash)) {
+		if let Some(policy) = self.users.get(&hash).or_else(|| self.globals.get(&hash))
+			&& policy
+				.expires_at
+				.is_none_or(|t| chrono::Utc::now().timestamp() < t)
+		{
 			pol_result!(
 				dtrace::Info,
 				Apply,
@@ -531,7 +537,7 @@ impl LocalAPIKey {
 		};
 		let mut metadata = metadata.unwrap_or_default();
 		let allowed_models = AllowedModels::compile(allowed_models)?;
-		let allowed_models = match (memberships, scope) {
+		let (allowed_models, expires_at) = match (memberships, scope) {
 			(Some(memberships), Some(scope)) => {
 				memberships.bind(scope, &mut metadata, &allowed_models)?
 			},
@@ -539,7 +545,7 @@ impl LocalAPIKey {
 				anyhow::bail!("llm.policies.tenancy requires a scope on every local API key")
 			},
 			(None, Some(_)) => anyhow::bail!("API key scope requires llm.policies.tenancy"),
-			(None, None) => allowed_models,
+			(None, None) => (allowed_models, None),
 		};
 		let api_key = metadata
 			.get("name")
@@ -607,6 +613,7 @@ impl LocalAPIKey {
 		Ok((
 			key_hash,
 			APIKeyPolicy {
+				expires_at,
 				metadata,
 				allowed_models,
 				budgets,

@@ -15851,6 +15851,14 @@
         "id": {
           "type": "string"
         },
+        "expiresAt": {
+          "description": "Exclusive membership deadline in Unix seconds. Checked on each request.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "allowedModels": {
           "description": "Explicit public model names. Wildcards are not accepted. An empty list revokes model access.",
           "type": "array",

@@ -3519,6 +3519,7 @@ fn traffic_policy_from_proto(
 					Ok::<_, ProtoError>((
 						key,
 						http::apikey::APIKeyPolicy {
+							expires_at: None,
 							metadata: meta,
 							allowed_models: Default::default(),
 							budgets: None,
