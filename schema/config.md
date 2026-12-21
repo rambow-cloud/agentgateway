@@ -90,6 +90,29 @@
 |`config.fleet`|object|Enable approved configuration releases for a PostgreSQL-backed Standalone fleet.|
 |`config.fleet.name`|string|DNS label identifying this PostgreSQL configuration store. FLEET_NAME overrides the file.|
 |`config.fleet.gateway`|string|DNS label shared by replicas of this deployment. FLEET_GATEWAY_NAME overrides the file.|
+|`config.metering`|object|Opt-in PostgreSQL metering, tenant cost allocation and monthly team budgets.|
+|`config.metering.outbox`|string|Private, persistent, per-replica directory for replay after PostgreSQL outages.|
+|`config.metering.gateway`|string|Stable name in the ledger. In Fleet mode this is the configured gateway.|
+|`config.metering.priceVersion`|string|Version of the deployed price catalog, saved with each charge.|
+|`config.metering.costCenters`|[]object|Workspace allocation rules and verified JWT membership for MCP traffic.|
+|`config.metering.costCenters[].organization`|string||
+|`config.metering.costCenters[].workspace`|string||
+|`config.metering.costCenters[].name`|string||
+|`config.metering.costCenters[].mcpUsers`|[]string|Signed MCP subjects that map to exactly this workspace.|
+|`config.metering.costCenters[].allocationBps`|integer|Internal allocation per USD of supplier cost. 10000 means pass-through.|
+|`config.metering.budgets`|[]object|Additional shared calendar-month limits. Per-key budgets are unchanged.|
+|`config.metering.budgets[].name`|string||
+|`config.metering.budgets[].subject`|object||
+|`config.metering.budgets[].subject.organization`|string||
+|`config.metering.budgets[].subject.workspace`|string|Omit to share one organization-wide limit across workspaces.|
+|`config.metering.budgets[].limit`|object||
+|`config.metering.budgets[].limit.unit`|enum|Possible values: `USD`, `Tokens`.|
+|`config.metering.budgets[].limit.amount`|number||
+|`config.metering.budgets[].reserve`|number|Maximum liability charged to this budget for a single logical request.|
+|`config.metering.budgets[].onBudgetExceeded`|enum|Possible values: `Audit`, `Block`.|
+|`config.metering.budgets[].timeZone`|string|IANA zone for the first day of each calendar month.|
+|`config.metering.budgets[].timeoutSeconds`|integer|Release a stranded hold after this many seconds.|
+|`config.metering.budgets[].thresholds`|[]integer|Percentages notified once per budget and month.|
 |`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
 |`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
 |`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|

@@ -580,6 +580,7 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 	let configStoreMode: 'file' | 'hybrid' = 'file';
 	let access: {
 		fleet?: { name: string; gateway: string };
+		metering?: boolean;
 		configReadOnly?: boolean;
 		fileReadOnly?: boolean;
 		access?: {

@@ -185,6 +185,13 @@ impl App {
 		{
 			return Err(ProxyError::RouteNotFound);
 		}
+		// Meter only after both HTTP and MCP-specific authentication.
+		if let Some(meter) = &pi.cfg.metering
+			&& req.method() == ::http::Method::POST
+			&& log.meter.is_none()
+		{
+			log.meter = Some(meter.capture(req.extensions(), true)?);
+		}
 		log.request_snapshot = log
 			.cel
 			.cel_context

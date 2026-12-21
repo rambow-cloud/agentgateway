@@ -25,6 +25,9 @@ pub async fn run_with_ui_assets(
 ) -> anyhow::Result<Bound> {
 	if let Some(store) = &config_resource_store {
 		crate::fleet::start(&config, store).await?;
+		if let Some(meter) = &config.metering {
+			meter.start(store).await?;
+		}
 	}
 	crate::transport::tls::warn_if_key_log_enabled();
 	crate::proxy::policy_host::install_policy_trace();
@@ -220,6 +223,7 @@ pub async fn run_with_ui_assets(
 	// Run the metrics sever in the current tokio worker pool.
 	metrics_server.spawn();
 	Ok(Bound {
+		metering: config.metering.clone(),
 		drain_tx,
 		shutdown,
 		stores,
@@ -306,6 +310,7 @@ async fn ui_url(config: &Config) -> Option<String> {
 }
 
 pub struct Bound {
+	metering: Option<Arc<crate::metering::Meter>>,
 	pub shutdown: signal::Shutdown,
 	drain_tx: drain::DrainTrigger,
 	ready: readiness::Ready,
@@ -349,6 +354,9 @@ impl Bound {
 			crate::telemetry::otlp::wait_exporters(std::time::Duration::from_secs(5)),
 		);
 
+		if let Some(meter) = self.metering {
+			meter.flush().await?;
+		}
 		drop(self.telemetry_flushed);
 
 		Ok(())

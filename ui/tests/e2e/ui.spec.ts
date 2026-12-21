@@ -3182,3 +3182,69 @@ test('Fleet displays drift and submits a scoped proposal with a version precondi
 			]
 		]);
 });
+
+test('Accounting retains historical organizations and scopes budget and CSV views', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	gateway.useHybridStore({ metering: true, access: { subject: 'finance', platformAdmin: true } });
+	await page.route('**/api/config/access', route =>
+		route.fulfill({
+			json: { organizations: [{ id: 'a', name: 'Acme' }], users: [], workspaces: [], bindings: [] }
+		})
+	);
+	await page.route('**/api/accounting?*', route => {
+		const params = new URL(route.request().url()).searchParams;
+		const totals = {
+			items: 1,
+			unknown: 1,
+			tokens: '10',
+			supplier: '1.250000000',
+			subscription: '0',
+			allocation: '1.500000000',
+			tools: 0
+		};
+		return route.fulfill({
+			json: {
+				organizations: ['a', 'archived'],
+				statement: {
+					organization: params.get('organization'),
+					period: params.get('period'),
+					closedBy: params.get('organization') === 'archived' ? 'alice' : null,
+					totals,
+					groups: { workspace: { engineering: totals } },
+					lines: []
+				},
+				budgets: [
+					{
+						name: 'global',
+						workspace: '',
+						used: '10',
+						limit: '50',
+						reserved: '0',
+						overflow: '0',
+						unknown: 0,
+						mode: 'Block',
+						zone: 'Asia/Shanghai',
+						unit: 'Tokens',
+						alerts: [20]
+					}
+				]
+			}
+		});
+	});
+	await page.goto('/accounting');
+	await expect(page.getByText('engineering', { exact: true })).toBeVisible();
+	await expect(page.getByText(/items have missing usage/)).toBeVisible();
+	await page.getByRole('tab', { name: 'Team budgets' }).click();
+	await expect(page.getByText('10 / 50 Tokens')).toBeVisible();
+	await expect(page.getByText('20%', { exact: true })).toBeVisible();
+	await page.getByRole('combobox', { name: 'Organization' }).click();
+	await page.getByText('archived', { exact: true }).last().click();
+	await expect(page.getByText('Closed by alice')).toBeVisible();
+	await expect(page.getByText('Add adjustment')).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'Export CSV' })).toHaveAttribute(
+		'href',
+		/organization=archived&/
+	);
+});

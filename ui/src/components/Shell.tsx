@@ -84,6 +84,7 @@ export function Shell() {
 		!(access.audit && router.location.pathname === '/access/audit');
 	const navGroups = navigationGroups({
 		fleet: runtime.data?.ui.fleet?.name,
+		metering: runtime.data?.ui.metering,
 		access,
 		hasLlm: !dumpMode && (sections?.llm ?? true),
 		hasMcp: !dumpMode && (sections?.mcp ?? true),
@@ -256,6 +257,7 @@ function UserMenu({ user }: { user: RuntimeUser }) {
 
 function navigationGroups(options: {
 	fleet?: string;
+	metering?: boolean;
 	access?: { platformAdmin: boolean; audit?: boolean };
 	hasBinds: boolean;
 	hasLlm: boolean;
@@ -277,6 +279,9 @@ function navigationGroups(options: {
 			title: 'Gateway',
 			items: [
 				{ to: '/', label: 'Overview', icon: Home },
+				...(options.metering
+					? [{ to: '/accounting', label: 'Usage & statements', icon: Coins }]
+					: []),
 				...(options.fleet
 					? [{ to: '/fleet', label: 'Fleet · ' + options.fleet, icon: Network }]
 					: [])

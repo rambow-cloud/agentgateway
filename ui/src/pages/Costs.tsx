@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { Button, Checkbox, Input, Table, Tag } from 'antd';
 import { ChevronDown, Database, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -298,6 +299,7 @@ export function CostsPage() {
 				description="Prices in USD per 1M tokens. Select a model to see pricing tiers or override its rates."
 				actions={
 					<div className="button-row">
+						{runtime.data?.ui.metering && <Link to="/accounting">Usage &amp; statements</Link>}
 						<Button icon={<Database size={16} />} onClick={() => setSourcesOpen(true)}>
 							Catalog sources
 						</Button>

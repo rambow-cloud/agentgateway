@@ -13,6 +13,7 @@ import { routerBasePath } from '@/basePath';
 import { registerPreload } from '@/components/lazyEditor';
 import { Shell } from '@/components/Shell';
 import { AccessPage } from '@/pages/Access';
+import { AccountingPage } from '@/pages/Accounting';
 import { AuditPage } from '@/pages/Audit';
 import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
@@ -136,6 +137,11 @@ const guardrailsRoute = createRoute({
 	component: GuardrailsPage
 });
 
+const ledgerRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/accounting',
+	component: AccountingPage
+});
 const costsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/costs',
@@ -315,6 +321,7 @@ const router = createRouter({
 			providersRoute,
 			policiesRoute,
 			guardrailsRoute,
+			ledgerRoute,
 			costsRoute,
 			logsRoute,
 			analyticsRoute,

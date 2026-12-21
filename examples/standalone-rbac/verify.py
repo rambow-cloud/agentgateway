@@ -94,6 +94,10 @@ def verify(tmp):
             }
         )
     )
+    if "--usage" in sys.argv:
+        import usage_check
+
+        return usage_check.check(tmp, binary, issuer, jwks, auth)
     if "--fleet" in sys.argv:
         import fleet_check
 

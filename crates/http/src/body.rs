@@ -20,6 +20,8 @@ mod tests;
 /// see frames from both versions if content changes after delivery has started.
 /// Dropping the body also drops its observers, allowing them to own lifecycle guards.
 pub trait BodyObserver: Send + 'static {
+	/// Called on attachment and when the final data or trailer frame is delivered.
+	fn on_end_stream(&mut self, _complete: bool) {}
 	fn on_frame(&mut self, _frame: &Frame<Bytes>) {}
 	fn on_error(&mut self, _error: &axum_core::Error) {}
 }
@@ -93,6 +95,11 @@ pub struct ReplayBodyState {
 struct ReplayObservers(std::sync::Arc<parking_lot::Mutex<BodyObservers>>);
 
 impl BodyObserver for ReplayObservers {
+	fn on_end_stream(&mut self, complete: bool) {
+		for observer in &mut self.0.lock().0 {
+			observer.on_end_stream(complete);
+		}
+	}
 	fn on_error(&mut self, error: &axum_core::Error) {
 		for observer in &mut self.0.lock().0 {
 			observer.on_error(error);
@@ -270,7 +277,8 @@ impl Body {
 	/// with_observer adds an Observer that can see all body frames. Note: if the body is modified, the
 	/// observer may see the old and new body frames with no ability to distinguish these; its generally
 	/// recommended to not mutate the body after an observer is added.
-	pub fn with_observer(mut self, observer: impl BodyObserver) -> Self {
+	pub fn with_observer(mut self, mut observer: impl BodyObserver) -> Self {
+		observer.on_end_stream(http_body::Body::is_end_stream(&self));
 		self.0.observers.0.push(Box::new(observer));
 		self
 	}
@@ -697,6 +705,16 @@ impl http_body::Body for Body {
 			if let Some(Ok(frame)) = frame {
 				for observer in &mut this.observers.0 {
 					observer.on_frame(frame);
+				}
+			}
+			if !this.observers.0.is_empty()
+				&& match frame {
+					None => true,
+					Some(Ok(f)) => f.trailers_ref().is_some() || this.representation.is_end_stream(),
+					Some(Err(_)) => false,
+				} {
+				for observer in &mut this.observers.0 {
+					observer.on_end_stream(true);
 				}
 			}
 			if let Some(recorded) = &this.recorded {

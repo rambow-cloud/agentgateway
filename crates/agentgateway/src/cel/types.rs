@@ -1777,7 +1777,14 @@ pub struct LLMContext {
 
 impl LLMContext {
 	pub fn from_llm_info(value: LLMInfo, model_catalog: Option<&llm::catalog::ModelCatalog>) -> Self {
-		let projection = model_catalog.map(|catalog| catalog.project(&value));
+		Self::from_snapshot(value, model_catalog.map(|c| c.snapshot()).as_deref())
+	}
+
+	pub(crate) fn from_snapshot(
+		value: LLMInfo,
+		snapshot: Option<&llm::catalog::CatalogSnapshot>,
+	) -> Self {
+		let projection = snapshot.map(|s| s.project_info(&value));
 		let normalized_input_tokens = value.normalized_input_tokens();
 		let cache_convention = value.request.cache_convention;
 
@@ -2703,6 +2710,7 @@ pub fn full_example_executor() -> ExecutorSerde {
 			model: None,
 		}),
 		mcp: Some(MCPInfo {
+			dispatched: false,
 			method_name: Some("tools/call".into()),
 			session_id: Some("session-123".to_string()),
 			target: None,

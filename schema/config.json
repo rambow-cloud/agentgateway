@@ -246,6 +246,17 @@
           ],
           "default": null
         },
+        "metering": {
+          "description": "Opt-in PostgreSQL metering, tenant cost allocation and monthly team budgets.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Settings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fileAccess": {
           "description": "Restricts which resource files configuration API validation and xDS backend TLS may use.\nThe longest matching prefix wins. A tie goes to `deny`.",
           "anyOf": [
@@ -1304,6 +1315,189 @@
         }
       },
       "additionalProperties": false
+    },
+    "Settings": {
+      "type": "object",
+      "properties": {
+        "outbox": {
+          "description": "Private, persistent, per-replica directory for replay after PostgreSQL outages.",
+          "type": "string"
+        },
+        "gateway": {
+          "description": "Stable name in the ledger. In Fleet mode this is the configured gateway.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "priceVersion": {
+          "description": "Version of the deployed price catalog, saved with each charge.",
+          "type": "string"
+        },
+        "costCenters": {
+          "description": "Workspace allocation rules and verified JWT membership for MCP traffic.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Center"
+          }
+        },
+        "budgets": {
+          "description": "Additional shared calendar-month limits. Per-key budgets are unchanged.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TeamBudget"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outbox",
+        "priceVersion"
+      ]
+    },
+    "Center": {
+      "type": "object",
+      "properties": {
+        "organization": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mcpUsers": {
+          "description": "Signed MCP subjects that map to exactly this workspace.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "allocationBps": {
+          "description": "Internal allocation per USD of supplier cost. 10000 means pass-through.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 10000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "organization",
+        "workspace",
+        "name"
+      ]
+    },
+    "TeamBudget": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/BudgetSubject"
+        },
+        "limit": {
+          "$ref": "#/$defs/BudgetLimit"
+        },
+        "reserve": {
+          "description": "Maximum liability charged to this budget for a single logical request.",
+          "$ref": "#/$defs/BudgetAmount"
+        },
+        "onBudgetExceeded": {
+          "$ref": "#/$defs/BudgetExceededAction"
+        },
+        "timeZone": {
+          "description": "IANA zone for the first day of each calendar month.",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "description": "Release a stranded hold after this many seconds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 300
+        },
+        "thresholds": {
+          "description": "Percentages notified once per budget and month.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "minimum": -32768,
+            "maximum": 32767
+          },
+          "default": [
+            80,
+            100
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "subject",
+        "limit",
+        "reserve",
+        "onBudgetExceeded",
+        "timeZone"
+      ]
+    },
+    "BudgetSubject": {
+      "type": "object",
+      "properties": {
+        "organization": {
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Omit to share one organization-wide limit across workspaces.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "organization"
+      ]
+    },
+    "BudgetLimit": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "$ref": "#/$defs/BudgetLimitUnit"
+        },
+        "amount": {
+          "$ref": "#/$defs/BudgetAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "amount"
+      ]
+    },
+    "BudgetLimitUnit": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "Tokens"
+      ]
+    },
+    "BudgetAmount": {
+      "type": "number",
+      "format": "double"
+    },
+    "BudgetExceededAction": {
+      "type": "string",
+      "enum": [
+        "Audit",
+        "Block"
+      ]
     },
     "FileAccess": {
       "description": "Restricts which resource files configuration API validation and xDS backend TLS may use.\n\nThe longest matching prefix wins. A tie goes to `deny`.",
@@ -8726,33 +8920,6 @@
         "onBudgetExceeded"
       ]
     },
-    "BudgetLimit": {
-      "type": "object",
-      "properties": {
-        "unit": {
-          "$ref": "#/$defs/BudgetLimitUnit"
-        },
-        "amount": {
-          "$ref": "#/$defs/BudgetAmount"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "unit",
-        "amount"
-      ]
-    },
-    "BudgetLimitUnit": {
-      "type": "string",
-      "enum": [
-        "USD",
-        "Tokens"
-      ]
-    },
-    "BudgetAmount": {
-      "type": "number",
-      "format": "double"
-    },
     "BudgetWindow": {
       "type": "object",
       "properties": {
@@ -8764,13 +8931,6 @@
       "additionalProperties": false,
       "required": [
         "rolling"
-      ]
-    },
-    "BudgetExceededAction": {
-      "type": "string",
-      "enum": [
-        "Audit",
-        "Block"
       ]
     },
     "APIKeyHash": {

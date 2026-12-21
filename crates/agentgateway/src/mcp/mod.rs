@@ -616,6 +616,9 @@ impl MCPTask {
 #[derive(Default, PartialEq, ::cel::DynamicType)]
 #[dynamic(rename_all = "camelCase")]
 pub struct MCPInfo {
+	#[dynamic(skip)]
+	#[serde(skip)]
+	pub(crate) dispatched: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub method_name: Option<Strng>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

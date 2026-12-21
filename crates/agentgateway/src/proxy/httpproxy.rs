@@ -294,6 +294,15 @@ async fn apply_request_policies(
 	if request_protocol == RequestProtocol::AI {
 		c.inputs.cfg.budget_policy.apply(l)?;
 	}
+	if let Some(meter) = &c.inputs.cfg.metering
+		&& request_protocol == RequestProtocol::AI
+		&& !(req.method() == ::http::Method::GET
+			&& req.uri().path().ends_with("/models")
+			&& !req.headers().contains_key("upgrade"))
+		&& l.meter.is_none()
+	{
+		l.meter = Some(meter.begin_ai(req.extensions()).await?);
+	}
 	let egress = pol
 		.substrate_egress
 		.apply_selected("substrate egress", c, l, req, rp.headers())
@@ -1311,6 +1320,11 @@ impl HTTPProxy {
 				head.extensions.insert(state.clone());
 			}
 			if n > 0 {
+				// A previous response may still be writing to its own AsyncLog.
+				// Detach only once the request body can actually be replayed.
+				log.llm_response = Default::default();
+				log.mcp_status = Default::default();
+				log.llm_request = None;
 				log.retry_attempt = Some(n);
 				head.headers.insert(
 					HeaderName::from_static("x-retry-attempt"),
@@ -4122,10 +4136,10 @@ fn finalize_attempt_for_retry(
 	};
 	let end_time = agent_core::Timestamp::now();
 	// This is an intermediate retry snapshot, so a best-effort clone is fine here.
-	let mut llm_response: Option<crate::cel::LLMContext> =
-		log.llm_response.load_clone().map(|llm_info| {
-			crate::cel::LLMContext::from_llm_info(llm_info, Some(log.model_catalog.as_ref()))
-		});
+	let mut llm_response: Option<crate::cel::LLMContext> = log
+		.llm_response
+		.load_clone()
+		.map(|llm_info| log.project_usage(llm_info));
 	if let Some(llm_response) = llm_response.as_mut() {
 		llm_response.set_token_timing(log.start.as_instant(), end_time.as_instant());
 	}
