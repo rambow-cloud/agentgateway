@@ -153,6 +153,8 @@ pub(crate) struct Directory {
 	pub groups: Vec<Group>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub provisioned: Vec<Provisioned>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub pending: Vec<AccessRequest>,
 	// Derived grants must never be saved as direct memberships.
 	#[serde(skip)]
 	pub resolved: Option<Vec<Binding>>,
@@ -208,7 +210,20 @@ pub(crate) enum Role {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccessRequest {
+	pub id: String,
+	pub invitation: bool,
+	pub creator: Option<String>,
+	pub binding: Binding,
+	pub hours: Option<u32>,
+	pub deadline: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Binding {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub expires_at: Option<i64>,
 	pub scope: TenantScope,
 	pub role: Role,
 	pub allowed_models: Vec<String>,
@@ -408,10 +423,15 @@ impl Directory {
 						};
 						self.inherited.insert(scope.clone());
 						let b = effective.entry(scope.clone()).or_insert_with(|| Binding {
+							expires_at: None,
 							scope,
 							role: grant.role,
 							allowed_models: Vec::new(),
 						});
+						ensure!(
+							b.expires_at.is_none(),
+							"Remove the temporary membership before adding a group grant"
+						);
 						if grant.role.rank() > b.role.rank() {
 							b.role = grant.role;
 						}
@@ -449,10 +469,14 @@ impl Directory {
 			} else {
 				&binding.allowed_models
 			};
+			let mut user = json!({"id":scope.user,"allowedModels":allowed});
+			if let Some(deadline) = binding.expires_at {
+				user["expiresAt"] = json!(deadline);
+			}
 			members
 				.entry((&scope.organization, &scope.workspace))
 				.or_default()
-				.push(json!({"id":scope.user, "allowedModels":allowed}));
+				.push(user);
 		}
 		let mut workspaces: HashMap<_, Vec<Value>> = HashMap::new();
 		for w in &self.workspaces {

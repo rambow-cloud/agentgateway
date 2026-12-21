@@ -372,6 +372,26 @@ ui:
         assert not get()["provisioned"]
         print("Scoped SCIM provisioning, role preservation, retries and deactivation verified")
 
+        proposal = dict(scope=scope("dev"), role="developer", allowedModels=["team/fast"])
+        write("proposeAccess", user="owner", invitation=True, binding=proposal, hours=8)
+        invitation = get("dev")["pending"][0]["id"]
+        write("decideAccess", user="owner", id=invitation, accept=True, status=403)
+        write("decideAccess", user="dev", id=invitation, accept=True)
+        assert get("dev")["bindings"][0]["expiresAt"] > time.time()
+        write("decideAccess", user="dev", id=invitation, accept=True, status=403)
+        temporary = write("issueKey", user="dev", scope=scope("dev"), name="short")
+        assert w.models(temporary["key"]) == ["team/fast"]
+        write("removeBinding", user="owner", scope=scope("dev"))
+        w.models(temporary["key"], 401)
+        write("proposeAccess", user="dev", invitation=False, binding=proposal)
+        application = get("owner")["pending"][0]["id"]
+        write("decideAccess", user="dev", id=application, accept=True, status=403)
+        write("decideAccess", user="other", id=application, accept=True, status=403)
+        write("decideAccess", user="owner", id=application, accept=True)
+        assert get("dev")["bindings"] == [proposal]
+        write("removeBinding", user="owner", scope=scope("dev"))
+        print("Membership invitations, independent approval and key recovery verified")
+
         bind("owner", "developer", status=403)
         bind("owner", "developer", by="platform-admin")
         assert scope("owner") not in get("owner")["permissions"]["editBindings"]

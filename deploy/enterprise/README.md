@@ -177,3 +177,9 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
 4. 调岗时通过 PUT 更新 `/Groups/{id}` 的完整成员，或通过 PATCH 增删 members。离职时向 `/Users/{id}` 发送 PATCH，内容为 `{"Operations":[{"op":"replace","path":"active","value":false}]}`。该组织的成员关系和工作空间角色会移除，关联数据库密钥同步撤销。重新启用后需要重新分组。其他组织、外部会话及集群授权需独立处理。
 
 接口实现 SCIM 2.0 常用子集。支持用户和组的列表、单项读取、创建、替换、删除，支持 active、displayName 和 members 的常用 PATCH 操作。增删组成员时使用 path 为 members 或成员过滤表达式，add 不支持省略 path。SCIM active 表示组织成员资格，平台停用独立生效，修改姓名不会恢复登录。列表支持 startIndex、count 和 userName、displayName、externalId、id 的字符串 eq 查询。重复创建返回 409，重试前查询现有记录。写入可带最近读取的 If-Match 弱 ETag，目录版本变化时重新读取。暂不支持批处理、嵌套组及完整的服务发现。Gateway API 模式仍在集群身份源配置同步，不能通过该接口变更 Kubernetes RBAC。
+
+## 成员邀请与临时授权
+
+在 **Workspaces → Invite** 填写收件人的身份 subject。平台管理员可以邀请新成员，组织管理员可邀请本组织已有人员。收件人用同一身份登录，在 **Requests** 核对角色、模型和时长后接受。邀请只在站内显示，不发送邮件。组织成员也可以在 **Requests → Request access** 输入组织和工作空间 ID 发起申请，等待另一位组织或平台管理员审批。七天未处理的邀请和申请自动失效。
+
+适用于尚未在目标工作空间获得角色的用户。选择 1 到 2160 小时的临时授权或留空授予长期访问。临时授权不与其他组授权叠加。所有副本需保持时钟同步。到期后，管理请求及个人密钥认证均检查时间，无需等待配置重载。已经开始的请求不会被中断。管理员在 **Memberships** 移除临时记录时会一并删除相关数据库密钥。重新授权前先清理已到期的记录。

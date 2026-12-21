@@ -4,6 +4,7 @@ import {
 	Button,
 	Form,
 	Input,
+	InputNumber,
 	Modal,
 	Select,
 	Space,
@@ -16,6 +17,7 @@ import { Plus, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 
 import {
+	type AccessRequest,
 	type Binding,
 	type Change,
 	changeDirectory,
@@ -37,6 +39,8 @@ import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
 const lifecycle = { suspendUser: 'Suspend', resumeUser: 'Resume', offboardUser: 'Offboard' };
 type Editor =
+	| { kind: 'proposal'; place?: Place }
+	| { kind: 'decision'; request: AccessRequest; accept: boolean }
 	| { kind: 'group'; organization: string; value?: Group }
 	| { kind: 'onboard' }
 	| { kind: 'lifecycle'; action: keyof typeof lifecycle; id: string }
@@ -373,6 +377,11 @@ function DirectoryPage({
 																	Add member
 																</Button>
 															)}
+															{manage && (
+																<Button onClick={() => open({ kind: 'proposal', place })}>
+																	Invite
+																</Button>
+															)}
 															{manage &&
 																edit({ kind: 'workspace', organization: w.organization, value: w })}
 															{manage &&
@@ -525,6 +534,74 @@ function DirectoryPage({
 							)
 						},
 						{
+							key: 'requests',
+							label: 'Requests',
+							children: (
+								<>
+									{writable && access.subject && (
+										<Button onClick={() => open({ kind: 'proposal' })}>Request access</Button>
+									)}
+									<Table
+										rowKey="id"
+										scroll={{ x: true }}
+										dataSource={(data.pending ?? []).filter(
+											r =>
+												matches(r.binding.scope.organization) ||
+												r.binding.scope.user === access.subject
+										)}
+										locale={{ emptyText: 'No pending invitations or access requests.' }}
+										columns={[
+											{
+												title: 'Type',
+												render: (_, r) => (r.invitation ? 'Invitation' : 'Request')
+											},
+											{ title: 'Membership', render: (_, r) => scopeName(r.binding.scope) },
+											{ title: 'Role', render: (_, r) => roles[r.binding.role] },
+											{ title: 'Models', render: (_, r) => models(r.binding.allowedModels) },
+											{
+												title: 'Duration',
+												render: (_, r) => (r.hours ? r.hours + ' h' : 'Permanent')
+											},
+											{
+												title: 'Respond by',
+												render: (_, r) => new Date(r.deadline * 1000).toLocaleString()
+											},
+											{
+												render: (_, r) => {
+													const own = r.binding.scope.user === access.subject;
+													return (
+														writable && (
+															<Space>
+																{((r.invitation && own) ||
+																	(!r.invitation &&
+																		!own &&
+																		managedOrgs.has(r.binding.scope.organization))) && (
+																	<Button
+																		onClick={() =>
+																			open({ kind: 'decision', request: r, accept: true })
+																		}
+																	>
+																		{r.invitation ? 'Accept' : 'Approve'}
+																	</Button>
+																)}
+																<Button
+																	onClick={() =>
+																		open({ kind: 'decision', request: r, accept: false })
+																	}
+																>
+																	{own === r.invitation ? 'Decline' : 'Withdraw'}
+																</Button>
+															</Space>
+														)
+													);
+												}
+											}
+										]}
+									/>
+								</>
+							)
+						},
+						{
 							key: 'memberships',
 							label: 'Memberships',
 							children: (
@@ -553,6 +630,17 @@ function DirectoryPage({
 										},
 										{ title: 'Requested models', dataIndex: 'allowedModels', render: models },
 										{
+											title: 'Expires',
+											render: (_, b) =>
+												b.expiresAt ? (
+													<Tag color={b.expiresAt * 1000 <= Date.now() ? 'red' : 'blue'}>
+														{new Date(b.expiresAt * 1000).toLocaleString()}
+													</Tag>
+												) : (
+													'—'
+												)
+										},
+										{
 											render: (_, b) => {
 												const own = direct.get(scopeId(b.scope));
 												const manage = own && editable.has(scopeId(b.scope));
@@ -564,7 +652,9 @@ function DirectoryPage({
 																	Issue key
 																</Button>
 															)}
-															{manage && edit({ kind: 'membership', place: b.scope, value: own })}
+															{manage &&
+																!b.expiresAt &&
+																edit({ kind: 'membership', place: b.scope, value: own })}
 															{manage &&
 																remove(scopeName(b.scope), {
 																	action: 'removeBinding',
@@ -678,6 +768,9 @@ function placeLabel(org: string, workspace: string) {
 }
 
 type Fields = {
+	hours?: number;
+	organization: string;
+	workspace: string;
 	kind: Group['kind'];
 	grants?: Group['grants'];
 	parent?: string;
@@ -735,20 +828,45 @@ function AccessEditor({
 			: []
 	);
 	const title =
-		e.kind === 'onboard'
-			? 'Onboard people'
-			: e.kind === 'lifecycle'
-				? `${lifecycle[e.action]} user`
-				: e.kind === 'remove'
-					? e.change.action === 'revokeKey'
-						? 'Revoke key'
-						: 'Remove'
-					: e.kind === 'key'
-						? 'Issue key'
-						: (existing ? 'Edit ' : 'Add ') + e.kind;
+		e.kind === 'proposal'
+			? e.place
+				? 'Invite member'
+				: 'Request access'
+			: e.kind === 'decision'
+				? e.accept
+					? 'Confirm grant'
+					: 'Close request'
+				: e.kind === 'onboard'
+					? 'Onboard people'
+					: e.kind === 'lifecycle'
+						? `${lifecycle[e.action]} user`
+						: e.kind === 'remove'
+							? e.change.action === 'revokeKey'
+								? 'Revoke key'
+								: 'Remove'
+							: e.kind === 'key'
+								? 'Issue key'
+								: (existing ? 'Edit ' : 'Add ') + e.kind;
 	const submit = (fields: Fields) => {
 		const { name, id, allowedModels = [], admins = [], members = [], user, role } = fields;
 		switch (e.kind) {
+			case 'decision':
+				return save({ action: 'decideAccess', id: e.request.id, accept: e.accept });
+			case 'proposal': {
+				const scope = e.place
+					? { ...e.place, user }
+					: {
+							organization: fields.organization,
+							workspace: fields.workspace,
+							user: data.principal.subject ?? ''
+						};
+				return save({
+					action: 'proposeAccess',
+					invitation: !!e.place,
+					binding: { scope, role, allowedModels },
+					hours: fields.hours ?? undefined
+				});
+			}
 			case 'lifecycle':
 				return save({ action: e.action, id: e.id });
 			case 'onboard': {
@@ -809,7 +927,7 @@ function AccessEditor({
 		}
 	};
 	const initial =
-		e.kind === 'onboard'
+		e.kind === 'onboard' || e.kind === 'proposal'
 			? { role: 'viewer' as const }
 			: e.kind === 'membership'
 				? {
@@ -854,6 +972,48 @@ function AccessEditor({
 				onFinish={submit}
 				disabled={saving}
 			>
+				{e.kind === 'proposal' && (
+					<>
+						{e.place ? (
+							<>
+								<p>{placeLabel(e.place.organization, e.place.workspace)}</p>
+								<Form.Item name="user" label="Recipient subject" rules={required}>
+									<Input maxLength={256} />
+								</Form.Item>
+							</>
+						) : (
+							<>
+								<Form.Item name="organization" label="Organization ID" rules={required}>
+									<Input />
+								</Form.Item>
+								<Form.Item name="workspace" label="Workspace ID" rules={required}>
+									<Input />
+								</Form.Item>
+							</>
+						)}
+						<Form.Item name="role" label="Management role" rules={required}>
+							<Select options={Object.entries(roles).map(([value, label]) => ({ value, label }))} />
+						</Form.Item>
+						<Form.Item
+							name="hours"
+							label="Duration in hours"
+							extra="Leave empty for permanent access. Pending requests expire after seven days."
+							rules={[{ type: 'integer', min: 1, max: 2160 }]}
+						>
+							<InputNumber min={1} max={2160} precision={0} />
+						</Form.Item>
+					</>
+				)}
+				{e.kind === 'decision' && (
+					<>
+						<p>{scopeName(e.request.binding.scope)}</p>
+						<p>
+							{roles[e.request.binding.role]} ·{' '}
+							{e.request.hours ? e.request.hours + ' h' : 'Permanent'} ·{' '}
+							{models(e.request.binding.allowedModels)}
+						</p>
+					</>
+				)}
 				{e.kind === 'lifecycle' && (
 					<>
 						<Typography.Paragraph>
@@ -970,7 +1130,9 @@ function AccessEditor({
 						<Input disabled={existing} maxLength={256} />
 					</Form.Item>
 				)}
-				{e.kind !== 'membership' &&
+				{e.kind !== 'proposal' &&
+					e.kind !== 'decision' &&
+					e.kind !== 'membership' &&
 					e.kind !== 'remove' &&
 					e.kind !== 'onboard' &&
 					e.kind !== 'lifecycle' && (
@@ -1125,7 +1287,8 @@ function AccessEditor({
 						</Form.Item>
 					</>
 				)}
-				{(e.kind === 'organization' ||
+				{(e.kind === 'proposal' ||
+					e.kind === 'organization' ||
 					e.kind === 'workspace' ||
 					e.kind === 'membership' ||
 					e.kind === 'onboard') && (
@@ -1133,7 +1296,7 @@ function AccessEditor({
 						name="allowedModels"
 						label="Allowed models"
 						extra={
-							e.kind === 'membership' || e.kind === 'onboard'
+							e.kind === 'proposal' || e.kind === 'membership' || e.kind === 'onboard'
 								? 'Enter exact names. Organization and workspace limits apply. Empty grants no additional models.'
 								: 'Enter model names or patterns such as team/*. Empty denies access.'
 						}

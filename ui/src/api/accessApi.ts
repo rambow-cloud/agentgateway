@@ -23,7 +23,16 @@ export interface Scope extends Place {
 	user: string;
 }
 export type Role = 'workspaceAdmin' | 'developer' | 'viewer';
+export interface AccessRequest {
+	id: string;
+	invitation: boolean;
+	creator: string | null;
+	binding: Binding;
+	hours: number | null;
+	deadline: number;
+}
 export interface Binding {
+	expiresAt?: number;
 	scope: Scope;
 	role: Role;
 	allowedModels: string[];
@@ -45,6 +54,7 @@ export interface Directory {
 	directBindings?: Binding[];
 	inherited?: Scope[];
 	groups?: Group[];
+	pending?: AccessRequest[];
 	provisioned?: { organization: string; id: string; subject: string | null }[];
 	keys: { id: string; name: string; scope: Scope; revoke?: boolean; activity?: boolean }[];
 	permissions: {
@@ -57,6 +67,8 @@ export interface Directory {
 }
 
 export type Change =
+	| { action: 'proposeAccess'; binding: Binding; invitation: boolean; hours?: number }
+	| { action: 'decideAccess'; id: string; accept: boolean }
 	| { action: 'saveGroup'; value: Group }
 	| { action: 'removeGroup'; organization: string; id: string }
 	| { action: 'saveUser'; value: User }
