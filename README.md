@@ -49,7 +49,7 @@
 
 ## 企业版部署
 
-[中文部署与人员管理](deploy/enterprise/README.md) · [Gateway API 与 Operator](deploy/enterprise/KUBERNETES.md)
+[中文部署与人员管理](deploy/enterprise/README.md) · [Gateway API 与 Operator](deploy/enterprise/KUBERNETES.md) · [压测与上线验收](deploy/enterprise/ACCEPTANCE.md)
 
 ## Key Features
 

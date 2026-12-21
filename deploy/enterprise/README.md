@@ -32,12 +32,12 @@ deploy/enterprise/images.sh build
 | local/agentgateway-controller:local-dev | 原生 Gateway API 控制器 |
 | local/agentgateway-enterprise:local-dev | 企业 CRD 调谐和 Kubernetes 管理 UI |
 
-[Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。在已审核的 main 提交上创建新标签。例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
+[Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。选取已审核并通过测试的 dev 提交创建新标签。打标签不会把 dev 合入 main。例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
 
 ```bash
-git switch main
-git pull --ff-only
-git tag enterprise-v1.0.0
+git fetch origin dev
+git log -1 origin/dev
+git tag enterprise-v1.0.0 origin/dev
 git push origin refs/tags/enterprise-v1.0.0
 ```
 
@@ -107,7 +107,7 @@ unset CLIENT_KEY
 - **Suspend** 禁止访问管理 API、创建或修改个人密钥，并使该用户在所有组织的模型列表为空。已发密钥和角色保留。已加载旧配置的断连副本可能继续服务，紧急撤权还需要在入口隔离流量。
 - **Resume** 解冻账号，保留的授权立即重新生效。恢复之前复查角色、密钥和 IdP 组。
 - **Offboard** 核对组织、工作空间和密钥数量，输入准确 sub 确认。一次事务撤销所有数据库个人密钥、组织管理员和成员资格、工作空间绑定，保留停用档案和审计。恢复该档案不会还原删除的密钥和授权。YAML 声明的密钥须先从所有副本的基线移除，否则配置验证会阻止离职。
-- **离职清单** 还应在 IdP 禁用账号并撤销会话，检查独立 HTTP/MCP 流量策略、组授权、外部供应商密钥和 Kubernetes RBAC。数据库目录无法替代这些外部操作。在 Audit log 核对目标、结果和版本，批量入职按人记录并共享请求 ID。确认各副本 appliedDatabaseGeneration 一致，在每个入口验证旧钥返回 401。
+- **离职清单** 还应在 IdP 禁用账号并撤销会话，检查独立 HTTP/MCP 流量策略、组授权、外部供应商密钥和 Kubernetes RBAC。完成后在 **Access reviews → Offboarding** 逐项确认身份源和会话、Kubernetes RBAC、独立流量策略和密钥。确认只记录人工核验结果。三项全部确认后才能执行 Resume，确认本身不会解冻账号。在 Audit log 核对目标、结果和版本，批量入职按人记录并共享请求 ID。确认各副本 appliedDatabaseGeneration 一致，在每个入口验证旧钥返回 401。
 
 ### 自动验收和持久化
 
@@ -185,19 +185,27 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
 
 适用于尚未在目标工作空间获得角色的用户。选择 1 到 2160 小时的临时授权或留空授予长期访问。临时授权不与其他组授权叠加。所有副本需保持时钟同步。到期后，管理请求及个人密钥认证均检查时间，无需等待配置重载。已经开始的请求不会被中断。管理员在 **Memberships** 移除临时记录时会一并删除相关数据库密钥。重新授权前先清理已到期的记录。
 
-### Access reviews and offboarding
+## 定期复核
 
-Under **Organizations & access → Access reviews**, an organization or platform admin reviews
-other users’ workspace grants. Unreviewed grants and reviews at least 90 days old are marked
-**Due**. A role, model grant, model ceiling or expiry change clears the prior review.
-The due date is advisory. **Revoke** removes the direct assignment, blocks current group
-inheritance for that workspace and deletes its database keys in one transaction. The block
-ends when the last source disappears or an admin restores inheritance. Issue fresh keys
-after restoration. Remove file-managed keys in the source configuration before revocation.
+组织或平台管理员在 **Organizations & access → Access reviews** 复核其他成员的工作空间权限。首次复核或距上次复核满 90 天的授权标记为 **Due**。到期提醒不会自动撤权。角色、模型列表、组织或工作空间的模型上限、授权有效期发生变化时，需要重新复核。
 
-Platform admins use **Users → Offboard** to suspend the subject, remove internal assignments
-and revoke database keys across organizations. In **Access reviews**, confirm external cleanup
-after disabling the IdP account and sessions, removing Kubernetes role bindings and revoking
-independently managed credentials and traffic policies (including Operator resources).
-These are manual attestations recorded in the audit log. Complete all three before resuming
-an account. Completion itself never restores access.
+- **Keep** 保留当前授权，记录复核人和时间。
+- **Revoke** 在同一事务内移除直接授权，阻断该工作空间当前的组继承，并删除关联的数据库密钥。文件管理的密钥需先从配置移除。
+- **Restore inheritance** 允许重新继承。所有继承来源消失时阻断记录也会清除。旧密钥不会恢复，请重新签发。
+
+## 个人预算和报表
+
+先在各副本按[计量配置](../../examples/standalone-rbac/README.md#shared-metering-and-statements)设置独立 outbox、网关标识和价格版本。在所有副本的 `config.metering.budgets` 添加相同规则。以下示例为组织 a 的 alice 在 eng 中的所有个人密钥设置共享月度预算 10 万 tokens。
+
+```yaml
+- name: monthly
+  subject: {organization: a, workspace: eng, user: alice}
+  limit: {unit: Tokens, amount: 100000}
+  reserve: 2048
+  timeZone: Asia/Shanghai
+  onBudgetExceeded: Block
+```
+
+使用登录 subject。省略 workspace 时，组织内所有工作空间共享这个人的额度。匹配的组织、工作空间和个人预算同时预留。每次请求需要有 2048 tokens 可用额度，否则返回 429。实际消耗可能超过预留量，超额会影响后续请求准入。平台管理员可在 **Usage & statements → Reconciliation** 选择 **User**，查看用量、供应商成本和分摊金额，在 **Budgets** 查看各用户的已用量、上限、预留和超额，在明细和 CSV 核对工作空间与用户。
+
+Gateway API 使用[命名空间中的预算与角色绑定](../../examples/kubernetes-enterprise/README.md)。个人预算的 scope 设为 User，同一用户的不同 virtualKey 填写相同 user。首次升级到含 0003 的版本前必须排空旧写入、备份数据库和各独立队列，再一起升级，详见[迁移步骤](../../examples/standalone-rbac/OPERATIONS.md#personal-budgets-and-allocation)。上线前按[压测与生产验收清单](ACCEPTANCE.md)核对结果。
