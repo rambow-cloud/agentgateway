@@ -152,3 +152,13 @@ docker compose --env-file .env.external -f compose.external.yaml logs --tail 50 
 | 旧钥仍能调用 | 检查实例同步、投影文件、数据库版本与入口负载均衡。先摘除失联副本 |
 
 升级前记录镜像摘要，备份 PostgreSQL、YAML、密钥版本和独立审计检查点。在隔离副本验证新镜像和撤权后再切换。回退前确认旧版理解当前目录格式及停用语义。含有 suspended 字段的目录与本次改动之前的严格反序列化版本不兼容。禁止为回退直接删除该字段或把失去停用能力的旧版投入服务。详见[灾备手册](../../examples/standalone-rbac/OPERATIONS.md)。
+
+## 部门与用户组
+
+在 **Organizations** 中先把用户加入组织，再用 **Add group** 创建部门或用户组。部门可作为父级，最多 32 层。用户组可挂到部门下，成员可以同时属于多个组。只有平台或该组织的管理员能读取和维护完整名单。组织管理员无法通过移动部门给自己新增权限。
+
+例如为研发部添加工作空间 engineering 的 Developer 角色，指定模型 team/fast，再将应用组挂到研发部下。在 **Departments & groups** 展开研发部，将组织成员加入应用组。成员可以在 **Memberships** 查看生效角色并签发个人密钥。
+
+直接授权和各级继承授权取最高管理角色，模型取明确授权的并集，再受组织和工作空间上限约束。管理角色本身不授予模型。编辑成员只修改直接授权。删除部门前先移动其子级。移出最后一个授权来源会在同一次数据库提交中撤销对应工作空间的个人密钥。文件中定义的密钥需要先由部署管理员移除。停用保留组关系，离职清理所有组关系。
+
+Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿用命名空间、Kubernetes RoleBinding 和 EnterpriseAgentgatewayRBACPolicy，管理访问通过企业 IdP 的组映射。上述人员目录不会自动向集群发放管理权限或流量密钥。

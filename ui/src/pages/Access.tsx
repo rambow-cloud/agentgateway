@@ -20,6 +20,7 @@ import {
 	type Change,
 	changeDirectory,
 	type Directory,
+	type Group,
 	getDirectory,
 	getKeyActivity,
 	type Organization,
@@ -36,6 +37,7 @@ import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
 const lifecycle = { suspendUser: 'Suspend', resumeUser: 'Resume', offboardUser: 'Offboard' };
 type Editor =
+	| { kind: 'group'; organization: string; value?: Group }
 	| { kind: 'onboard' }
 	| { kind: 'lifecycle'; action: keyof typeof lifecycle; id: string }
 	| { kind: 'user'; value?: User }
@@ -66,6 +68,21 @@ const option = (u: User) => ({
 	label: u.name === u.id ? u.id : `${u.name} (${u.id})`,
 	value: u.id
 });
+
+function groupTree(groups: Group[]) {
+	type Row = Group & { children?: Row[] };
+	const key = (org: string, id: string) => JSON.stringify([org, id]);
+	const rows = new Map<string, Row>(groups.map(g => [key(g.organization, g.id), { ...g }]));
+	const roots: Row[] = [];
+	for (const g of rows.values()) {
+		const parent = g.parent && rows.get(key(g.organization, g.parent));
+		if (parent) {
+			parent.children ??= [];
+			parent.children.push(g);
+		} else roots.push(g);
+	}
+	return roots;
+}
 
 export function AccessPage() {
 	const runtime = useRuntimeInfo({ watchAccess: true });
@@ -139,6 +156,7 @@ function DirectoryPage({
 	const managedOrgs = new Set(p.manageWorkspaces);
 	const managedPlaces = new Set(p.manageMembers.map(placeId));
 	const editable = new Set(p.editBindings.map(scopeId));
+	const direct = new Map((data.directBindings ?? data.bindings).map(b => [scopeId(b.scope), b]));
 	const issuable = new Set(p.issueKeys.map(scopeId));
 	const counts = new Map<string, number>();
 	for (const w of data.workspaces)
@@ -301,6 +319,11 @@ function DirectoryPage({
 																Add workspace
 															</Button>
 														)}
+														{managedOrgs.has(o.id) && (
+															<Button onClick={() => open({ kind: 'group', organization: o.id })}>
+																Add group
+															</Button>
+														)}
 														{platform && edit({ kind: 'organization', value: o })}
 														{platform && remove(o.id, { action: 'removeOrganization', id: o.id })}
 													</Space>
@@ -426,6 +449,56 @@ function DirectoryPage({
 							)
 						},
 						{
+							key: 'groups',
+							label: 'Departments & groups',
+							children: (
+								<Table
+									rowKey={g => JSON.stringify([g.organization, g.id])}
+									scroll={{ x: true }}
+									dataSource={groupTree((data.groups ?? []).filter(g => matches(g.organization)))}
+									locale={{
+										emptyText: managedOrgs.size
+											? 'Add a department or a group from Organizations.'
+											: 'Only organization administrators can view groups.'
+									}}
+									columns={[
+										{
+											title: 'Department / group',
+											render: (_, g) => (
+												<>
+													<strong>{g.name}</strong> · {g.id} <Tag>{g.kind}</Tag>
+												</>
+											)
+										},
+										{ title: 'Organization', dataIndex: 'organization' },
+										{ title: 'Direct members', render: (_, g) => g.members.join(', ') || 'None' },
+										{
+											title: 'Workspace grants',
+											render: (_, g) =>
+												g.grants.map(a => (
+													<div key={a.workspace}>
+														{a.workspace} · {roles[a.role]} {models(a.allowedModels)}
+													</div>
+												))
+										},
+										{
+											render: (_, g) =>
+												writable && (
+													<Space>
+														{edit({ kind: 'group', organization: g.organization, value: g })}
+														{remove(g.name, {
+															action: 'removeGroup',
+															organization: g.organization,
+															id: g.id
+														})}
+													</Space>
+												)
+										}
+									]}
+								/>
+							)
+						},
+						{
 							key: 'memberships',
 							label: 'Memberships',
 							children: (
@@ -439,11 +512,19 @@ function DirectoryPage({
 											title: 'Organization / workspace / user',
 											render: (_, b) => scopeName(b.scope)
 										},
-										{ title: 'Role', render: (_, b) => roles[b.role] },
+										{
+											title: 'Effective role',
+											render: (_, b) => (
+												<>
+													{roles[b.role]} {!direct.has(scopeId(b.scope)) && <Tag>Inherited</Tag>}
+												</>
+											)
+										},
 										{ title: 'Requested models', dataIndex: 'allowedModels', render: models },
 										{
 											render: (_, b) => {
-												const manage = editable.has(scopeId(b.scope));
+												const own = direct.get(scopeId(b.scope));
+												const manage = own && editable.has(scopeId(b.scope));
 												return (
 													writable && (
 														<Space wrap>
@@ -452,7 +533,7 @@ function DirectoryPage({
 																	Issue key
 																</Button>
 															)}
-															{manage && edit({ kind: 'membership', place: b.scope, value: b })}
+															{manage && edit({ kind: 'membership', place: b.scope, value: own })}
 															{manage &&
 																remove(scopeName(b.scope), {
 																	action: 'removeBinding',
@@ -566,6 +647,9 @@ function placeLabel(org: string, workspace: string) {
 }
 
 type Fields = {
+	kind: Group['kind'];
+	grants?: Group['grants'];
+	parent?: string;
 	people: string;
 	destination: string;
 	name: string;
@@ -599,12 +683,16 @@ function AccessEditor({
 		e.kind === 'membership'
 			? data.organizations.find(o => o.id === e.place.organization)
 			: undefined;
+	const groupOrg =
+		e.kind === 'group' ? data.organizations.find(o => o.id === e.organization) : undefined;
 	const manage = org && data.permissions.manageWorkspaces.includes(org.id);
 	const users = data.users.map(option);
 	const eligible = new Set([...(org?.members ?? []), ...(org?.admins ?? [])]);
 	const assigned = new Set(
 		e.kind === 'membership'
-			? data.bindings.filter(b => samePlace(b.scope, e.place)).map(b => b.scope.user)
+			? (data.directBindings ?? data.bindings)
+					.filter(b => samePlace(b.scope, e.place))
+					.map(b => b.scope.user)
 			: []
 	);
 	const title =
@@ -638,6 +726,19 @@ function AccessEditor({
 					allowedModels
 				});
 			}
+			case 'group':
+				return save({
+					action: 'saveGroup',
+					value: {
+						organization: e.organization,
+						id,
+						name,
+						kind: fields.kind,
+						parent: fields.parent,
+						members,
+						grants: (fields.grants ?? []).map(g => ({ ...g, allowedModels: g.allowedModels ?? [] }))
+					}
+				});
 			case 'user':
 				return save({ action: 'saveUser', value: { id, name } });
 			case 'organization':
@@ -670,9 +771,11 @@ function AccessEditor({
 						allowedModels: e.value?.allowedModels,
 						user: e.value?.scope.user
 					}
-				: 'value' in e
-					? e.value
-					: {};
+				: e.kind === 'group'
+					? (e.value ?? { kind: 'department' as const })
+					: 'value' in e
+						? e.value
+						: {};
 	return (
 		<Modal
 			open
@@ -786,7 +889,10 @@ function AccessEditor({
 				)}
 				{e.kind === 'key' && <p>{scopeName(e.scope)}</p>}
 				{e.kind === 'workspace' && <p>Organization · {e.organization}</p>}
-				{(e.kind === 'user' || e.kind === 'organization' || e.kind === 'workspace') && (
+				{(e.kind === 'user' ||
+					e.kind === 'organization' ||
+					e.kind === 'group' ||
+					e.kind === 'workspace') && (
 					<Form.Item
 						name="id"
 						label={e.kind === 'user' ? 'Identity subject (sub)' : 'ID'}
@@ -799,7 +905,7 @@ function AccessEditor({
 											? data.users.some(u => u.id === id)
 											: e.kind === 'organization'
 												? data.organizations.some(o => o.id === id)
-												: data.workspaces.some(
+												: (e.kind === 'group' ? (data.groups ?? []) : data.workspaces).some(
 														w => w.organization === e.organization && w.id === id
 													);
 									return !existing && duplicate
@@ -820,6 +926,87 @@ function AccessEditor({
 							<Input maxLength={e.kind === 'key' ? 128 : 256} />
 						</Form.Item>
 					)}
+				{e.kind === 'group' && groupOrg && (
+					<>
+						<Form.Item name="kind" label="Type" rules={required}>
+							<Select
+								options={[
+									{ value: 'department', label: 'Department' },
+									{ value: 'group', label: 'Group' }
+								]}
+							/>
+						</Form.Item>
+						<Form.Item
+							name="parent"
+							label="Parent department"
+							extra="Members inherit workspace roles and model grants from every parent."
+						>
+							<Select
+								allowClear
+								options={(data.groups ?? [])
+									.filter(
+										g =>
+											g.kind === 'department' &&
+											g.organization === e.organization &&
+											g.id !== e.value?.id
+									)
+									.map(option)}
+							/>
+						</Form.Item>
+						<Form.Item name="members" label="Direct members">
+							<Select
+								mode="multiple"
+								options={users.filter(
+									u => groupOrg.members.includes(u.value) || groupOrg.admins.includes(u.value)
+								)}
+							/>
+						</Form.Item>
+						<Form.List name="grants">
+							{(items, { add, remove }) => (
+								<>
+									{items.map(({ key, name }) => (
+										<div key={key}>
+											<Space align="start">
+												<Form.Item name={[name, 'workspace']} label="Workspace" rules={required}>
+													<Select
+														style={{ minWidth: 170 }}
+														options={data.workspaces
+															.filter(w => w.organization === e.organization)
+															.map(option)}
+													/>
+												</Form.Item>
+												<Form.Item name={[name, 'role']} label="Management role" rules={required}>
+													<Select
+														style={{ minWidth: 160 }}
+														options={Object.entries(roles).map(([value, label]) => ({
+															value,
+															label
+														}))}
+													/>
+												</Form.Item>
+												<Button type="link" danger onClick={() => remove(name)}>
+													Remove
+												</Button>
+											</Space>
+											<Form.Item name={[name, 'allowedModels']} label="Exact model names">
+												<Select mode="tags" tokenSeparators={[',']} />
+											</Form.Item>
+										</div>
+									))}
+									<Button onClick={() => add({ role: 'viewer', allowedModels: [] })}>
+										Add workspace grant
+									</Button>
+								</>
+							)}
+						</Form.List>
+					</>
+				)}
+				{(e.kind === 'group' || (e.kind === 'remove' && e.change.action === 'removeGroup')) && (
+					<p>
+						Removing the last grant for a workspace permanently revokes that member’s database keys
+						in it.
+					</p>
+				)}
 				{e.kind === 'organization' && (
 					<>
 						<Form.Item name="admins" label="Organization administrators">
