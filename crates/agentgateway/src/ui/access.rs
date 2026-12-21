@@ -2,7 +2,7 @@
 use super::*;
 use crate::config_store::{self, ConfigResourceKind as Kind};
 use crate::http::apikey::TenantScope;
-use crate::rbac::{Binding, Directory, ManagementRbac, Organization, Role, User, Workspace};
+use crate::rbac::{Binding, Directory, Group, ManagementRbac, Organization, Role, User, Workspace};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
@@ -105,7 +105,7 @@ impl Principal {
 	fn can_read_activity(&self, dir: &Directory, scope: &TenantScope) -> bool {
 		(self.own_logs || self.own_budgets)
 			&& self.is(&scope.user)
-			&& dir.bindings.iter().any(|b| b.scope == *scope)
+			&& dir.effective().iter().any(|b| b.scope == *scope)
 	}
 	fn is(&self, id: &str) -> bool {
 		self.subject.as_deref() == Some(id)
@@ -124,7 +124,7 @@ impl Principal {
 				p.organizations.insert(o.id.as_str());
 			}
 		}
-		for b in &dir.bindings {
+		for b in dir.effective() {
 			let s = &b.scope;
 			if self.is(&s.user) && b.role == Role::WorkspaceAdmin {
 				p.workspaces
@@ -151,10 +151,19 @@ impl Principal {
 		let mut places = HashSet::new();
 		let mut orgs = HashSet::new();
 		let mut subjects = HashSet::new();
+		let direct: Vec<_> = dir
+			.bindings
+			.iter()
+			.filter(|b| {
+				self.is(&b.scope.user) || p.space_admin(&b.scope.organization, &b.scope.workspace)
+			})
+			.collect();
+		let direct_scopes: HashSet<_> = direct.iter().map(|b| &b.scope).collect();
+		let mut inherited = Vec::new();
 		let mut editable = Vec::new();
 		let mut issuable = Vec::new();
 		let mut bindings = Vec::new();
-		for b in &dir.bindings {
+		for b in dir.effective() {
 			let s = &b.scope;
 			if !self.is(&s.user) && !p.space_admin(&s.organization, &s.workspace) {
 				continue;
@@ -162,7 +171,10 @@ impl Principal {
 			places.insert((s.organization.as_str(), s.workspace.as_str()));
 			subjects.insert(s.user.as_str());
 			bindings.push(b);
-			if p.can_manage(b) {
+			if dir.inherited.contains(s) {
+				inherited.push(s);
+			}
+			if p.can_manage(b) && direct_scopes.contains(s) {
 				editable.push(s);
 			}
 			if allow_issuance && p.can_issue(s) {
@@ -229,6 +241,8 @@ impl Principal {
 				"principal": self,
 				"generation":generation, "organizations":organizations, "workspaces":workspaces,
 				"users":users, "bindings":bindings, "keys":keys,
+				"directBindings":direct,"inherited":inherited,
+				"groups":dir.groups.iter().filter(|g|p.org_admin(&g.organization)).collect::<Vec<_>>(),
 				"permissions":{
 						"manageOrganizations":self.platform_admin,
 						"manageWorkspaces":managed_orgs, "manageMembers":managed,
@@ -278,7 +292,7 @@ fn check_workspace_change(
 	if who.platform_admin {
 		return Ok(());
 	}
-	let Some(own) = dir.bindings.iter().find(|b| {
+	let Some(own) = dir.effective().iter().find(|b| {
 		b.scope.organization == next.organization
 			&& b.scope.workspace == next.id
 			&& who.is(&b.scope.user)
@@ -325,6 +339,13 @@ fn issuance_enabled(app: &App) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Change {
+	SaveGroup {
+		value: Group,
+	},
+	RemoveGroup {
+		organization: String,
+		id: String,
+	},
 	SaveOrganization {
 		value: Organization,
 	},
@@ -381,6 +402,12 @@ impl Change {
 	fn audit(&self) {
 		use Change::*;
 		match self {
+			SaveGroup { value } => {
+				audit::target("saveGroup", "group", &value.id, &value.organization, "")
+			},
+			RemoveGroup { organization, id } => {
+				audit::target("removeGroup", "group", id, organization, "")
+			},
 			SaveOrganization { value } => {
 				audit::target("saveOrganization", "organization", &value.id, &value.id, "")
 			},
@@ -442,6 +469,40 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	let offboard = matches!(change, OffboardUser { .. });
 	let resume = matches!(change, ResumeUser { .. });
 	match change {
+		SaveGroup { value } => {
+			require(who.permissions(dir).org_admin(&value.organization))?;
+			if !who.platform_admin {
+				// Protect each grant source even when an equal direct role masks a change.
+				let groups: std::collections::HashMap<_, _> = dir
+					.groups
+					.iter()
+					.filter(|g| g.organization == value.organization)
+					.map(|g| (&g.id, g))
+					.collect();
+				let includes_self = |g: &Group| g.members.iter().any(|u| who.is(u));
+				require(!includes_self(&value) || groups.get(&value.id).is_some_and(|g| includes_self(g)))?;
+				for group in groups.values().filter(|g| includes_self(g)) {
+					let mut node = *group;
+					loop {
+						if node.id == value.id {
+							require(node.parent == value.parent && node.grants == value.grants)?;
+							break;
+						}
+						let Some(parent) = &node.parent else { break };
+						node = groups[parent];
+					}
+				}
+			}
+			replace(&mut dir.groups, value, |a, b| {
+				a.id == b.id && a.organization == b.organization
+			});
+		},
+		RemoveGroup { organization, id } => {
+			require(who.permissions(dir).org_admin(&organization))?;
+			dir
+				.groups
+				.retain(|g| g.organization != organization || g.id != id);
+		},
 		SaveOrganization { value } => {
 			require(who.platform_admin)?;
 			replace(&mut dir.organizations, value, |a, b| a.id == b.id);
@@ -464,6 +525,12 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					"Supply 1 to 100 people".into(),
 				));
 			}
+			let mut assigned: HashSet<String> = dir
+				.effective()
+				.iter()
+				.filter(|b| b.scope.organization == organization && b.scope.workspace == workspace)
+				.map(|b| b.scope.user.clone())
+				.collect();
 			let org = dir
 				.organizations
 				.iter_mut()
@@ -477,7 +544,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					workspace: workspace.clone(),
 				};
 				if dir.suspended.contains(id)
-					|| dir.bindings.iter().any(|b| b.scope == scope)
+					|| !assigned.insert(id.clone())
 					|| dir.users.iter().any(|u| u.id == *id && u.name != user.name)
 				{
 					return Err(ErrorResponse::Status(
@@ -509,6 +576,9 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 						org.admins.retain(|u| u != &id);
 						org.members.retain(|u| u != &id);
 					}
+					for group in &mut dir.groups {
+						group.members.retain(|u| u != &id);
+					}
 					dir.bindings.retain(|b| b.scope.user != id);
 				}
 			}
@@ -535,14 +605,15 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SaveBinding { value } => {
 			require(who.permissions(dir).can_manage(&value))?;
-			if let Some(old) = dir.bindings.iter().find(|b| b.scope == value.scope) {
+			if let Some(old) = dir.effective().iter().find(|b| b.scope == value.scope) {
 				require(who.permissions(dir).can_manage(old))?;
 			}
 			replace(&mut dir.bindings, value, |a, b| a.scope == b.scope);
 		},
 		RemoveBinding { scope } => {
+			require(dir.bindings.iter().any(|b| b.scope == scope))?;
 			let old = dir
-				.bindings
+				.effective()
 				.iter()
 				.find(|b| b.scope == scope)
 				.ok_or_else(denied)?;
@@ -553,7 +624,8 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 	}
 	dir
 		.validate()
-		.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))
+		.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+	Ok(())
 }
 
 async fn load(
@@ -736,7 +808,11 @@ pub(super) async fn update(
 				.collect();
 			audit::summary(format!(
 				"Remove {} memberships and revoke {} keys",
-				dir.bindings.iter().filter(|b| b.scope.user == *id).count(),
+				dir
+					.effective()
+					.iter()
+					.filter(|b| b.scope.user == *id)
+					.count(),
 				revoked.len()
 			));
 		}
@@ -796,7 +872,30 @@ pub(super) async fn update(
 					if changed { "changed" } else { "unchanged" }
 				));
 			}
+			let affected_org = match &other {
+				Change::SaveGroup { value } => Some(value.organization.clone()),
+				Change::RemoveGroup { organization, .. } => Some(organization.clone()),
+				_ => None,
+			};
 			edit(&mut dir, &who, other)?;
+			if let Some(org) = affected_org {
+				let retained: HashSet<_> = dir.effective().iter().map(|b| &b.scope).collect();
+				for row in snap.resources.iter().filter(|r| r.kind == Kind::LlmApiKey) {
+					if let Some(scope) = row
+						.value
+						.get("scope")
+						.and_then(|v| serde_json::from_value::<TenantScope>(v.clone()).ok())
+						&& scope.organization == org
+						&& !retained.contains(&scope)
+					{
+						revoked.push(row.id.clone());
+					}
+				}
+				audit::summary(format!(
+					"Revoke {} keys with no remaining membership",
+					revoked.len()
+				));
+			}
 			writes.push(PreparedResource {
 				kind: Kind::AccessDirectory,
 				id: "default".into(),
@@ -917,6 +1016,61 @@ mod tests {
 		}
 		d.validate().unwrap();
 		d
+	}
+
+	#[test]
+	fn inherited_roles_are_scoped_and_never_persisted_as_direct_grants() {
+		let mut d = directory();
+		let owner = actor("owner");
+		let group = |id: &str, parent: Option<&str>, members: Vec<&str>| -> Group {
+			serde_json::from_value(json!({"organization":"a","id":id,"name":id,"kind":"department",
+            "parent":parent,"members":members,"grants":if parent.is_none() {json!([{"workspace":"same","role":"workspaceAdmin","allowedModels":["team/fast"]}])}else{json!([])}})).unwrap()
+		};
+		let save = |d: &mut Directory, value| edit(d, &owner, Change::SaveGroup { value });
+		save(&mut d, group("org", None, vec![])).unwrap();
+		save(&mut d, group("team", Some("org"), vec!["member"])).unwrap();
+		let mut admin = actor("platform");
+		admin.platform_admin = true;
+		let mut duplicate = group("copy", None, vec!["owner"]);
+		duplicate.grants[0].role = Role::Developer;
+		duplicate.grants[0].allowed_models.clear();
+		let mut existing = d.bindings[1].clone();
+		existing.scope.user = "owner".into();
+		edit(&mut d, &admin, Change::SaveBinding { value: existing }).unwrap();
+		assert!(save(&mut d.clone(), duplicate).is_err());
+		let view = owner.view(&d, &[], 1, true, &[]);
+		assert_eq!(view["inherited"], json!([d.bindings[1].scope]));
+		let member = actor("member");
+		assert!(member.permissions(&d).space_admin("a", "same"));
+		assert!(!member.permissions(&d).space_admin("b", "same"));
+		assert_eq!(member.view(&d, &[], 1, true, &[])["groups"], json!([]));
+		assert_eq!(d.bindings[1].role, Role::Developer);
+		assert_eq!(d.effective()[1].allowed_models, ["team/fast"]);
+		assert!(save(&mut d.clone(), group("org", Some("team"), vec![])).is_err());
+		assert!(save(&mut d.clone(), group("team", Some("org"), vec!["outside"])).is_err());
+		assert!(save(&mut d.clone(), group("team", Some("org"), vec!["owner"])).is_err());
+		assert!(
+			edit(
+				&mut d.clone(),
+				&member,
+				Change::RemoveGroup {
+					organization: "a".into(),
+					id: "team".into()
+				}
+			)
+			.is_err()
+		);
+		edit(
+			&mut d,
+			&owner,
+			Change::RemoveGroup {
+				organization: "a".into(),
+				id: "team".into(),
+			},
+		)
+		.unwrap();
+		assert!(!member.permissions(&d).space_admin("a", "same"));
+		assert!(d.effective()[1].allowed_models.is_empty());
 	}
 
 	#[test]

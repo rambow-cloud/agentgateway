@@ -149,6 +149,13 @@ pub(crate) struct Directory {
 	#[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
 	pub suspended: std::collections::BTreeSet<String>,
 	pub bindings: Vec<Binding>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub groups: Vec<Group>,
+	// Derived grants must never be saved as direct memberships.
+	#[serde(skip)]
+	pub resolved: Option<Vec<Binding>>,
+	#[serde(skip)]
+	pub inherited: HashSet<TenantScope>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -193,18 +200,67 @@ pub(crate) struct Binding {
 	pub allowed_models: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum GroupKind {
+	Department,
+	Group,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Group {
+	pub organization: String,
+	pub id: String,
+	pub name: String,
+	pub kind: GroupKind,
+	pub parent: Option<String>,
+	pub members: Vec<String>,
+	pub grants: Vec<GroupGrant>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GroupGrant {
+	pub workspace: String,
+	pub role: Role,
+	pub allowed_models: Vec<String>,
+}
+
+impl Role {
+	fn rank(self) -> u8 {
+		match self {
+			Self::WorkspaceAdmin => 2,
+			Self::Developer => 1,
+			Self::Viewer => 0,
+		}
+	}
+}
+
+fn exact_models(models: &[String]) -> anyhow::Result<()> {
+	ensure!(
+		models.iter().all(|m| valid(m) && !m.contains('*')),
+		"Members require exact model names"
+	);
+	Ok(())
+}
+
 impl Directory {
 	pub fn read(rows: &[ConfigResource]) -> anyhow::Result<Self> {
 		match rows
 			.iter()
 			.find(|r| r.kind == ConfigResourceKind::AccessDirectory)
 		{
-			Some(row) => Ok(serde_json::from_value(row.value.clone())?),
+			Some(row) => {
+				let mut dir: Self = serde_json::from_value(row.value.clone())?;
+				dir.validate()?;
+				Ok(dir)
+			},
 			None => Ok(Self::default()),
 		}
 	}
 
-	pub fn validate(&self) -> anyhow::Result<()> {
+	pub fn validate(&mut self) -> anyhow::Result<()> {
 		let mut users = HashSet::new();
 		for user in &self.users {
 			ensure!(
@@ -255,14 +311,97 @@ impl Directory {
 				eligible.contains(&(&s.organization, &s.user)),
 				"Assign the user to the organization first, or remove their workspace memberships before removing them"
 			);
-			ensure!(
-				b.allowed_models
-					.iter()
-					.all(|m| valid(m) && !m.contains('*')),
-				"Members require exact model names"
-			);
+			exact_models(&b.allowed_models)?;
 		}
+		self.inherited.clear();
+		if self.groups.is_empty() {
+			self.resolved = None;
+			return Ok(());
+		}
+		let mut groups = HashMap::new();
+		for g in &self.groups {
+			ensure!(
+				orgs.contains(&g.organization)
+					&& valid(&g.id)
+					&& valid(&g.name)
+					&& groups.insert((&g.organization, &g.id), g).is_none(),
+				"Missing organization or invalid or duplicate group"
+			);
+			let mut seen = HashSet::new();
+			for user in &g.members {
+				ensure!(
+					eligible.contains(&(&g.organization, user)) && seen.insert(user),
+					"Invalid or duplicate group member"
+				);
+			}
+			seen.clear();
+			for grant in &g.grants {
+				ensure!(
+					spaces.contains(&(&g.organization, &grant.workspace)) && seen.insert(&grant.workspace),
+					"Missing or duplicate group workspace"
+				);
+				exact_models(&grant.allowed_models)?;
+			}
+		}
+		let mut effective: indexmap::IndexMap<_, _> = self
+			.bindings
+			.iter()
+			.map(|b| (b.scope.clone(), b.clone()))
+			.collect();
+		let mut remaining = 100_000usize;
+		for g in &self.groups {
+			let mut node = g;
+			let mut path = HashSet::new();
+			loop {
+				ensure!(
+					path.insert(&node.id) && path.len() <= 32,
+					"Department cycle or depth exceeds 32"
+				);
+				for grant in &node.grants {
+					// Bound fan-out even when many overlapping groups grant the same scope.
+					remaining = remaining
+						.checked_sub(
+							g.members
+								.len()
+								.max(1)
+								.saturating_mul(1 + grant.allowed_models.len()),
+						)
+						.ok_or_else(|| anyhow::anyhow!("Too many inherited grants"))?;
+					for user in &g.members {
+						let scope = TenantScope {
+							organization: g.organization.clone(),
+							workspace: grant.workspace.clone(),
+							user: user.clone(),
+						};
+						self.inherited.insert(scope.clone());
+						let b = effective.entry(scope.clone()).or_insert_with(|| Binding {
+							scope,
+							role: grant.role,
+							allowed_models: Vec::new(),
+						});
+						if grant.role.rank() > b.role.rank() {
+							b.role = grant.role;
+						}
+						b.allowed_models.extend_from_slice(&grant.allowed_models);
+					}
+				}
+				let Some(parent) = &node.parent else { break };
+				node = groups
+					.get(&(&g.organization, parent))
+					.filter(|p| p.kind == GroupKind::Department)
+					.ok_or_else(|| anyhow::anyhow!("Parent must be a department in the same organization"))?;
+			}
+		}
+		for b in effective.values_mut() {
+			b.allowed_models.sort();
+			b.allowed_models.dedup();
+		}
+		self.resolved = Some(effective.into_values().collect());
 		Ok(())
+	}
+
+	pub fn effective(&self) -> &[Binding] {
+		self.resolved.as_deref().unwrap_or(&self.bindings)
 	}
 
 	// Runtime permissions are always explicit. An administrative role grants no models.
@@ -270,7 +409,7 @@ impl Directory {
 		// Group once, preserving directory order within every parent. Workspace
 		// IDs are only unique inside their organization.
 		let mut members: HashMap<_, Vec<Value>> = HashMap::new();
-		for binding in &self.bindings {
+		for binding in self.effective() {
 			let scope = &binding.scope;
 			let allowed: &[String] = if self.suspended.contains(&scope.user) {
 				&[]
@@ -338,7 +477,6 @@ pub(crate) fn project(config: &mut Value, rows: &[ConfigResource]) -> anyhow::Re
 		directory.issuer.is_empty() || directory.issuer == issuer,
 		"RBAC directory belongs to another issuer"
 	);
-	directory.validate()?;
 	if let Some(llm) = config.get_mut("llm") {
 		validate_llm(llm, true)?;
 		llm["policies"]["tenancy"] = directory.tenancy();

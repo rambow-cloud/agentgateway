@@ -27,6 +27,13 @@ export interface Binding {
 	role: Role;
 	allowedModels: string[];
 }
+export interface Group extends User {
+	organization: string;
+	kind: 'group' | 'department';
+	parent?: string | null;
+	members: string[];
+	grants: (Omit<Binding, 'scope'> & { workspace: string })[];
+}
 export interface Directory {
 	principal: { subject: string | null; platformAdmin: boolean };
 	generation: number;
@@ -34,6 +41,9 @@ export interface Directory {
 	organizations: Organization[];
 	workspaces: Workspace[];
 	bindings: Binding[];
+	directBindings?: Binding[];
+	inherited?: Scope[];
+	groups?: Group[];
 	keys: { id: string; name: string; scope: Scope; revoke?: boolean; activity?: boolean }[];
 	permissions: {
 		manageOrganizations: boolean;
@@ -45,6 +55,8 @@ export interface Directory {
 }
 
 export type Change =
+	| { action: 'saveGroup'; value: Group }
+	| { action: 'removeGroup'; organization: string; id: string }
 	| { action: 'saveUser'; value: User }
 	| {
 			action: 'onboard';

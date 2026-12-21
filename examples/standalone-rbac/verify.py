@@ -287,6 +287,34 @@ ui:
                 value={"scope": scope(u, org), "role": role, "allowedModels": models},
             )
 
+        dept = dict(
+            organization="a", id="org", name="Engineering", kind="department",
+            members=[], grants=[dict(workspace="same", role="developer", allowedModels=["team/fast"])],
+        )
+        team = dict(
+            organization="a", id="team", name="App", kind="group",
+            parent="org", members=["dev"], grants=[],
+        )
+        write("saveGroup", user="owner", value=dept)
+        write("saveGroup", user="owner", value=team)
+        write("saveGroup", user="owner", value=dict(team, members=["owner"]), status=403)
+        write("saveGroup", user="owner", value=dict(team, members=["other"]), status=422)
+        write("saveGroup", user="dev", value=team, status=403)
+        assert not get("dev")["groups"]
+        write(
+            "onboard", users=[dict(id="dev", name="dev")], organization="a",
+            workspace="same", role="viewer", allowedModels=[], status=422,
+        )
+        inherited = write("issueKey", user="dev", scope=scope("dev"), name="team")
+        eventually(lambda: r.generation() == inherited["generation"])
+        assert r.models(inherited["key"]) == ["team/fast"]
+        removed = write("removeGroup", user="owner", organization="a", id="team")
+        eventually(lambda: r.generation() == removed["generation"])
+        r.models(inherited["key"], 401)
+        assert not get()["keys"]
+        write("removeGroup", user="owner", organization="a", id="org")
+        print("Department inheritance, tenant isolation and key revocation verified")
+
         bind("owner", "developer", status=403)
         bind("owner", "developer", by="platform-admin")
         assert scope("owner") not in get("owner")["permissions"]["editBindings"]
