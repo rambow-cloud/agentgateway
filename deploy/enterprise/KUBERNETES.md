@@ -96,6 +96,6 @@ kubectl 或 GitOps 创建的对象在 UI 中只读。UI 创建的资源由 UI �
 
 ## 自动验收
 
-从仓库根目录运行 `deploy/enterprise/images.sh build` 后，执行 `deploy/enterprise/kind.sh`。需要 Linux、Docker、kind v0.33、Go、Helm、kubectl 和上文所列命令行工具。使用自定义镜像时，两步使用相同的 `IMAGE_PREFIX` 与 `IMAGE_TAG`。集群镜像、PostgreSQL 和 Python 测试服务需要联网拉取。
+从仓库根目录运行 `deploy/enterprise/images.sh build` 后，执行 `deploy/enterprise/kind.sh`。需要 Linux、Docker、Go（通过 tools/kind 运行固定版本的 kind）、Helm、kubectl 和上文所列命令行工具。使用自定义镜像时，两步使用相同的 `IMAGE_PREFIX` 与 `IMAGE_TAG`。集群镜像、PostgreSQL 和 Python 测试服务需要联网拉取。
 
 脚本创建独立 kubeconfig 和临时单节点集群，加载三个待测镜像，安装原生与企业控制器。通过真实 Gateway、PVC 和本地模拟供应商验证未知密钥拒绝、有效密钥调用、撤权拒绝及 PostgreSQL 账本归属。退出时删除该测试集群。该测试通过回环端口转发访问代理，不验证生产 CNI 的隔离效果或多节点容灾。

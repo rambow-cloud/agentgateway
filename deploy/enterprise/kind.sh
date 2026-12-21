@@ -9,7 +9,7 @@ export KUBECONFIG="$work/config"
 cluster=agw-${work##*.}
 cluster=${cluster,,}
 trap 'rm -rf "$work"' EXIT
-kind create cluster --name "$cluster" --image kindest/node:v1.37.0 --wait 120s
+tools/kind create cluster --name "$cluster" --image kindest/node:v1.37.0 --wait 120s
 cleanup() {
   if [[ $? != 0 ]]; then
     kubectl get pods,pvc,svc -A || true
@@ -17,11 +17,11 @@ cleanup() {
     kubectl -n red get agentgatewaypolicy,enterpriseagentgatewaypolicy -o json | jq '.items[].status' || true
   fi
   if [[ -n ${forward:-} ]]; then kill "$forward" || true; fi
-  kind delete cluster --name "$cluster"
+  tools/kind delete cluster --name "$cluster"
   rm -rf "$work"
 }
 trap cleanup EXIT
-kind load docker-image --name "$cluster" "$prefix/agentgateway:$tag" \
+tools/kind load docker-image --name "$cluster" "$prefix/agentgateway:$tag" \
   "$prefix/agentgateway-controller:$tag" "$prefix/agentgateway-enterprise:$tag"
 
 chart=controller/install/helm
@@ -55,6 +55,7 @@ key=$(openssl rand -hex 32)
 hash=$(printf %s "$key" | sha256sum | cut -d' ' -f1)
 sed "s/sha256:0\{64\}/sha256:$hash/" examples/kubernetes-enterprise/resources.yaml | k apply -f -
 deploy/enterprise/attach-route.sh red
+: >"$work/forward"
 kubectl -n red port-forward --address 127.0.0.1 svc/ingress :8080 >"$work/forward" &
 forward=$!
 for _ in {1..30}; do
@@ -71,6 +72,7 @@ probe() {
       -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}]}' \
       "http://127.0.0.1:$port/v1/chat/completions") || status=000
     if [[ $status =~ $2 ]]; then echo "HTTP $status"; return; fi
+    if [[ $status == 2?? ]]; then break; fi
     sleep 1
   done
   echo "Expected $2, got $status" >&2
@@ -79,13 +81,12 @@ probe() {
 probe invalid '^(401|403)$'
 probe "$key" '^200$'
 jq -e '.choices[0].message.content=="hello"' "$work/result"
+for attempt in {1..30}; do
+  if k exec db -- psql -U postgres -Atc "SELECT sum(tokens) FROM agw_charges JOIN agw_usage_events ON event_id=id
+  WHERE organization='red' AND workspace='chat' AND principal='alice'" | grep -x 110; then break; fi
+  if [[ $attempt == 30 ]]; then exit 1; fi
+  sleep 1
+done
 k delete enterpriseagentgatewayrolebinding engineers
 k wait --for=condition=Ready=false enterpriseagentgatewaypolicy/chat --timeout=60s
 probe "$key" '^(401|403)$'
-for _ in {1..30}; do
-  if k exec db -- psql -U postgres -Atc "SELECT sum(tokens) FROM agw_charges JOIN agw_usage_events ON event_id=id
-  WHERE organization='red' AND workspace='chat' AND principal='alice'" | grep -x 110; then exit 0; fi
-  sleep 1
-done
-echo 'Expected 110 billed tokens for red/chat/alice' >&2
-exit 1
