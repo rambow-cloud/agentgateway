@@ -201,7 +201,7 @@ pub(super) async fn middleware(
 	let at = Utc::now().timestamp_millis();
 	let write = matches!(
 		*req.method(),
-		axum::http::Method::PUT | axum::http::Method::DELETE
+		axum::http::Method::PUT | axum::http::Method::PATCH | axum::http::Method::DELETE
 	) || (req.method() == axum::http::Method::POST
 		&& !route.starts_with("/api/logs/")
 		&& !route.ends_with("/cel"))

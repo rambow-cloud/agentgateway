@@ -164,3 +164,16 @@ docker compose --env-file .env.external -f compose.external.yaml logs --tail 50 
 直接授权和各级继承授权取最高管理角色，模型取明确授权的并集，再受组织和工作空间上限约束。管理角色本身不授予模型。编辑成员只修改直接授权。删除部门前先移动其子级。移出最后一个授权来源会在同一次数据库提交中撤销对应工作空间的个人密钥。文件中定义的密钥需要先由部署管理员移除。停用保留组关系，离职清理所有组关系。
 
 Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿用命名空间、Kubernetes RoleBinding 和 EnterpriseAgentgatewayRBACPolicy，管理访问通过企业 IdP 的组映射。上述人员目录不会自动向集群发放管理权限或流量密钥。
+
+## 按组织同步人员和组
+
+平台管理员在 **Organizations → Edit → SCIM service subject** 中填写身份源分配给同步服务的独立、不可复用的 sub。清空后立即停止该组织的同步。该服务账号不能作为目录用户。使用配置了 JWT 验证、固定 issuer、受众和 JWKS 的管理监听器，通过 HTTPS 传入该服务的短效 Bearer 令牌。不要向同步平台开放本地 admin 端口。所有副本先升级到支持 SCIM 的版本。
+
+以组织 red 为例，基础地址为 `https://gateway.example.org/api/scim/red/v2`。每个同步账号只配置给其负责的组织。用户的 userName 必须映射到登录时相同的不可变 sub。已有本地用户不会被自动接管。以下仅展示请求体。使用 `application/scim+json` 并从创建响应读取服务端分配的 id。
+
+1. 向 `/Users` 发送 POST，内容为 `{"userName":"employee-sub","displayName":"Alice","externalId":"HR-100","active":true}`。
+2. 向 `/Groups` 发送 POST，内容为 `{"displayName":"Engineering","members":[{"value":"用户的 SCIM id"}]}`。
+3. 在 **Departments & groups** 编辑带 SCIM 标记的组。组织管理员负责上级部门、角色和模型权限。名称和成员由同步服务管理。新组没有授权。
+4. 调岗时通过 PUT 更新 `/Groups/{id}` 的完整成员，或通过 PATCH 增删 members。离职时向 `/Users/{id}` 发送 PATCH，内容为 `{"Operations":[{"op":"replace","path":"active","value":false}]}`。该组织的成员关系和工作空间角色会移除，关联数据库密钥同步撤销。重新启用后需要重新分组。其他组织、外部会话及集群授权需独立处理。
+
+接口实现 SCIM 2.0 常用子集。支持用户和组的列表、单项读取、创建、替换、删除，支持 active、displayName 和 members 的常用 PATCH 操作。列表支持 startIndex、count 和 userName、displayName、externalId、id 的字符串 eq 查询。重复创建返回 409，重试前查询现有记录。写入可带最近读取的 If-Match 弱 ETag，目录版本变化时重新读取。暂不支持批处理、嵌套组及完整的服务发现。Gateway API 模式仍在集群身份源配置同步，不能通过该接口变更 Kubernetes RBAC。

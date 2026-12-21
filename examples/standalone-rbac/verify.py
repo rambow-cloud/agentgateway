@@ -315,6 +315,48 @@ ui:
         write("removeGroup", user="owner", organization="a", id="org")
         print("Department inheritance, tenant isolation and key revocation verified")
 
+        original = next(o for o in get()["organizations"] if o["id"] == "a")
+        write("saveOrganization", value=dict(original, provisioner="sync-a"))
+        scim = "/api/scim/a/v2/"
+        service = auth("sync-a")
+        request(port, scim + "Users", status=403, **auth("owner"))
+        request(port, "/api/scim/b/v2/Users", status=403, **service)
+        person = dict(userName="scim-dev", displayName="Engineer", externalId="100")
+        request(port, scim + "Users", "POST", person, 201, **service)
+        request(port, scim + "Users", "POST", person, 409, **service)
+        result = request(
+            port, scim + "Users?filter=userName%20eq%20%22scim-dev%22", **service
+        )
+        assert result["totalResults"] == 1
+        uid = result["Resources"][0]["id"]
+        team = dict(displayName="Team", members=[dict(value=uid)])
+        request(port, scim + "Groups", "POST", team, 201, **service)
+        group = get("owner")["groups"][0]
+        assert not group["grants"] and not get("scim-dev")["bindings"]
+        write("saveGroup", user="owner", value=dict(group, grants=dept["grants"]))
+        user_url = scim + "Users/" + uid
+        group_url = scim + "Groups/" + group["id"]
+        bad = dict(Operations=[dict(op="add", path="members", value=[dict(value="other")])])
+        request(port, group_url, "PATCH", bad, 400, **service)
+        key = write("issueKey", user="scim-dev", scope=scope("scim-dev"), name="test")
+        eventually(lambda: r.generation() == key["generation"])
+        assert r.models(key["key"]) == ["team/fast"]
+        remove = dict(Operations=[dict(op="remove", path=f'members[value eq "{uid}"]')])
+        request(port, group_url + WAIT, "PATCH", remove, **service)
+        assert not get()["keys"]
+        request(port, group_url, "PUT", team, **service)
+        assert get("scim-dev")["bindings"]
+        inactive = dict(Operations=[dict(op="replace", path="active", value=False)])
+        request(port, user_url, "PATCH", inactive, 412, **service, **{"If-Match": 'W/"0"'})
+        assert not request(port, user_url, "PATCH", inactive, **service)["active"]
+        assert not get("scim-dev")["bindings"]
+        assert not request(port, group_url, **service)["members"]
+        request(port, user_url, "DELETE", status=204, **service)
+        request(port, group_url, "DELETE", status=204, **service)
+        write("saveOrganization", value=original)
+        assert not get()["provisioned"]
+        print("Scoped SCIM provisioning, role preservation, retries and deactivation verified")
+
         bind("owner", "developer", status=403)
         bind("owner", "developer", by="platform-admin")
         assert scope("owner") not in get("owner")["permissions"]["editBindings"]
