@@ -50,6 +50,8 @@ spec:
             persistentVolumeClaim:
               claimName: chat-outbox
   env:
+  - name: XDS_AUTH_TOKEN
+    value: /var/run/secrets/xds-tokens/xds-token
   - name: DATABASE_URL
     valueFrom:
       secretKeyRef:

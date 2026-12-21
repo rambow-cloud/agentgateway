@@ -118,23 +118,14 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		path := r.URL.Path
-		if path == "/" {
-			path = "/index.html"
-		}
-		b, err := web.ReadFile("web" + path)
-		if err != nil {
+		switch r.URL.Path {
+		case "/", "/index.html":
+			http.ServeFileFS(w, r, web, "web/index.html")
+		case "/app.js", "/app.css":
+			http.ServeFileFS(w, r, web, "web"+r.URL.Path)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		if path == "/app.js" {
-			w.Header().Set("Content-Type", "text/javascript")
-		} else if path == "/app.css" {
-			w.Header().Set("Content-Type", "text/css")
-		} else {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		}
-		_, _ = w.Write(b)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)

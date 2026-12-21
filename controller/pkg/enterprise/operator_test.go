@@ -141,7 +141,8 @@ func TestNamespaceController(t *testing.T) {
 	managed := create("red", "roles", "git", role)
 	call("red", "DELETE", "roles/git", "", managed.GetResourceVersion(), 403)
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
-		cmd := exec.CommandContext(ctx, "node", "browser.cjs", servers["red"].URL)
+		cmd := exec.CommandContext(ctx, "node", "browser.cjs")
+		cmd.Env = append(cmd.Environ(), "AGW_TEST_URL="+servers["red"].URL)
 		cmd.Stdin = strings.NewReader(token.Status.Token)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("UI: %v %s", err, strings.ReplaceAll(string(output), token.Status.Token, "[redacted]"))

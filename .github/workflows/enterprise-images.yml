@@ -52,6 +52,12 @@ jobs:
           docker compose up -d --wait --wait-timeout 120
           node smoke.cjs
           AGENTGATEWAY_BIN=target/enterprise/agentgateway ./check.sh
+          docker compose down -v
+      - name: Verify Operator reconciliation, usage and revocation in kind
+        run: |
+          go clean -cache
+          rm -rf target/quick-release
+          deploy/enterprise/kind.sh
       - name: Sign in to GHCR for release tags
         if: github.event_name == 'push'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
