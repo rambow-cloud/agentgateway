@@ -35,9 +35,13 @@ case ${1:-build} in
     : >"$out/digests.txt"
     for name in "${components[@]}"; do
       image="$prefix/$name:$tag"
+      expected=$(docker image inspect --format '{{.Id}}' "$image")
       docker push "$image"
-      docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" \
-        | awk -v ref="$prefix/$name@" 'index($0,ref)==1 {print;found=1} END{if(!found)exit 1}' >>"$out/digests.txt"
+      digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest')
+      ref="$prefix/$name@$digest"
+      docker pull "$ref"
+      [[ $(docker image inspect --format '{{.Id}}' "$ref") == "$expected" ]]
+      echo "$ref" >>"$out/digests.txt"
     done
     cat "$out/digests.txt"
     exit 0
