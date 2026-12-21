@@ -413,7 +413,7 @@ function DirectoryPage({
 																SCIM · {r.organization} ·{' '}
 																{data.organizations
 																	.find(o => o.id === r.organization)
-																	?.members.includes(u.id) && !u.suspended
+																	?.members.includes(u.id)
 																	? 'Active'
 																	: 'Inactive'}
 															</Tag>

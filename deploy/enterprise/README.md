@@ -176,4 +176,4 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
 3. 在 **Departments & groups** 编辑带 SCIM 标记的组。组织管理员负责上级部门、角色和模型权限。名称和成员由同步服务管理。新组没有授权。
 4. 调岗时通过 PUT 更新 `/Groups/{id}` 的完整成员，或通过 PATCH 增删 members。离职时向 `/Users/{id}` 发送 PATCH，内容为 `{"Operations":[{"op":"replace","path":"active","value":false}]}`。该组织的成员关系和工作空间角色会移除，关联数据库密钥同步撤销。重新启用后需要重新分组。其他组织、外部会话及集群授权需独立处理。
 
-接口实现 SCIM 2.0 常用子集。支持用户和组的列表、单项读取、创建、替换、删除，支持 active、displayName 和 members 的常用 PATCH 操作。修改组成员时必须指定 path 为 members 或成员过滤表达式。SCIM active 表示组织成员资格，平台停用独立生效，修改姓名不会恢复登录。列表支持 startIndex、count 和 userName、displayName、externalId、id 的字符串 eq 查询。重复创建返回 409，重试前查询现有记录。写入可带最近读取的 If-Match 弱 ETag，目录版本变化时重新读取。暂不支持批处理、嵌套组及完整的服务发现。Gateway API 模式仍在集群身份源配置同步，不能通过该接口变更 Kubernetes RBAC。
+接口实现 SCIM 2.0 常用子集。支持用户和组的列表、单项读取、创建、替换、删除，支持 active、displayName 和 members 的常用 PATCH 操作。增删组成员时使用 path 为 members 或成员过滤表达式，add 不支持省略 path。SCIM active 表示组织成员资格，平台停用独立生效，修改姓名不会恢复登录。列表支持 startIndex、count 和 userName、displayName、externalId、id 的字符串 eq 查询。重复创建返回 409，重试前查询现有记录。写入可带最近读取的 If-Match 弱 ETag，目录版本变化时重新读取。暂不支持批处理、嵌套组及完整的服务发现。Gateway API 模式仍在集群身份源配置同步，不能通过该接口变更 Kubernetes RBAC。
