@@ -105,6 +105,7 @@
 |`config.metering.budgets[].subject`|object||
 |`config.metering.budgets[].subject.organization`|string||
 |`config.metering.budgets[].subject.workspace`|string|Omit to share one organization-wide limit across workspaces.|
+|`config.metering.budgets[].subject.user`|string|Restrict this limit to one subject across all their keys.|
 |`config.metering.budgets[].limit`|object||
 |`config.metering.budgets[].limit.unit`|enum|Possible values: `USD`, `Tokens`.|
 |`config.metering.budgets[].limit.amount`|number||
