@@ -30,6 +30,7 @@ use crate::{Config, ConfigSource, ConfigStoreMode, yaml};
 
 mod access;
 mod accounting;
+pub(crate) mod archive;
 mod audit;
 pub(crate) mod client_setup;
 mod model_hints;
@@ -145,6 +146,10 @@ pub fn router(
 		)
 		.route("/api/accounting/export", get(accounting::export))
 		.route("/api/audit", get(audit::search))
+		.route(
+			"/api/audit/archive",
+			get(archive::status).post(archive::manage),
+		)
 		.route("/api/audit/export", get(audit::search))
 		// Legacy path
 		.route("/cel", axum::routing::post(handle_cel))
@@ -437,6 +442,7 @@ struct RuntimeBuildInfo {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeUiInfo {
+	audit_archive: bool,
 	metering: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	fleet: Option<crate::fleet::Fleet>,
@@ -617,6 +623,7 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 				build_target: build.build_target,
 			},
 			ui: RuntimeUiInfo {
+				audit_archive: app.state.audit_archive.is_some(),
 				metering: !restricted && app.state.metering.is_some(),
 				fleet: if restricted {
 					None

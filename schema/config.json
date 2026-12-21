@@ -257,6 +257,17 @@
             }
           ]
         },
+        "auditArchive": {
+          "description": "Optional organization-specific HTTPS audit storage and SIEM delivery.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Archive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fileAccess": {
           "description": "Restricts which resource files configuration API validation and xDS backend TLS may use.\nThe longest matching prefix wins. A tie goes to `deny`.",
           "anyOf": [
@@ -1279,7 +1290,8 @@
       "type": "string",
       "enum": [
         "view",
-        "export"
+        "export",
+        "delete"
       ]
     },
     "GrantScope": {
@@ -1497,6 +1509,66 @@
       "enum": [
         "Audit",
         "Block"
+      ]
+    },
+    "Archive": {
+      "type": "object",
+      "properties": {
+        "targets": {
+          "description": "Exact issuer-local organizations. An empty name selects unscoped events only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Destination"
+          }
+        },
+        "caFile": {
+          "description": "Trust anchor for a private object store and SIEM, in PEM format.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "targets"
+      ]
+    },
+    "Destination": {
+      "type": "object",
+      "properties": {
+        "organization": {
+          "type": "string"
+        },
+        "objects": {
+          "description": "Immutable object store prefix accepting conditional PUT and GET.",
+          "type": "string"
+        },
+        "objectTokenFile": {
+          "type": "string"
+        },
+        "siem": {
+          "description": "Batch endpoint accepting POST with Idempotency-Key.",
+          "type": "string"
+        },
+        "siemTokenFile": {
+          "type": "string"
+        },
+        "retentionDays": {
+          "description": "Minimum local retention. Explicit deletion and successful delivery are also required.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "organization",
+        "objects",
+        "objectTokenFile",
+        "siem",
+        "siemTokenFile",
+        "retentionDays"
       ]
     },
     "FileAccess": {

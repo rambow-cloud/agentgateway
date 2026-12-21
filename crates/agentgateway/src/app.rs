@@ -25,6 +25,7 @@ pub async fn run_with_ui_assets(
 ) -> anyhow::Result<Bound> {
 	if let Some(store) = &config_resource_store {
 		crate::fleet::start(&config, store).await?;
+		crate::ui::archive::start(&config, store).await?;
 		if let Some(meter) = &config.metering {
 			meter.start(store).await?;
 		}

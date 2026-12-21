@@ -439,3 +439,76 @@ to exercise retries, and serves local OpenAI-compatible and MCP fixtures.
 ```sh
 python3 examples/standalone-rbac/verify.py --usage
 ```
+
+## Audit archive and SIEM
+
+The optional PostgreSQL archive worker sends finalized, redacted audit records
+over HTTPS. Configure exact organization IDs individually. An empty organization
+selects only unscoped events (including many denied requests). Records still
+awaiting their final status stay local for investigation. Organizations without
+a destination are never sent or pruned.
+
+```yaml
+config:
+  rbac:
+    issuer: https://id.example.com
+    admins: [platform-admin]
+    policies:
+    - name: records
+      subjects: [{group: records-officers}]
+      grants:
+      - {resource: audit, access: view}
+      - {resource: audit, access: delete}
+  auditArchive:
+    # caFile: /etc/trust/internal-ca.pem
+    targets:
+    - organization: a
+      retentionDays: 90
+      objects: https://storage.example.com/audit
+      objectTokenFile: /run/secrets/storage
+      siem: https://events.example.com/ingest
+      siemTokenFile: /run/secrets/events
+```
+
+Use the same targets and retention on every replica. The first registration
+pins the destination URLs and retention in the database. A conflicting replica
+will fail startup. For a migration, hold deletion, drain workers and preserve
+the complete chain under the new prefix before a DBA changes the pinned
+settings. Rotate credentials by replacing the private token files. The
+archive role needs conditional PUT and GET. Enforce object lock at the store
+and withhold overwrite and delete privileges. Endpoints must accept bearer
+authentication. A signed S3 endpoint needs a compatible HTTPS adapter.
+
+Each JSON object contains up to 200 events and a manifest with a sequence,
+event count, SHA-256 and previous object digest. The prefix is the hex SHA-256
+of the UTF-8 issuer, a newline and the exact organization ID. A conditional PUT
+uses If-None-Match *, then GET checks the bytes even for an existing object
+(412). SIEM receives the same JSON via POST with its SHA-256 as Idempotency-Key.
+Collectors must deduplicate on this key and return a success code after
+durable acceptance. Errors trigger a retry with backoff up to 256 seconds.
+Alert on the audit delivery failure log or nonzero failure count in Audit log.
+A failed batch blocks subsequent deliveries for that organization.
+
+Record the sequence and full digest from the chain head independently.
+Download the corresponding prefix without reformatting, then run
+
+```sh
+python3 examples/standalone-rbac/verify_archive.py ./objects https://id.example.com a 12 "$CHECKPOINT_SHA256"
+```
+
+Audit grants are issuer-wide. A signed platform admin can place or release a
+legal hold. Purging requires the explicit audit delete grant even for admins.
+Limit this grant to trusted custodians. No automatic purge runs. Each confirmed
+action deletes at most one expired local batch after SIEM acknowledgement
+and byte-for-byte object verification. The server locks the organization,
+checks the displayed hold revision and batch digest, and measures age from
+the newest event against PostgreSQL time. A hold protects local evidence.
+Set the corresponding external retention and legal holds at your storage and
+SIEM providers. A database administrator with direct SQL access remains a
+trusted operator. Back up the archive metadata together with the audit table.
+
+Run the two-replica TLS exercise with openssl, psycopg 3 and a fresh test DB.
+
+```sh
+python3 examples/standalone-rbac/verify.py --archive
+```

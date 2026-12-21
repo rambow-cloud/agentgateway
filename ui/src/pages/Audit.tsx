@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Form, Input, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Form, Input, Popconfirm, Space, Table, Tag, Typography } from 'antd';
 import { Download, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 
@@ -107,6 +107,7 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 				}
 			/>
 			<Panel>
+				<ArchiveStatus />
 				<Form layout="vertical" onFinish={submit}>
 					<Space wrap align="end">
 						{['Actor', 'Resource', 'Organization', 'Workspace', 'From', 'To'].map(label => (
@@ -202,6 +203,140 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 					</>
 				)}
 			</Panel>
+		</div>
+	);
+}
+
+type ArchiveState = {
+	organization: string;
+	held: boolean;
+	revision: number;
+	head: number;
+	digest: string | null;
+	candidate: string | null;
+	retentionDays: number;
+	expired: number;
+	failures: number;
+	pending: number;
+};
+function ArchiveStatus() {
+	const ui = useRuntimeInfo({ watchAccess: true }).data?.ui;
+	const actor = ui?.access;
+	const [error, setError] = useState('');
+	const [busy, setBusy] = useState(false);
+	const path = '/api/audit/archive';
+	const data = useQuery({
+		queryKey: ['archiveStatus', actor],
+		queryFn: () => requestJson<ArchiveState[]>(path),
+		enabled: !!ui?.auditArchive && !!actor?.audit,
+		refetchInterval: 15000,
+		retry: false,
+		gcTime: 0
+	});
+	if (!ui?.auditArchive || !actor?.audit) return null;
+	async function change(
+		{ organization, revision }: ArchiveState,
+		action: string,
+		candidate?: string | null
+	) {
+		if (busy || !actor?.subject) return;
+		setError('');
+		setBusy(true);
+		try {
+			await requestJson(path, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'x-agentgateway-expected-subject': encodeURIComponent(JSON.stringify(actor.subject))
+				},
+				body: JSON.stringify({ organization, action, revision, candidate })
+			});
+		} catch (e) {
+			setError(e instanceof Error ? e.message : 'Operation failed');
+		} finally {
+			await data.refetch();
+			setBusy(false);
+		}
+	}
+	const writable = !ui.configReadOnly && !!actor.subject;
+	return (
+		<div style={{ marginBottom: 20 }}>
+			<Typography.Title level={5}>Audit archive</Typography.Title>
+			{(data.isError || error) && (
+				<Alert type="error" message={error || 'Delivery status unavailable'} />
+			)}
+			<Table<ArchiveState>
+				pagination={false}
+				loading={data.isPending}
+				dataSource={data.data}
+				rowKey="organization"
+				scroll={{ x: true }}
+				columns={[
+					{ title: 'Organization', render: (_, r) => r.organization || 'Unscoped' },
+					{
+						title: 'Delivery',
+						render: (_, r) =>
+							r.failures ? (
+								<Tag color="red">Retrying · {r.failures} failures</Tag>
+							) : r.pending ? (
+								'Pending'
+							) : r.head ? (
+								'Delivered'
+							) : (
+								'Waiting for events'
+							)
+					},
+					{
+						title: 'Chain head',
+						render: (_, r) =>
+							r.digest ? (
+								<Typography.Text copyable={{ text: r.digest }}>
+									#{r.head} · {r.digest.slice(0, 10)}
+								</Typography.Text>
+							) : (
+								'—'
+							)
+					},
+					{
+						title: 'Retention',
+						render: (_, r) => (
+							<Space>
+								{r.retentionDays} days{r.held && <Tag color="gold">Legal hold</Tag>}
+							</Space>
+						)
+					},
+					{ title: 'Expired batches', dataIndex: 'expired' },
+					{
+						title: 'Local evidence',
+						render: (_, r) => (
+							<Space>
+								{writable && actor.platformAdmin && (
+									<Popconfirm
+										key={r.revision}
+										title={r.held ? 'Release legal hold?' : 'Freeze local deletion?'}
+										onConfirm={() => change(r, r.held ? 'release' : 'hold')}
+									>
+										<Button disabled={busy}>{r.held ? 'Release hold' : 'Place hold'}</Button>
+									</Popconfirm>
+								)}
+								{writable && actor.auditDelete && (
+									<Popconfirm
+										key={JSON.stringify([r.revision, r.candidate])}
+										title={`Delete expired batch ${r.candidate?.slice(0, 12)}?`}
+										description="The verified archive copy will be retained."
+										onConfirm={() => change(r, 'purge', r.candidate)}
+									>
+										<Button danger disabled={r.held || !r.candidate || busy}>
+											Delete expired batch
+										</Button>
+									</Popconfirm>
+								)}
+								{!(writable && (actor.auditDelete || actor.platformAdmin)) && 'Read only'}
+							</Space>
+						)
+					}
+				]}
+			/>
 		</div>
 	);
 }

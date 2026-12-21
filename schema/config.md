@@ -84,7 +84,7 @@
 |`config.rbac.policies[].subjects[].group`|string||
 |`config.rbac.policies[].grants`|[]object||
 |`config.rbac.policies[].grants[].resource`|enum|Possible values: `audit`, `logs`, `llm.budget`.|
-|`config.rbac.policies[].grants[].access`|enum|Possible values: `view`, `export`.|
+|`config.rbac.policies[].grants[].access`|enum|Possible values: `view`, `export`, `delete`.|
 |`config.rbac.policies[].grants[].scope`|object|Required for personal logs and budgets. Only owner: self is supported.|
 |`config.rbac.policies[].grants[].scope.owner`|enum|Possible values: `self`.|
 |`config.fleet`|object|Enable approved configuration releases for a PostgreSQL-backed Standalone fleet.|
@@ -113,6 +113,15 @@
 |`config.metering.budgets[].timeZone`|string|IANA zone for the first day of each calendar month.|
 |`config.metering.budgets[].timeoutSeconds`|integer|Release a stranded hold after this many seconds.|
 |`config.metering.budgets[].thresholds`|[]integer|Percentages notified once per budget and month.|
+|`config.auditArchive`|object|Optional organization-specific HTTPS audit storage and SIEM delivery.|
+|`config.auditArchive.targets`|[]object|Exact issuer-local organizations. An empty name selects unscoped events only.|
+|`config.auditArchive.targets[].organization`|string||
+|`config.auditArchive.targets[].objects`|string|Immutable object store prefix accepting conditional PUT and GET.|
+|`config.auditArchive.targets[].objectTokenFile`|string||
+|`config.auditArchive.targets[].siem`|string|Batch endpoint accepting POST with Idempotency-Key.|
+|`config.auditArchive.targets[].siemTokenFile`|string||
+|`config.auditArchive.targets[].retentionDays`|integer|Minimum local retention. Explicit deletion and successful delivery are also required.|
+|`config.auditArchive.caFile`|string|Trust anchor for a private object store and SIEM, in PEM format.|
 |`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
 |`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
 |`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|

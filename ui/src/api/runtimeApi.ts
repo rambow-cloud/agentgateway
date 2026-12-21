@@ -30,12 +30,14 @@ export interface RuntimeInfo {
 	};
 	ui: {
 		metering?: boolean;
+		auditArchive?: boolean;
 		fleet?: { name: string; gateway: string };
 		access?: {
 			subject: string | null;
 			platformAdmin: boolean;
 			audit?: boolean;
 			auditExport?: boolean;
+			auditDelete?: boolean;
 			ownLogs?: boolean;
 			ownBudgets?: boolean;
 		};

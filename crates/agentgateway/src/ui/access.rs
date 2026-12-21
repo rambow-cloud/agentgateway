@@ -13,6 +13,7 @@ pub(super) struct Principal {
 	pub(super) subject: Option<String>,
 	pub(super) audit: bool,
 	pub(super) audit_export: bool,
+	pub(super) audit_delete: bool,
 	own_logs: bool,
 	own_budgets: bool,
 	pub(super) platform_admin: bool,
@@ -36,6 +37,7 @@ pub(super) fn authenticate(
 			platform_admin: true,
 			audit: true,
 			audit_export: true,
+			audit_delete: false,
 			own_logs: false,
 			own_budgets: false,
 		});
@@ -57,6 +59,7 @@ pub(super) fn authenticate(
 	let path = req.uri().path();
 	let mut audit = platform_admin;
 	let mut audit_export = platform_admin;
+	let mut audit_delete = false;
 	let (mut own_logs, mut own_budgets) = (false, false);
 	for policy in cfg
 		.policies
@@ -68,6 +71,7 @@ pub(super) fn authenticate(
 			match (grant.resource, grant.access) {
 				(Resource::Audit, Access::View) => audit = true,
 				(Resource::Audit, Access::Export) => audit_export = true,
+				(Resource::Audit, Access::Delete) => audit_delete = true,
 				(Resource::Logs, Access::View) if grant.scope.is_some() => own_logs = true,
 				(Resource::LlmBudget, Access::View) if grant.scope.is_some() => own_budgets = true,
 				_ => return Err(denied()),
@@ -78,6 +82,7 @@ pub(super) fn authenticate(
 		require(
 			((own_logs || own_budgets) && path == "/api/config/access/activity")
 				|| (audit && path == "/api/audit")
+				|| ((audit || audit_delete) && path == "/api/audit/archive")
 				|| (audit_export && path == "/api/audit/export")
 				|| matches!(
 					path,
@@ -89,6 +94,7 @@ pub(super) fn authenticate(
 		subject: Some(sub.into()),
 		audit,
 		audit_export,
+		audit_delete,
 		own_logs,
 		own_budgets,
 		platform_admin,
@@ -690,6 +696,7 @@ mod tests {
 			platform_admin: false,
 			audit: false,
 			audit_export: false,
+			audit_delete: false,
 			own_logs: false,
 			own_budgets: false,
 		}
