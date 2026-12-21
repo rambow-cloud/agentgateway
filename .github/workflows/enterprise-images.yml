@@ -1,0 +1,70 @@
+name: Enterprise images
+on:
+  workflow_dispatch:
+  push:
+    tags: ['enterprise-v*.*.*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: enterprise-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version: '26.15.0'
+      - name: Select native toolchains and image names
+        run: |
+          rustup show active-toolchain
+          npm install -g "$(node -p 'require("./ui/package.json").packageManager')"
+          echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          tag="check-${GITHUB_SHA:0:12}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ $GITHUB_REF_NAME =~ ^enterprise-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build and check all three images
+        run: deploy/enterprise/images.sh build
+      - name: Verify login and personnel management on a fresh database
+        working-directory: deploy/enterprise
+        run: |
+          ../../ui/node_modules/.bin/playwright install --with-deps chromium
+          export GATEWAY_IMAGE="$IMAGE_PREFIX/agentgateway:$IMAGE_TAG"
+          ./init.sh
+          docker compose up -d --wait --wait-timeout 120
+          node smoke.cjs
+          AGENTGATEWAY_BIN=target/enterprise/agentgateway ./check.sh
+      - name: Sign in to GHCR for release tags
+        if: github.event_name == 'push'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested images
+        if: github.event_name == 'push'
+        run: deploy/enterprise/images.sh push
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: github.event_name == 'push'
+        with:
+          name: enterprise-image-digests
+          path: target/enterprise/digests.txt
+          if-no-files-found: error
