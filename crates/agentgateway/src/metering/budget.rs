@@ -242,12 +242,6 @@ pub(super) async fn settle(
 	tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 	event: &Event,
 ) -> anyhow::Result<()> {
-	if event.attempts.is_empty() {
-		let Some(scope) = &event.scope else {
-			return Ok(());
-		};
-		lock_period(tx, &scope.organization).await?;
-	}
 	let rows=sqlx::query("SELECT h.bucket,h.amount,h.thresholds,h.state,m.unit,m.ceiling,m.mode
         FROM agw_team_holds h JOIN agw_team_months m ON m.id=h.bucket WHERE h.event_id=$1 AND h.state IN ('pending','expired')
         ORDER BY h.bucket FOR UPDATE")
@@ -374,9 +368,27 @@ mod tests {
 				.await?;
 		assert_eq!(months, vec![("2026-02".into(), 10), ("2026-03".into(), 10)]);
 		assert_eq!(capture.event.attempts.len(), 1);
-		for _ in 0..2 {
-			deliver(&pool, &capture.event).await?;
-		}
+		// A failed batch must leave all files and reservations for replay.
+		let spool = tempfile::tempdir()?;
+		let path = spool.path();
+		persist(path, &capture.event).await?;
+		let mut invalid: Event = serde_json::from_value(serde_json::to_value(&capture.event)?)?;
+		invalid.id = "bad".into();
+		invalid.started_ms = i64::MAX;
+		persist(path, &invalid).await?;
+		assert!(drain(&pool, path).await.is_err());
+		assert_eq!(std::fs::read_dir(path)?.count(), 2);
+		assert_eq!(
+			sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agw_usage_events")
+				.fetch_one(&pool)
+				.await?,
+			0
+		);
+		fs::remove_file(path.join("bad.usage")).await?;
+		drain(&pool, path).await?;
+		persist(path, &capture.event).await?;
+		drain(&pool, path).await?;
+		assert_eq!(std::fs::read_dir(path)?.count(), 0);
 		let months: Vec<(i64, i64, i64)> =
 			sqlx::query_as("SELECT used,reserved,unknown FROM agw_team_months")
 				.fetch_all(&pool)

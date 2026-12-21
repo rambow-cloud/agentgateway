@@ -8,7 +8,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
-from verify import eventually
 
 
 def measure(args, digest, drained, period, calls):
@@ -44,13 +43,20 @@ def measure(args, digest, drained, period, calls):
     with psycopg.connect(
         os.environ["AGW_TEST_TENANT_DATABASE_URL"], autocommit=True
     ) as db:
-        eventually(
-            lambda: (
-                drained()
-                and db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
-                >= count
-            )
-        )
+        finished = time.monotonic()
+
+        def pending():
+            return count - db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
+
+        backlog = pending()
+        print(f"{count} requests, {backlog} pending at end of load", flush=True)
+        while not drained() or pending() > 0:
+            if time.monotonic() - finished >= args.max_drain_seconds:
+                raise AssertionError(
+                    f"Ledger drain timed out, {pending()} missing charges"
+                )
+            time.sleep(0.25)
+        drain_seconds = time.monotonic() - finished
         rows = db.execute("""
             SELECT gateway, count(DISTINCT id), count(*),
               count(*) FILTER (WHERE organization='north' AND workspace='ops'
@@ -76,6 +82,9 @@ def measure(args, digest, drained, period, calls):
         json.dumps(
             dict(
                 passed=passed,
+                backlog=backlog,
+                drain_seconds=round(drain_seconds, 3),
+                max_drain_seconds=args.max_drain_seconds,
                 gateway_sha256=digest,
                 clients=args.clients,
                 seconds=round(elapsed, 3),

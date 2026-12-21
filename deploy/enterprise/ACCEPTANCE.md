@@ -12,7 +12,7 @@ uv run --with 'psycopg[binary]>=3.2,<4' python examples/standalone-rbac/recovery
   --load-seconds 60 --clients 4 --min-rps 10 --max-p95-ms 300
 ```
 
-这是闭环压测。每个客户端完成一次请求后立即发起下一次。结果包含二进制摘要、两端成功请求数、总 tokens、吞吐和 p50/p95/p99 毫秒延迟。HTTP 错误、响应错误、重复计量、未结算预留和门槛不达标均使测试失败。门槛仅作为实验默认值。稳定性演练可将时长改为 1800 秒，记录 CPU、内存、磁盘及数据库容量。每次请求产生一笔账，测试前预留足够磁盘。
+这是闭环压测。每个客户端完成一次请求后立即发起下一次。结果包含二进制摘要、两端成功请求数、总 tokens、吞吐、p50/p95/p99 毫秒延迟、停止发压时待入账数量和排空耗时。默认要求在 15 秒内排空，可在测试前使用 `--max-drain-seconds` 设置目标。HTTP 错误、响应错误、重复计量、未结算预留和门槛不达标均使测试失败。门槛仅作为实验默认值。稳定性演练可将时长改为 1800 秒，记录 CPU、内存、磁盘及数据库容量。每次请求产生一笔账，测试前预留足够磁盘。
 
 省略 `--load-seconds` 并指定 `AGENTGATEWAY_PREVIOUS_BIN` 可执行[升级与恢复演练](../../examples/standalone-rbac/README.md#upgrade-and-restore-drill)。集群上的模拟供应商和控制器演练见 [Kubernetes 指南](KUBERNETES.md)。
 
