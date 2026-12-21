@@ -1,5 +1,7 @@
 """Exercise an isolated PostgreSQL cluster. Never connects to a supplied database."""
 
+import hashlib
+import json
 import os
 import secrets
 import shutil
@@ -7,13 +9,18 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from datetime import UTC, datetime
+from decimal import Decimal
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 # Share only the two-process harness. Use a new private database and listener.
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "llm-tenancy" / "postgres")
 )
+from usage_check import Model
 from verify import WAIT, Gateway, eventually, request
 
 ACCESS = "/api/config/access"
@@ -22,7 +29,28 @@ BINARY = os.environ.get("AGENTGATEWAY_BIN", "target/debug/agentgateway")
 PREVIOUS = os.environ["AGENTGATEWAY_PREVIOUS_BIN"]
 
 
-def run(cluster):
+def fingerprint(binary):
+    with open(shutil.which(binary) or binary, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def build(node, previous=False):
+    runtime = request(node.admin, "/api/runtime")
+    ui = runtime["ui"]
+    if previous:
+        assert "metering" not in ui and "auditArchive" not in ui, (
+            "Expected the pre-audit gateway"
+        )
+    else:
+        assert ui["metering"] and "auditArchive" in ui
+    return runtime["build"]
+
+
+def run(cluster, service):
+    # Local incremental builds can share the same dirty gitRevision.
+    old, current = fingerprint(PREVIOUS), fingerprint(BINARY)
+    assert old != current, "Upgrade requires two different gateway builds"
+    print(f"Gateway SHA-256 before {old}, after {current}")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -51,8 +79,66 @@ def run(cluster):
     os.environ["AGW_TEST_TENANT_DATABASE_URL"] = (
         f"postgresql://tester:{password}@127.0.0.1:{port}/postgres"
     )
-    w = Gateway(cluster, False, BASE)
-    r = Gateway(cluster, True, BASE)
+    previous = cluster / "previous"
+    previous.mkdir()
+    legacy = w = Gateway(previous, False, BASE)
+    base = BASE.replace(
+        'apiKey: "${OPENAI_API_KEY}"',
+        f"baseUrl: http://127.0.0.1:{service.server_port}/v1",
+    ).replace(
+        "  rbac:",
+        """  metering:
+    gateway: "${NODE}"
+    outbox: "${OUTBOX}"
+    priceVersion: restore
+  rbac:""",
+    )
+    period = datetime.now(UTC).strftime("%Y-%m")
+
+    def statement(node, organization):
+        return request(
+            node.admin, f"/api/accounting?organization={organization}&period={period}"
+        )["statement"]
+
+    def call(node, token, model, status=200):
+        result = request(
+            node.llm,
+            "/v1/chat/completions",
+            "POST",
+            {"model": model, "messages": [{"role": "user", "content": "recovery"}]},
+            status,
+            Authorization=f"Bearer {token}",
+        )
+        if status == 200:
+            assert result["usage"]["total_tokens"] == 10
+
+    def settled(org, tokens):
+        eventually(lambda: statement(w, org)["totals"]["tokens"] == str(tokens))
+        assert Decimal(statement(w, org)["totals"]["supplier"]) > 0
+
+    def spooled(scope):
+        # Ignore empty events generated before reaching the provider.
+        events = {}
+        for name in ("east", "west"):
+            for file in (cluster / name).glob("*.usage"):
+                event = json.loads(file.read_bytes())
+                if not event["attempts"] or event["scope"] != scope:
+                    continue
+                assert event["gateway"] == name and file.stem == event["id"]
+                assert [a["tokens"] for a in event["attempts"]] == [10]
+                assert event["id"] not in events
+                events[event["id"]] = name
+        return events
+
+    def capture(scope):
+        eventually(lambda: sorted(spooled(scope).values()) == ["east", "west"])
+        return spooled(scope)
+
+    def billed(report):
+        return {line["id"]: line["gateway"] for line in report["lines"]}
+
+    def drained():
+        return not any(cluster.glob("*/*.usage"))
 
     def control(*args):
         subprocess.run(
@@ -87,41 +173,52 @@ def run(cluster):
             **{"If-Match": str(generation)},
         )
 
+    def provision(org, user, model):
+        write("saveUser", value={"id": user, "name": user.title()})
+        write(
+            "saveOrganization",
+            value={
+                "id": org,
+                "name": org.title(),
+                "allowedModels": ["team/*"],
+                "admins": [],
+                "members": [user],
+            },
+        )
+        write(
+            "saveWorkspace",
+            value={
+                "id": "ops",
+                "organization": org,
+                "name": "Ops",
+                "allowedModels": [model],
+            },
+        )
+        scope = {"organization": org, "workspace": "ops", "user": user}
+        grant = {"scope": scope, "role": "developer", "allowedModels": [model]}
+        write("saveBinding", value=grant)
+        return grant, write("issueKey", scope=scope, name="Recovery")["key"]
+
     start()
     try:
-        with w.running(PREVIOUS):
-            assert directory(w)["principal"]["platformAdmin"]
-            write("saveUser", value={"id": "alice", "name": "Alice"})
-            write(
-                "saveOrganization",
-                value={
-                    "id": "north",
-                    "name": "North",
-                    "allowedModels": ["team/*"],
-                    "admins": [],
-                    "members": ["alice"],
-                },
-            )
-            write(
-                "saveWorkspace",
-                value={
-                    "id": "ops",
-                    "organization": "north",
-                    "name": "Ops",
-                    "allowedModels": ["team/fast"],
-                },
-            )
-            scope = {"organization": "north", "workspace": "ops", "user": "alice"}
-            grant = {
-                "scope": scope,
-                "role": "developer",
-                "allowedModels": ["team/fast"],
-            }
-            write("saveBinding", value=grant)
-            key = write("issueKey", scope=scope, name="Recovery")["key"]
-            assert w.models(key) == ["team/fast"]
-            generation = w.generation()
+        with legacy.running(PREVIOUS):
+            old_build = build(legacy, previous=True)
+            assert directory(legacy)["principal"]["platformAdmin"]
+            grant, key = provision("north", "alice", "team/fast")
+            assert legacy.models(key) == ["team/fast"]
+            generation = legacy.generation()
+
+        w = Gateway(cluster, False, base)
+        r = Gateway(cluster, True, base)
+        for node, name in [(w, "east"), (r, "west")]:
+            node.env.update(NODE=name, OUTBOX=str(cluster / name))
+
         with w.running(BINARY), r.running(BINARY):
+            new_build = build(w)
+            assert build(r) == new_build
+            assert request(w.admin, "/api/audit")["events"] == [], (
+                "Expected pre-audit writes"
+            )
             assert generation == w.generation() == r.generation()
             assert r.models(key) == ["team/fast"]
             # Rotate immediately after observing rejection to exercise re-arming.
@@ -132,21 +229,58 @@ def run(cluster):
                 r.project(r.baseline)
                 eventually(lambda: r.reload()["synchronized"])
             print("Upgrade and baseline rejection retained the previous grant")
+            other, south = provision("south", "bob", "team/large")
+            generation = w.generation()
+            eventually(lambda: r.generation() == generation)
+            assert r.models(south) == ["team/large"]
+            call(w, key, "team/large", 403)
+            call(r, south, "team/fast", 403)
+            call(w, key, "team/fast")
+            call(r, south, "team/large")
+            call(r, key, "team/fast")
+            settled("north", 20)
+            settled("south", 10)
+            eventually(drained)
+            recorded = {org: billed(statement(w, org)) for org in ("north", "south")}
+            costs = {
+                org: Decimal(statement(w, org)["totals"]["supplier"]) / count
+                for org, count in [("north", 2), ("south", 1)]
+            }
             stop()
             started = time.monotonic()
             try:
-                for gateway in [w, r]:
-                    assert gateway.models(key) == ["team/fast"]
+                for node in [w, r]:
+                    assert node.models(key) == ["team/fast"]
+                    call(node, key, "team/fast")
+                    call(node, south, "team/fast", 403)
+                north_ids = capture(grant["scope"])
+                assert not spooled(other["scope"])
+                # Keep the server offline across multiple delivery retries.
+                time.sleep(4)
+                for node in [w, r]:
+                    call(node, south, "team/large")
+                    call(node, key, "team/large", 403)
+                south_ids = capture(other["scope"])
+                assert spooled(grant["scope"]) == north_ids
+                assert north_ids.keys().isdisjoint(south_ids)
+                recorded["north"].update(north_ids)
+                recorded["south"].update(south_ids)
+                offline = time.monotonic() - started
             finally:
                 start()
             eventually(lambda: directory(w)["generation"] == generation)
+            settled("north", 40)
+            settled("south", 30)
+            eventually(drained)
             grant.update(role="viewer", allowedModels=[])
             saved = write("saveBinding", value=grant)
             eventually(lambda: r.generation() == saved["generation"])
             assert w.models(key) == r.models(key) == []
-            assert directory(r)["bindings"] == [grant]
+            assert (
+                grant in directory(r)["bindings"] and other in directory(r)["bindings"]
+            )
             print(
-                f"Database outage retained service. Reconnected and applied revocation in {time.monotonic() - started:.2f}s"
+                f"Database down for {offline:.2f}s. Both replicas served, replayed and applied revocation in {time.monotonic() - started:.2f}s from outage"
             )
             expected = directory(w)
             expected_reader = directory(r)
@@ -155,27 +289,62 @@ def run(cluster):
                 e["action"] == "saveBinding" and e["generation"] == saved["generation"]
                 for e in events
             )
+            reports = {org: statement(w, org) for org in ("north", "south")}
+            for org, count in [("north", 4), ("south", 3)]:
+                report = reports[org]
+                assert report["organization"] == org
+                assert set(report["groups"]["gateway"]) == {"east", "west"}
+                assert len(report["lines"]) == len(recorded[org]) == count
+                assert billed(report) == recorded[org], (
+                    f"Replayed charges differ for {org}"
+                )
+                assert all(
+                    line["workspace"] == "ops" and line["tokens"] == 10
+                    for line in report["lines"]
+                )
+                assert Decimal(report["totals"]["supplier"]) == costs[org] * count
+                print(org, report["totals"])
         stop()
+        point = time.monotonic()
         # A physical snapshot requires a cleanly stopped, complete cluster.
         shutil.copytree(data, backup)
         start()
-        with w.running(PREVIOUS):
-            assert directory(w)["bindings"] == [grant] and w.models(key) == []
+        with legacy.running(PREVIOUS):
+            assert build(legacy, previous=True) == old_build
+            assert directory(legacy)["bindings"] == expected["bindings"]
+            assert legacy.models(key) == [] and legacy.models(south) == ["team/large"]
+            assert legacy.generation() == saved["generation"]
         with w.running(BINARY):
+            assert build(w) == new_build
             assert request(w.admin, "/api/audit")["events"] == events
             write("saveUser", value={"id": "after", "name": "Post-backup"})
+            assert w.generation() == saved["generation"] + 1
+            call(w, south, "team/large")
+            settled("south", 40)
+            eventually(drained)
+        failure = time.monotonic()
         stop()
-        started = time.monotonic()
         data.rename(cluster / "post-backup")
         shutil.copytree(backup, data)
         start()
         with w.running(BINARY), r.running(BINARY):
+            assert build(w) == build(r) == new_build
             assert directory(w) == expected
             assert directory(r) == expected_reader
-            assert w.models(key) == r.models(key) == []
+            assert w.generation() == r.generation() == saved["generation"]
             assert request(r.admin, "/api/audit")["events"] == events
+            for node in [w, r]:
+                for org, report in reports.items():
+                    assert statement(node, org) == report
+            for node in [w, r]:
+                assert node.models(key) == [] and node.models(south) == ["team/large"]
+                call(node, key, "team/fast", 403)
+                call(node, south, "team/fast", 403)
+                call(node, south, "team/large")
+            settled("south", 50)
+            settled("north", 40)
             print(
-                f"Rollback and cold restore verified in {time.monotonic() - started:.2f}s. Exactly one post-backup change excluded."
+                f"Rollback and restore verified at generation {saved['generation']}. RTO {time.monotonic() - failure:.2f}s, recovery point age (RPO) {failure - point:.2f}s. Excluded one post-backup user change and one 10-token call."
             )
     finally:
         if (data / "postmaster.pid").exists():
@@ -183,5 +352,15 @@ def run(cluster):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory))
+    if not __debug__:
+        sys.exit("Recovery checks require Python assertions")
+    Model.pause.set()
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        ThreadingHTTPServer(("127.0.0.1", 0), Model) as service,
+    ):
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        try:
+            run(Path(directory).resolve(), service)
+        finally:
+            service.shutdown()

@@ -30,6 +30,7 @@ type testADS struct {
 	discovery.UnimplementedAggregatedDiscoveryServiceServer
 	updates chan []*discovery.Resource
 	errors  chan error
+	acks    chan string
 }
 
 func (s *testADS) DeltaAggregatedResources(stream discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer) error {
@@ -63,6 +64,13 @@ func (s *testADS) DeltaAggregatedResources(stream discovery.AggregatedDiscoveryS
 				}
 			}
 			if r.ResponseNonce != "" {
+				if r.TypeUrl == resourceType && r.ErrorDetail == nil {
+					select {
+					case s.acks <- r.ResponseNonce:
+					case <-stream.Context().Done():
+						return nil
+					}
+				}
 				continue
 			}
 			if r.TypeUrl == resourceType {
@@ -97,11 +105,15 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Method == "GET" && r.URL.Path == "/probe" {
+			_, _ = io.WriteString(w, "origin ready")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":90,"completion_tokens":20,"total_tokens":110}}`)
 	}))
 	defer server.Close()
-	ads := &testADS{updates: make(chan []*discovery.Resource, 2), errors: make(chan error, 4)}
+	ads := &testADS{updates: make(chan []*discovery.Resource, 2), errors: make(chan error, 4), acks: make(chan string, 4)}
 	service := grpc.NewServer()
 	discovery.RegisterAggregatedDiscoveryServiceServer(service, ads)
 	xds, err := net.Listen("tcp", "127.0.0.1:0")
@@ -123,6 +135,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 		"bind":     fmt.Sprintf(`{"bind":{"key":"http","port":%d,"protocol":"HTTP"}}`, port),
 		"listener": `{"listener":{"key":"red/ingress.http","bindKey":"http","name":{"gatewayName":"ingress","gatewayNamespace":"red","listenerName":"http"},"protocol":"HTTP"}}`,
 		"route":    `{"route":{"key":"red/chat.00.http","listenerKey":"red/ingress.http","name":{"kind":"HTTPRoute","namespace":"red","name":"chat"},"matches":[{"path":{"pathPrefix":"/"}}],"backends":[{"backend":{"backend":"red/model"},"weight":1}]}}`,
+		"probe":    fmt.Sprintf(`{"route":{"key":"red/probe.00.http","listenerKey":"red/ingress.http","name":{"kind":"HTTPRoute","namespace":"red","name":"probe"},"matches":[{"path":{"exact":"/probe"}}],"backends":[{"backend":{"inline":{"hostname":"127.0.0.1","port":%d}},"weight":1}]}}`, server.Listener.Addr().(*net.TCPAddr).Port),
 		"backend":  fmt.Sprintf(`{"backend":{"key":"red/model","name":{"name":"model","namespace":"red"},"ai":{"providerGroups":[{"providers":[{"name":"local","openai":{},"baseUrl":"%s/v1"}]}]}}}`, server.URL),
 	} {
 		r := &api.Resource{}
@@ -185,7 +198,35 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 		_, _ = io.Copy(io.Discard, result.Body)
 		return result.StatusCode
 	}
+	acked := func(version string) {
+		t.Helper()
+		select {
+		case got := <-ads.acks:
+			if got != version {
+				t.Fatalf("xDS ACK %s, expected %s", got, version)
+			}
+		case err := <-ads.errors:
+			t.Fatal(err)
+		case <-ctx.Done():
+			t.Fatalf("missing ACK for %s", version)
+		}
+	}
+	probe := func() {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr+"/probe", nil)
+		check(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		check(t, err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		check(t, err)
+		if resp.StatusCode != 200 || string(body) != "origin ready" {
+			t.Fatalf("probe: HTTP %d %s", resp.StatusCode, body)
+		}
+	}
+	acked("1")
 	eventually(t, func() bool { return post("unknown") == 401 })
+	probe()
 	// Simulate a more specific authentication policy returning an ordinary
 	// credential with the same role. It must fail the enterprise Require rule.
 	var conflicting []*api.Policy
@@ -198,12 +239,12 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 		conflicting = append(conflicting, other)
 	}
 	ads.updates <- policies(conflicting, "2")
-	time.Sleep(500 * time.Millisecond)
+	acked("2")
 	if code := post("test-virtual-key"); code != 403 {
 		t.Fatalf("substituted credential got HTTP %d", code)
 	}
 	ads.updates <- policies(before, "3")
-	time.Sleep(500 * time.Millisecond)
+	acked("3")
 	if code := post("test-virtual-key"); code != 200 {
 		t.Fatalf("valid key: HTTP %d", code)
 	}
@@ -212,6 +253,17 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 		t.Fatalf("budget: HTTP %d", code)
 	}
 	ads.updates <- policies(after, "4")
+	acked("4")
 	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
 	t.Log("live proxy: HTTP 401, 200, 429, then denied after revocation")
+	service.Stop()
+	started := time.Now()
+	for range 5 {
+		time.Sleep(400 * time.Millisecond)
+		probe()
+		if code := post("test-virtual-key"); code != 401 && code != 403 {
+			t.Fatalf("revocation during xDS outage: HTTP %d", code)
+		}
+	}
+	t.Logf("ADS stopped for %s: 5 origin probes succeeded, 5 revoked calls denied", time.Since(started))
 }

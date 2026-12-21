@@ -214,7 +214,10 @@ Render and compare the baseline on each replica before a rolling update.
 
 ## Upgrade and restore drill
 
-Run the following as an unprivileged user with PostgreSQL 17 `initdb`, `postgres` and `pg_ctl`
+See the [operations guide](OPERATIONS.md) for the compatibility matrix,
+backup and failover steps, measured recovery times and data loss.
+
+Run the following as an unprivileged user with Python 3.11+ and PostgreSQL 17 `initdb`, `postgres` and `pg_ctl`
 on PATH. Build the previous gateway from the pre-audit revision `d8fe4f8a` in a separate
 checkout. The script starts its own disposable password-protected PostgreSQL instance. It
 does not access the configured production database.
@@ -224,8 +227,9 @@ AGENTGATEWAY_PREVIOUS_BIN=/path/to/previous/agentgateway python3 examples/standa
 ```
 
 The drill upgrades from the previous gateway, rejects an invalid configuration drift,
-stops the database during model discovery, verifies post-recovery revocation, rolls back the
-gateway, restores a cold backup and checks both views, versions, keys and audit records.
+stops the database during real proxy calls to a local model, checks replay and revocation,
+rolls back the gateway, restores a cold backup and checks both views, versions, keys,
+audit records and monthly statements for two organizations.
 The prior binary requires a baseline without the new `policies` field. Keep writes frozen while
 running that version because it cannot produce management audit events. The audit schema has
 its own migration history so the prior binary can read the existing configuration store.

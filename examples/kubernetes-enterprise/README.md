@@ -99,10 +99,15 @@ acknowledgements and probe the serving gateway separately.
 Set KUBEBUILDER_ASSETS to the directory containing kube-apiserver and etcd.
 The browser check also needs the UI's Playwright dependencies and Chromium.
 Use an absolute AGENTGATEWAY_BIN path and a fresh, disposable PostgreSQL
-database for the live proxy check.
+database for the live proxy check. The following example assumes a local
+PostgreSQL server accepting the current user and an envtest tools directory.
+Create a new database for each run and remove it when finished.
 
 ```sh
-AGW_TEST_BROWSER=1 AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" \
+createdb agw_proxy_test
+KUBEBUILDER_ASSETS=/path/to/envtest \
+  AGW_TEST_TENANT_DATABASE_URL=postgresql://localhost/agw_proxy_test \
+  AGW_TEST_BROWSER=1 AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" \
   go test -count=1 -v ./controller/pkg/enterprise
 ```
 
@@ -110,4 +115,6 @@ The test starts an isolated Kubernetes API server and two namespace controllers.
 It uses real service-account tokens, browser CRUD, the repository policy
 translator, a local Delta ADS fixture and the Rust proxy. The test supplies
 native attachment conditions and the test listener, route and model backend.
+After an ACK it stops ADS and verifies continued routing and denial of revoked keys.
+See the [recovery guide](../standalone-rbac/OPERATIONS.md) for failure handling.
 It does not run a cluster scheduler, external ingress or cloud load balancer.
