@@ -49,7 +49,7 @@ type Editor =
 	| { kind: 'workspace'; organization: string; value?: Workspace }
 	| { kind: 'membership'; place: Place; value?: Binding }
 	| { kind: 'key'; scope: Scope }
-	| { kind: 'remove'; label: string; change: Change };
+	| { kind: 'confirm'; title?: string; label: string; change: Change };
 
 const roles: Record<Role, string> = {
 	workspaceAdmin: 'Workspace admin',
@@ -163,6 +163,12 @@ function DirectoryPage({
 	const p = data.permissions;
 	const managedOrgs = new Set(p.manageWorkspaces);
 	const managedPlaces = new Set(p.manageMembers.map(placeId));
+	const reviews = new Map(data.reviews?.map(r => [scopeId(r.binding.scope), r]));
+	const exitTasks = {
+		idp: 'IdP account and sessions',
+		kubernetes: 'Kubernetes RBAC',
+		policies: 'Traffic policies and credentials'
+	} as const;
 	const editable = new Set(p.editBindings.map(scopeId));
 	const inherited = new Set(data.inherited?.map(scopeId));
 	const direct = new Map((data.directBindings ?? data.bindings).map(b => [scopeId(b.scope), b]));
@@ -179,8 +185,16 @@ function DirectoryPage({
 		setEditor({ form, generation: data.generation });
 	};
 	const remove = (label: string, change: Change) => (
-		<Button type="link" danger onClick={() => open({ kind: 'remove', label, change })}>
+		<Button type="link" danger onClick={() => open({ kind: 'confirm', label, change })}>
 			{change.action === 'revokeKey' ? 'Revoke' : 'Remove'}
+		</Button>
+	);
+	const confirm = (title: string, label: string, change: Change) => (
+		<Button
+			danger={change.action === 'reviewAccess' && !change.keep}
+			onClick={() => open({ kind: 'confirm', title, label, change })}
+		>
+			{title}
 		</Button>
 	);
 	const edit = (form: Editor) => (
@@ -451,6 +465,7 @@ function DirectoryPage({
 														{!u.protectedAdmin && u.id !== access.subject && (
 															<>
 																<Button
+																	disabled={data.exits?.some(exit => exit.user === u.id)}
 																	type="link"
 																	onClick={() =>
 																		open({
@@ -533,6 +548,124 @@ function DirectoryPage({
 								/>
 							)
 						},
+						...(p.manageOrganizations || managedOrgs.size
+							? [
+									{
+										key: 'reviews',
+										label: 'Access reviews',
+										children: (
+											<div className="page-stack">
+												<Typography.Text>
+													Review each workspace grant every 90 days. Revoking a grant deletes its
+													database keys and blocks current inheritance.
+												</Typography.Text>
+												<Table
+													rowKey={b => scopeId(b.scope)}
+													dataSource={data.bindings.filter(
+														b =>
+															matches(b.scope.organization) && managedOrgs.has(b.scope.organization)
+													)}
+													columns={[
+														{
+															title: 'Organization / workspace / user',
+															render: (_, b) => scopeName(b.scope)
+														},
+														{ title: 'Role', render: (_, b) => roles[b.role] },
+														{ title: 'Models', dataIndex: 'allowedModels', render: models },
+														{
+															title: 'Last review',
+															render: (_, b) => {
+																const review = reviews.get(scopeId(b.scope));
+																return (
+																	<>
+																		{(!review ||
+																			Date.now() / 1000 - review.reviewedAt >= 90 * 86400) && (
+																			<Tag color="orange">Due</Tag>
+																		)}
+																		{review && (
+																			<span>
+																				{new Date(review.reviewedAt * 1000).toLocaleDateString()} ·{' '}
+																				{review.reviewer ?? 'Local admin'}
+																			</span>
+																		)}
+																	</>
+																);
+															}
+														},
+														{
+															render: (_, { scope, expiresAt }) =>
+																writable &&
+																scope.user !== access.subject && (
+																	<Space>
+																		{expiresAt && expiresAt <= Date.now() / 1000 ? (
+																			<Tag>Expired</Tag>
+																		) : (
+																			confirm('Keep', scopeName(scope), {
+																				action: 'reviewAccess',
+																				scope,
+																				keep: true
+																			})
+																		)}
+																		{confirm('Revoke', scopeName(scope), {
+																			action: 'reviewAccess',
+																			scope,
+																			keep: false
+																		})}
+																	</Space>
+																)
+														}
+													]}
+												/>
+												{data.exclusions
+													?.filter(s => matches(s.organization))
+													.map(scope => (
+														<Space key={scopeId(scope)}>
+															<Tag>Blocked</Tag>
+															{scopeName(scope)}
+															{writable &&
+																scope.user !== access.subject &&
+																confirm('Restore inheritance', scopeName(scope), {
+																	action: 'restoreInheritance',
+																	scope
+																})}
+														</Space>
+													))}
+												{!!data.exits?.length && (
+													<>
+														<Typography.Title level={5}>
+															Offboarding · all organizations
+														</Typography.Title>
+														<Typography.Text>
+															Confirm each external cleanup after completing it or verifying it does
+															not apply. Accounts remain suspended.
+														</Typography.Text>
+														{data.exits.map(exit => (
+															<Space wrap key={exit.user}>
+																<strong>{exit.user}</strong>
+																{(Object.keys(exitTasks) as (keyof typeof exitTasks)[]).map(
+																	task => (
+																		<span key={task}>
+																			{exit[task] ? (
+																				<Tag color="green">{exitTasks[task]}</Tag>
+																			) : (
+																				platform &&
+																				confirm('Confirm ' + exitTasks[task], exit.user, {
+																					action: 'confirmExit',
+																					value: { ...exit, [task]: true }
+																				})
+																			)}
+																		</span>
+																	)
+																)}
+															</Space>
+														))}
+													</>
+												)}
+											</div>
+										)
+									}
+								]
+							: []),
 						{
 							key: 'requests',
 							label: 'Requests',
@@ -806,7 +939,7 @@ function AccessEditor({
 	const affected =
 		e.kind === 'membership'
 			? e.value?.scope
-			: e.kind === 'remove' && e.change.action === 'removeBinding'
+			: e.kind === 'confirm' && e.change.action === 'removeBinding'
 				? e.change.scope
 				: undefined;
 	const synced = e.kind === 'group' && managedGroup(data, e.value);
@@ -840,10 +973,8 @@ function AccessEditor({
 					? 'Onboard people'
 					: e.kind === 'lifecycle'
 						? `${lifecycle[e.action]} user`
-						: e.kind === 'remove'
-							? e.change.action === 'revokeKey'
-								? 'Revoke key'
-								: 'Remove'
+						: e.kind === 'confirm'
+							? (e.title ?? (e.change.action === 'revokeKey' ? 'Revoke key' : 'Remove'))
 							: e.kind === 'key'
 								? 'Issue key'
 								: (existing ? 'Edit ' : 'Add ') + e.kind;
@@ -922,7 +1053,7 @@ function AccessEditor({
 				});
 			case 'key':
 				return save({ action: 'issueKey', name, scope: e.scope });
-			case 'remove':
+			case 'confirm':
 				return save(e.change);
 		}
 	};
@@ -948,12 +1079,15 @@ function AccessEditor({
 			okText={
 				e.kind === 'lifecycle'
 					? lifecycle[e.action]
-					: e.kind === 'remove' || e.kind === 'key'
+					: e.kind === 'confirm' || e.kind === 'key'
 						? title
 						: 'Save'
 			}
 			okButtonProps={{
-				danger: e.kind === 'remove' || (e.kind === 'lifecycle' && e.action !== 'resumeUser')
+				danger:
+					(e.kind === 'confirm' &&
+						(!e.title || (e.change.action === 'reviewAccess' && !e.change.keep))) ||
+					(e.kind === 'lifecycle' && e.action !== 'resumeUser')
 			}}
 			onOk={() => form.submit()}
 			onCancel={() => !saving && close()}
@@ -1094,7 +1228,7 @@ function AccessEditor({
 						</Form.Item>
 					</>
 				)}
-				{e.kind === 'remove' && (
+				{e.kind === 'confirm' && (
 					<p>
 						{title} <strong>{e.label}</strong>?
 					</p>
@@ -1133,7 +1267,7 @@ function AccessEditor({
 				{e.kind !== 'proposal' &&
 					e.kind !== 'decision' &&
 					e.kind !== 'membership' &&
-					e.kind !== 'remove' &&
+					e.kind !== 'confirm' &&
 					e.kind !== 'onboard' &&
 					e.kind !== 'lifecycle' && (
 						<Form.Item label="Name" name="name" rules={required}>
@@ -1217,7 +1351,7 @@ function AccessEditor({
 						</Form.List>
 					</>
 				)}
-				{(e.kind === 'group' || (e.kind === 'remove' && e.change.action === 'removeGroup')) && (
+				{(e.kind === 'group' || (e.kind === 'confirm' && e.change.action === 'removeGroup')) && (
 					<p>
 						Removing the last grant for a workspace permanently revokes that member’s database keys
 						in it.
