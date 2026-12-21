@@ -1,0 +1,68 @@
+# Apply to a single namespace containing an AI HTTPRoute named chat.
+# Replace the sample digest with the SHA-256 of a random, high-entropy virtual key.
+apiVersion: enterprise.agentgateway.dev/v1alpha1
+kind: EnterpriseAgentgatewayRBACPolicy
+metadata:
+  name: platform
+spec:
+  subjects:
+  - {kind: Group, name: gateway-managers}
+  grants:
+  - {resource: roles, verbs: [get, list, create, update, delete]}
+  - {resource: policies, verbs: [get, list, create, update, delete]}
+  - {resource: budgets, verbs: [get, list, create, delete]}
+  - {resource: access, verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gateway-managers
+rules:
+- apiGroups: [enterprise.agentgateway.dev]
+  resources: [enterpriseagentgatewaypolicies, enterpriseagentgatewayrolebindings, enterpriseagentgatewaybudgets]
+  verbs: [get, list, create, update, delete]
+- apiGroups: [enterprise.agentgateway.dev]
+  resources: [enterpriseagentgatewayrbacpolicies]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gateway-managers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gateway-managers
+subjects:
+- kind: Group
+  name: gateway-managers
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: enterprise.agentgateway.dev/v1alpha1
+kind: EnterpriseAgentgatewayBudget
+metadata:
+  name: monthly
+spec:
+  limit: {unit: Tokens, amount: 100000}
+  reserve: 1000
+  window: {unit: Month, alignment: Calendar, timeZone: Asia/Shanghai}
+  onBudgetExceeded: Block
+---
+apiVersion: enterprise.agentgateway.dev/v1alpha1
+kind: EnterpriseAgentgatewayRoleBinding
+metadata:
+  name: engineers
+spec:
+  roles: [developer]
+  subjects:
+  - virtualKey: alice
+    keyHash: sha256:0000000000000000000000000000000000000000000000000000000000000000
+---
+apiVersion: enterprise.agentgateway.dev/v1alpha1
+kind: EnterpriseAgentgatewayPolicy
+metadata:
+  name: chat
+spec:
+  role: developer
+  roleBindingRef: engineers
+  budgetRef: monthly

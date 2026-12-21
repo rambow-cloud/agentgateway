@@ -294,14 +294,22 @@ async fn apply_request_policies(
 	if request_protocol == RequestProtocol::AI {
 		c.inputs.cfg.budget_policy.apply(l)?;
 	}
-	if let Some(meter) = &c.inputs.cfg.metering
-		&& request_protocol == RequestProtocol::AI
+	if request_protocol == RequestProtocol::AI
 		&& !(req.method() == ::http::Method::GET
 			&& req.uri().path().ends_with("/models")
 			&& !req.headers().contains_key("upgrade"))
 		&& l.meter.is_none()
 	{
-		l.meter = Some(meter.begin_ai(req.extensions()).await?);
+		if let Some(meter) = &c.inputs.cfg.metering {
+			l.meter = Some(Box::pin(meter.begin_ai(req.extensions(), l.route_name.as_ref())).await?);
+		} else if c.inputs.cfg.xds.address.is_some()
+			&& req
+				.extensions()
+				.get::<crate::http::apikey::Claims>()
+				.is_some_and(|a| a.metadata.pointer("/agwNative/budget").is_some())
+		{
+			return Err(ProxyError::MeteringUnavailable);
+		}
 	}
 	let egress = pol
 		.substrate_egress

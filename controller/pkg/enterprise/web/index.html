@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agentgateway · Kubernetes</title>
+<link rel="stylesheet" href="app.css"><script defer src="app.js"></script>
+</head>
+<body>
+<header><strong>agentgateway</strong><span>Kubernetes</span><span id="namespace"></span><button id="logout" hidden>Disconnect</button></header>
+<main>
+<section id="login">
+<h1>Connect to Kubernetes</h1>
+<p>Use a short-lived token for the management audience. It stays in this tab until you disconnect or reload.</p>
+<form id="connect"><label>Bearer token<input id="token" type="password" autocomplete="off" required></label><button class="primary">Connect</button></form>
+</section>
+<section hidden id="workspace">
+<nav aria-label="Resources">
+<button data-kind="policies">Policies</button><button data-kind="roles">Role bindings</button><button data-kind="budgets">Budgets</button><button data-kind="access">Management access</button>
+</nav>
+<div class="row"><h1 id="title"></h1><button id="refresh">Refresh</button><button id="new" class="primary">Create</button></div>
+<p id="help"></p>
+<section class="panel"><table><thead><tr><th>Name</th><th>Source</th><th>Status</th><th>Version</th><th></th></tr></thead><tbody id="items"></tbody></table><p id="empty" hidden>No resources in this namespace.</p></section>
+</section>
+<p id="error" role="alert"></p>
+</main>
+<dialog>
+<form id="editor">
+<h2 id="heading"></h2>
+<label>Resource name<input id="name" required maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"></label>
+<label>Spec · JSON<textarea id="spec" rows="14" spellcheck="false" required></textarea></label>
+<p id="issue" role="alert"></p>
+<div class="row"><button type="button" id="remove">Delete</button><button type="button" id="cancel">Close</button><button id="save" class="primary">Save</button></div>
+</form>
+</dialog>
+</body></html>

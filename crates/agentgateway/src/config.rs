@@ -524,12 +524,22 @@ pub fn parse_config(
 		);
 	}
 	let metering = if let Some(settings) = raw.metering {
-		let issuer = raw
-			.rbac
-			.as_ref()
-			.ok_or_else(|| anyhow::anyhow!("config.metering requires config.rbac"))?
-			.issuer
-			.clone();
+		let issuer = if xds.address.is_some() {
+			anyhow::ensure!(
+				mode != ConfigStoreMode::Hybrid
+					&& settings.budgets.is_empty()
+					&& settings.cost_centers.is_empty(),
+				"xDS metering requires file storage and Kubernetes-owned budgets and assignments"
+			);
+			String::new()
+		} else {
+			raw
+				.rbac
+				.as_ref()
+				.ok_or_else(|| anyhow::anyhow!("config.metering requires config.rbac in Standalone mode"))?
+				.issuer
+				.clone()
+		};
 		anyhow::ensure!(
 			database
 				.as_ref()

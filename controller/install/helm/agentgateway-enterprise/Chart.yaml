@@ -1,0 +1,5 @@
+apiVersion: v2
+name: agentgateway-enterprise
+description: Optional namespaced management server and policy reconciler for agentgateway
+type: application
+version: 0.1.0

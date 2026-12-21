@@ -1,0 +1,217 @@
+package enterprise
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agentgateway/agentgateway/api"
+	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+const resourceType = "type.googleapis.com/agentgateway.dev.resource.Resource"
+
+type testADS struct {
+	discovery.UnimplementedAggregatedDiscoveryServiceServer
+	updates chan []*discovery.Resource
+	errors  chan error
+}
+
+func (s *testADS) DeltaAggregatedResources(stream discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer) error {
+	inputs := make(chan *discovery.DeltaDiscoveryRequest)
+	go func() {
+		defer close(inputs)
+		for {
+			r, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			select {
+			case inputs <- r:
+			case <-stream.Context().Done():
+				return
+			}
+		}
+	}()
+	var send <-chan []*discovery.Resource
+	n := 0
+	for {
+		select {
+		case r, ok := <-inputs:
+			if !ok {
+				return nil
+			}
+			if r.ErrorDetail != nil {
+				select {
+				case s.errors <- fmt.Errorf("xDS NACK: %s", r.ErrorDetail.Message):
+				default:
+				}
+			}
+			if r.ResponseNonce != "" {
+				continue
+			}
+			if r.TypeUrl == resourceType {
+				send = s.updates
+				continue
+			}
+			if err := stream.Send(&discovery.DeltaDiscoveryResponse{Nonce: "empty", TypeUrl: r.TypeUrl}); err != nil {
+				return err
+			}
+		case resources := <-send:
+			n++
+			if err := stream.Send(&discovery.DeltaDiscoveryResponse{Resources: resources, TypeUrl: resourceType, Nonce: fmt.Sprint(n), SystemVersionInfo: fmt.Sprint(n)}); err != nil {
+				return err
+			}
+		case <-stream.Context().Done():
+			return nil
+		}
+	}
+}
+
+// Feed translated policies to the actual Rust data plane over Delta ADS.
+// The listener and local provider are test fixtures. No external AI service is used.
+func exerciseProxy(t *testing.T, before, after []*api.Policy) {
+	binary := os.Getenv("AGENTGATEWAY_BIN")
+	if binary == "" {
+		t.Log("set AGENTGATEWAY_BIN and AGW_TEST_TENANT_DATABASE_URL for the live proxy check")
+		return
+	}
+	db := os.Getenv("AGW_TEST_TENANT_DATABASE_URL")
+	if db == "" {
+		t.Fatal("use an empty disposable PostgreSQL database")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":90,"completion_tokens":20,"total_tokens":110}}`)
+	}))
+	defer server.Close()
+	ads := &testADS{updates: make(chan []*discovery.Resource, 2), errors: make(chan error, 4)}
+	service := grpc.NewServer()
+	discovery.RegisterAggregatedDiscoveryServiceServer(service, ads)
+	xds, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	go func() { _ = service.Serve(xds) }()
+	defer service.Stop()
+	binding, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	addr := binding.Addr().String()
+	port := binding.Addr().(*net.TCPAddr).Port
+	check(t, binding.Close())
+	encode := func(name, version string, r *api.Resource) *discovery.Resource {
+		b, err := anypb.New(r)
+		check(t, err)
+		return &discovery.Resource{Name: name, Version: version, Resource: b}
+	}
+	var resources []*discovery.Resource
+	for name, js := range map[string]string{
+		"bind":     fmt.Sprintf(`{"bind":{"key":"http","port":%d,"protocol":"HTTP"}}`, port),
+		"listener": `{"listener":{"key":"red/ingress.http","bindKey":"http","name":{"gatewayName":"ingress","gatewayNamespace":"red","listenerName":"http"},"protocol":"HTTP"}}`,
+		"route":    `{"route":{"key":"red/chat.00.http","listenerKey":"red/ingress.http","name":{"kind":"HTTPRoute","namespace":"red","name":"chat"},"matches":[{"path":{"pathPrefix":"/"}}],"backends":[{"backend":{"backend":"red/model"},"weight":1}]}}`,
+		"backend":  fmt.Sprintf(`{"backend":{"key":"red/model","name":{"name":"model","namespace":"red"},"ai":{"providerGroups":[{"providers":[{"name":"local","openai":{},"baseUrl":"%s/v1"}]}]}}}`, server.URL),
+	} {
+		r := &api.Resource{}
+		check(t, protojson.Unmarshal([]byte(js), r))
+		resources = append(resources, encode(name, "1", r))
+	}
+	policies := func(list []*api.Policy, version string) []*discovery.Resource {
+		var result []*discovery.Resource
+		for _, p := range list {
+			p.Target = &api.PolicyTarget{Kind: &api.PolicyTarget_Route{Route: &api.PolicyTarget_RouteTarget{Kind: "HTTPRoute", Namespace: "red", Name: "chat"}}}
+			result = append(result, encode(p.Key, version, &api.Resource{Kind: &api.Resource_Policy{Policy: p}}))
+		}
+		return result
+	}
+	ads.updates <- append(resources, policies(before, "1")...)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "gateway.yaml")
+	check(t, os.WriteFile(file, []byte(fmt.Sprintf(`config:
+  database:
+    url: "${DATABASE_URL}"
+  logging:
+    database:
+      enabled: false
+  metering:
+    outbox: %s/outbox
+    gateway: ingress
+    priceVersion: v1
+`, dir)), 0600))
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "-f", file)
+	cmd.Env = append(os.Environ(), "DATABASE_URL="+db, "NAMESPACE=red", "GATEWAY=ingress", "XDS_ADDRESS=http://"+xds.Addr().String(), "ADMIN_ADDR=127.0.0.1:0", "STATS_ADDR=127.0.0.1:0", "READINESS_ADDR=127.0.0.1:0", "UI_READ_ONLY=true", "ADMIN_UI_ENABLED=false")
+	var log bytes.Buffer
+	cmd.Stderr = &log
+	cmd.Stdout = &log
+	check(t, cmd.Start())
+	defer func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+		if t.Failed() {
+			s := strings.ReplaceAll(log.String(), db, "[redacted]")
+			t.Log(s[:min(len(s), 3000)] + s[max(0, len(s)-960):])
+		}
+	}()
+	post := func(token string) int {
+		select {
+		case err := <-ads.errors:
+			t.Fatal(err)
+		default:
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", "http://"+addr+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"test"}]}`))
+		check(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		result, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0
+		}
+		defer result.Body.Close()
+		_, _ = io.Copy(io.Discard, result.Body)
+		return result.StatusCode
+	}
+	eventually(t, func() bool { return post("unknown") == 401 })
+	// Simulate a more specific authentication policy returning an ordinary
+	// credential with the same role. It must fail the enterprise Require rule.
+	var conflicting []*api.Policy
+	for _, p := range before {
+		other := proto.Clone(p).(*api.Policy)
+		if auth := other.GetTraffic().GetApiKeyAuth(); auth != nil {
+			auth.ApiKeys[0].Metadata, err = structpb.NewStruct(map[string]any{"role": "developer"})
+			check(t, err)
+		}
+		conflicting = append(conflicting, other)
+	}
+	ads.updates <- policies(conflicting, "2")
+	time.Sleep(500 * time.Millisecond)
+	if code := post("test-virtual-key"); code != 403 {
+		t.Fatalf("substituted credential got HTTP %d", code)
+	}
+	ads.updates <- policies(before, "3")
+	time.Sleep(500 * time.Millisecond)
+	if code := post("test-virtual-key"); code != 200 {
+		t.Fatalf("valid key: HTTP %d", code)
+	}
+	time.Sleep(time.Second)
+	if code := post("test-virtual-key"); code != 429 {
+		t.Fatalf("budget: HTTP %d", code)
+	}
+	ads.updates <- policies(after, "4")
+	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
+	t.Log("live proxy: HTTP 401, 200, 429, then denied after revocation")
+}
