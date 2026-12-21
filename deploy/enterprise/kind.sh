@@ -13,6 +13,8 @@ tools/kind create cluster --name "$cluster" --image kindest/node:v1.37.0 --wait 
 cleanup() {
   if [[ $? != 0 ]]; then
     kubectl get pods,pvc,svc -A || true
+    kubectl -n red logs deployment/ingress --tail=30 || true
+    kubectl -n agw-system logs deployment/agw-agentgateway --tail=20 || true
     kubectl -n red get events --sort-by=.lastTimestamp | tail -30 || true
     kubectl -n red get agentgatewaypolicy,enterpriseagentgatewaypolicy -o json | jq '.items[].status' || true
   fi
