@@ -436,6 +436,25 @@ impl ConfigResourceStore {
 		prepared: Vec<PreparedResource>,
 		expected_generation: Option<i64>,
 	) -> anyhow::Result<ConfigResourcesResponse> {
+		self
+			.upsert_with_revocations(prepared, expected_generation, &[])
+			.await
+	}
+
+	// A directory write and the affected database keys share a generation,
+	// transaction and reload notification. The caller validates the final snapshot.
+	pub(crate) async fn upsert_with_revocations(
+		&self,
+		prepared: Vec<PreparedResource>,
+		expected_generation: Option<i64>,
+		revoked: &[String],
+	) -> anyhow::Result<ConfigResourcesResponse> {
+		anyhow::ensure!(
+			revoked.is_empty()
+				|| (expected_generation.is_some()
+					&& matches!(prepared.as_slice(), [r] if r.kind == ConfigResourceKind::AccessDirectory)),
+			"Key revocation requires a pinned directory update"
+		);
 		if prepared.is_empty() {
 			let generation = self.snapshot(None).await?.generation;
 			if let Some(expected) = expected_generation
@@ -455,10 +474,13 @@ impl ConfigResourceStore {
 			});
 		}
 		let (resources, generation) = match &self.pool {
-			DatabasePool::Sqlite(pool) => upsert_sqlite(pool, prepared, expected_generation).await?,
+			DatabasePool::Sqlite(pool) => {
+				upsert_sqlite(pool, prepared, expected_generation, revoked).await?
+			},
 			DatabasePool::Postgres(pool) => {
 				upsert_postgres(
 					pool,
+					revoked,
 					self.directory_write,
 					prepared,
 					expected_generation,
@@ -2580,9 +2602,23 @@ async fn upsert_sqlite(
 	pool: &SqlitePool,
 	prepared: Vec<PreparedResource>,
 	expected_generation: Option<i64>,
+	revoked: &[String],
 ) -> anyhow::Result<(Vec<ConfigResource>, i64)> {
 	let mut tx = pool.begin_with(SQLITE_BEGIN_IMMEDIATE).await?;
 	let generation = bump_generation_sqlite(&mut tx, expected_generation).await?;
+	for id in revoked {
+		anyhow::ensure!(
+			soft_delete_sqlite(
+				&mut tx,
+				ConfigResourceKind::LlmApiKey,
+				id,
+				&Utc::now().to_rfc3339()
+			)
+			.await?
+			.is_some(),
+			"Personal key changed"
+		);
+	}
 	let mut changed = Vec::with_capacity(prepared.len());
 	for PreparedResource {
 		kind,
@@ -2632,6 +2668,7 @@ async fn upsert_sqlite(
 	// The optimistic generation check increments the locked row by one.
 	// Roll it back with a no-op batch so a retry cannot desynchronize replicas.
 	if !wrote {
+		anyhow::ensure!(revoked.is_empty(), "Directory unchanged");
 		tx.rollback().await?;
 		return Ok((resources, generation - 1));
 	}
@@ -2641,6 +2678,7 @@ async fn upsert_sqlite(
 
 async fn upsert_postgres(
 	pool: &PgPool,
+	revoked: &[String],
 	directory_write: bool,
 	prepared: Vec<PreparedResource>,
 	expected_generation: Option<i64>,
@@ -2652,6 +2690,14 @@ async fn upsert_postgres(
 		sqlx::query("SET LOCAL agentgateway.directory_write = 'on'")
 			.execute(&mut *tx)
 			.await?;
+	}
+	for id in revoked {
+		anyhow::ensure!(
+			soft_delete_postgres(&mut tx, ConfigResourceKind::LlmApiKey, id, Utc::now())
+				.await?
+				.is_some(),
+			"Personal key changed"
+		);
 	}
 	let mut changed = Vec::with_capacity(prepared.len());
 	let mut wrote = false;
@@ -2692,6 +2738,7 @@ async fn upsert_postgres(
 		}
 	}
 	if !wrote {
+		anyhow::ensure!(revoked.is_empty(), "Directory unchanged");
 		tx.rollback().await?;
 		return Ok((resources, generation - 1));
 	}

@@ -111,6 +111,30 @@ pub(super) fn resource(action: &str, kind: ConfigResourceKind, id: &str, value: 
 	record(describe(action, kind, id, value), Vec::new());
 }
 
+pub(super) fn onboard(
+	users: &[crate::rbac::User],
+	organization: &str,
+	workspace: &str,
+	role: crate::rbac::Role,
+) {
+	if !(1..=100).contains(&users.len()) {
+		target("onboard", "membership", "", organization, workspace);
+		return;
+	}
+	let mut entries = users.iter().map(|user| Target {
+		action: "onboard".into(),
+		resource: "membership".into(),
+		target: safe(&user.id),
+		organization: safe(organization),
+		workspace: safe(workspace),
+		summary: format!("Enroll as {role:?}"),
+		..Default::default()
+	});
+	if let Some(first) = entries.next() {
+		record(first, entries.collect());
+	}
+}
+
 pub(super) fn batch(items: &[PreparedResource]) {
 	let mut iter = items
 		.iter()

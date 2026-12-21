@@ -554,7 +554,109 @@ ui:
         assert r.models(key) == []
         request(r.admin, endpoint, "PUT", {"action": "removeUser", "id": "dev"}, 403)
         assert w.file.read_text() == w.baseline
+        # A bulk enrollment must not update an existing person's name or grants.
+        people = [
+            {"id": "joiner", "name": "New staff"},
+            {"id": "colleague", "name": "Another"},
+        ]
+        group = {
+            "organization": "a",
+            "workspace": "same",
+            "role": "developer",
+            "allowedModels": ["team/fast"],
+        }
+        before = get()["generation"]
+        write("onboard", users=people, user="owner", status=403, **group)
+        write("onboard", users=people + [people[0]], status=422, **group)
+        write("onboard", users=people, stale=True, status=412, **group)
+        assert get()["generation"] == before and not get("joiner")["bindings"]
+        assert write("onboard", users=people, **group)["generation"] == before + 1
+        group["organization"] = "b"
+        write("onboard", users=people[:1], **group)
+        first, second = [
+            write("issueKey", user="joiner", scope=scope("joiner", org), name="test")[
+                "key"
+            ]
+            for org in ("a", "b")
+        ]
+        retained = write(
+            "issueKey", user="colleague", scope=scope("colleague"), name="control"
+        )["key"]
+        enrolled = [
+            event
+            for event in request(port, audit, **auth("auditor"))["events"]
+            if event["action"] == "onboard"
+            and event["organization"] == "a"
+            and event["status"] == 200
+        ]
+        assert {e["target"] for e in enrolled} == {"joiner", "colleague"}
+        assert len({e["requestId"] for e in enrolled}) == 1
+        write("suspendUser", id="joiner", user="owner", status=403)
+        write("suspendUser", id="platform-admin", status=403)
+        write("suspendUser", id="joiner")
+        request(port, endpoint, status=403, **auth("joiner"))
+        write("issueKey", scope=scope("joiner"), name="fail", status=403)
+        eventually(lambda: r.generation() == w.generation())
+        assert w.models(first) == r.models(second) == []
+        suspended = get()["generation"]
+        request(
+            port,
+            KEYS + WAIT,
+            "PUT",
+            {
+                "resources": [
+                    {"value": {"scope": scope(u)}} for u in ["colleague", "joiner"]
+                ]
+            },
+            403,
+            **auth("platform-admin"),
+        )
+        existing = next(
+            row
+            for row in request(w.admin, KEYS)["resources"]
+            if row["value"]["scope"] == scope("joiner")
+        )
+        request(
+            port,
+            KEYS + "/" + existing["id"] + WAIT,
+            "PUT",
+            {"value": {"scope": scope("joiner"), "metadata": {"name": "changed"}}},
+            403,
+            **auth("platform-admin"),
+            **{"If-Match": str(existing["revision"])},
+        )
+        assert get()["generation"] == suspended
+        write("resumeUser", id="joiner")
+        assert w.models(first) == w.models(second) == ["team/fast"]
+        write("offboardUser", id="joiner", user="joiner", status=403)
+        write("offboardUser", id="joiner", stale=True, status=412)
+        before = get()["generation"]
+        assert write("offboardUser", id="joiner")["generation"] == before + 1
+        eventually(lambda: r.generation() == w.generation())
+        for node in (w, r):
+            node.models(first, 401)
+            node.models(second, 401)
+            assert node.models(retained) == ["team/fast"]
+        request(port, "/api/runtime", status=403, **auth("joiner"))
+        state = get()
+        assert all(
+            "joiner" not in o["admins"] + o["members"] for o in state["organizations"]
+        )
+        assert all(
+            b["scope"]["user"] != "joiner" for b in state["bindings"] + state["keys"]
+        )
+        assert any(
+            e["action"] == "offboardUser"
+            and e["status"] == 200
+            and e["target"] == "joiner"
+            for e in request(port, audit, **auth("auditor"))["events"]
+        )
+        write("revokeKey", user="colleague", id=get("colleague")["keys"][0]["id"])
+        print(
+            "Atomic enrollment, suspension, cross-organization offboarding and audit verified"
+        )
     with w.running(binary):
+        request(port, endpoint, status=403, **auth("joiner"))
         (personal,) = get("dev")["keys"]
         assert personal["activity"] and not personal["revoke"]
         write("revokeKey", user="dev", id=kid, status=403)
@@ -586,6 +688,18 @@ ui:
         if valid:
             with w.running(binary):
                 assert w.models("local-test-only") == ["team/fast"]
+                issued = write("issueKey", scope=scope("dev", "b"), name="retained")
+                write("offboardUser", id="dev", status=422)
+                assert get()["generation"] == issued["generation"]
+                assert w.models(issued["key"]) == ["team/fast"]
+                write("suspendUser", id="dev")
+                assert w.models("local-test-only") == w.models(issued["key"]) == []
+                write("resumeUser", id="dev")
+                assert w.models("local-test-only") == ["team/fast"]
+                write("revokeKey", id=get("dev")["keys"][0]["id"])
+                print(
+                    "File key blocked partial offboarding, suspension retained both keys"
+                )
     print("File key scope checked offline and resolved on startup")
 
     # Keep the identity listener and directory but run without the LLM surface.

@@ -130,7 +130,9 @@ impl Principal {
 				p.workspaces
 					.insert((s.organization.as_str(), s.workspace.as_str()));
 			}
-			if self.platform_admin || (self.is(&s.user) && b.role != Role::Viewer) {
+			if !dir.suspended.contains(&s.user)
+				&& (self.platform_admin || (self.is(&s.user) && b.role != Role::Viewer))
+			{
 				p.issuable.insert(s);
 			}
 		}
@@ -143,6 +145,7 @@ impl Principal {
 		rows: &[ConfigResource],
 		generation: i64,
 		allow_issuance: bool,
+		admins: &[String],
 	) -> Value {
 		let p = self.permissions(dir);
 		let mut places = HashSet::new();
@@ -199,6 +202,7 @@ impl Principal {
 			.users
 			.iter()
 			.filter(|u| self.platform_admin || self.is(&u.id) || subjects.contains(u.id.as_str()))
+			.map(|u| json!({"id":u.id,"name":u.name,"suspended":dir.suspended.contains(&u.id),"protectedAdmin":self.platform_admin && admins.contains(&u.id)}))
 			.collect();
 		let keys: Vec<_> = rows
 			.iter()
@@ -321,16 +325,55 @@ fn issuance_enabled(app: &App) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Change {
-	SaveOrganization { value: Organization },
-	RemoveOrganization { id: String },
-	SaveWorkspace { value: Workspace },
-	RemoveWorkspace { organization: String, id: String },
-	SaveUser { value: User },
-	RemoveUser { id: String },
-	SaveBinding { value: Binding },
-	RemoveBinding { scope: TenantScope },
-	IssueKey { scope: TenantScope, name: String },
-	RevokeKey { id: String },
+	SaveOrganization {
+		value: Organization,
+	},
+	RemoveOrganization {
+		id: String,
+	},
+	SaveWorkspace {
+		value: Workspace,
+	},
+	RemoveWorkspace {
+		organization: String,
+		id: String,
+	},
+	SaveUser {
+		value: User,
+	},
+	Onboard {
+		users: Vec<User>,
+		organization: String,
+		workspace: String,
+		role: Role,
+		#[serde(rename = "allowedModels")]
+		allowed_models: Vec<String>,
+	},
+	SuspendUser {
+		id: String,
+	},
+	ResumeUser {
+		id: String,
+	},
+	OffboardUser {
+		id: String,
+	},
+	RemoveUser {
+		id: String,
+	},
+	SaveBinding {
+		value: Binding,
+	},
+	RemoveBinding {
+		scope: TenantScope,
+	},
+	IssueKey {
+		scope: TenantScope,
+		name: String,
+	},
+	RevokeKey {
+		id: String,
+	},
 }
 
 impl Change {
@@ -352,6 +395,18 @@ impl Change {
 			RemoveWorkspace { organization, id } => {
 				audit::target("removeWorkspace", "workspace", id, organization, id)
 			},
+			Onboard {
+				users,
+				organization,
+				workspace,
+				role,
+				..
+			} => {
+				audit::onboard(users, organization, workspace, *role);
+			},
+			SuspendUser { id } => audit::target("suspendUser", "user", id, "", ""),
+			ResumeUser { id } => audit::target("resumeUser", "user", id, "", ""),
+			OffboardUser { id } => audit::target("offboardUser", "user", id, "", ""),
 			SaveUser { value } => audit::target("saveUser", "user", &value.id, "", ""),
 			RemoveUser { id } => audit::target("removeUser", "user", id, "", ""),
 			SaveBinding { value } => audit::target(
@@ -384,6 +439,8 @@ fn replace<T>(items: &mut Vec<T>, value: T, matches: impl Fn(&T, &T) -> bool) {
 
 fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), ErrorResponse> {
 	use Change::*;
+	let offboard = matches!(change, OffboardUser { .. });
+	let resume = matches!(change, ResumeUser { .. });
 	match change {
 		SaveOrganization { value } => {
 			require(who.platform_admin)?;
@@ -392,6 +449,69 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		RemoveOrganization { id } => {
 			require(who.platform_admin)?;
 			dir.organizations.retain(|o| o.id != id);
+		},
+		Onboard {
+			users,
+			organization,
+			workspace,
+			role,
+			allowed_models,
+		} => {
+			require(who.platform_admin)?;
+			if !(1..=100).contains(&users.len()) {
+				return Err(ErrorResponse::Status(
+					StatusCode::UNPROCESSABLE_ENTITY,
+					"Supply 1 to 100 people".into(),
+				));
+			}
+			let org = dir
+				.organizations
+				.iter_mut()
+				.find(|o| o.id == organization)
+				.ok_or_else(denied)?;
+			for user in users {
+				let id = &user.id;
+				let scope = TenantScope {
+					user: id.clone(),
+					organization: organization.clone(),
+					workspace: workspace.clone(),
+				};
+				if dir.suspended.contains(id)
+					|| dir.bindings.iter().any(|b| b.scope == scope)
+					|| dir.users.iter().any(|u| u.id == *id && u.name != user.name)
+				{
+					return Err(ErrorResponse::Status(
+						StatusCode::UNPROCESSABLE_ENTITY,
+						"Suspended user, conflicting name or duplicate membership. No changes saved.".into(),
+					));
+				}
+				if !org.members.contains(id) && !org.admins.contains(id) {
+					org.members.push(id.clone());
+				}
+				if !dir.users.iter().any(|u| u.id == *id) {
+					dir.users.push(user);
+				}
+				dir.bindings.push(Binding {
+					scope,
+					role,
+					allowed_models: allowed_models.clone(),
+				});
+			}
+		},
+		SuspendUser { id } | OffboardUser { id } | ResumeUser { id } => {
+			require(who.platform_admin && !who.is(&id) && dir.users.iter().any(|u| u.id == id))?;
+			if resume {
+				dir.suspended.remove(&id);
+			} else {
+				dir.suspended.insert(id.clone());
+				if offboard {
+					for org in &mut dir.organizations {
+						org.admins.retain(|u| u != &id);
+						org.members.retain(|u| u != &id);
+					}
+					dir.bindings.retain(|b| b.scope.user != id);
+				}
+			}
 		},
 		SaveUser { value } => {
 			require(who.platform_admin)?;
@@ -544,6 +664,7 @@ pub(super) async fn list(
 			&snap.resources,
 			snap.generation,
 			issuance_enabled(&app),
+			&app.state.rbac.as_ref().ok_or_else(denied)?.admins,
 		)),
 	))
 }
@@ -582,6 +703,43 @@ pub(super) async fn update(
 			StatusCode::PRECONDITION_FAILED,
 			"Access settings changed. Refresh before saving.".into(),
 		));
+	}
+	require(
+		who
+			.subject
+			.as_ref()
+			.is_none_or(|id| !dir.suspended.contains(id)),
+	)?;
+	let mut revoked = Vec::new();
+	if let Change::SuspendUser { id } | Change::ResumeUser { id } | Change::OffboardUser { id } =
+		&change
+	{
+		require(
+			who.platform_admin
+				&& !app
+					.state
+					.rbac
+					.as_ref()
+					.ok_or_else(denied)?
+					.admins
+					.contains(id),
+		)?;
+		if matches!(change, Change::OffboardUser { .. }) {
+			revoked = snap
+				.resources
+				.iter()
+				.filter(|r| {
+					r.kind == Kind::LlmApiKey
+						&& r.value.pointer("/scope/user").and_then(Value::as_str) == Some(id.as_str())
+				})
+				.map(|r| r.id.clone())
+				.collect();
+			audit::summary(format!(
+				"Remove {} memberships and revoke {} keys",
+				dir.bindings.iter().filter(|b| b.scope.user == *id).count(),
+				revoked.len()
+			));
+		}
 	}
 	let expected = Some(snap.generation);
 	let mut secret = None;
@@ -646,10 +804,14 @@ pub(super) async fn update(
 			});
 		},
 	}
+	let mut resources = snap.resources;
+	if !revoked.is_empty() {
+		resources.retain(|row| row.kind != Kind::LlmApiKey || !revoked.contains(&row.id));
+	}
 	let candidate = if let Some(id) = &delete {
-		config_store::apply_delete(snap.resources, Kind::LlmApiKey, id)
+		config_store::apply_delete(resources, Kind::LlmApiKey, id)
 	} else {
-		config_store::apply_prepared_upsert(snap.resources, &writes).map_err(resource_api_error)?
+		config_store::apply_prepared_upsert(resources, &writes).map_err(resource_api_error)?
 	};
 	// Never disclose unrelated provider configuration through validation diagnostics.
 	if let Err(err) = validate_materialized_config(&app, &candidate).await {
@@ -671,7 +833,7 @@ pub(super) async fn update(
 		generation
 	} else {
 		let result = store
-			.upsert_prepared(writes, expected)
+			.upsert_with_revocations(writes, expected, &revoked)
 			.await
 			.map_err(resource_api_error)?;
 		if result.changed() {
@@ -761,20 +923,20 @@ mod tests {
 	fn same_workspace_name_is_not_an_authority_boundary() {
 		let d = directory();
 		for id in ["owner", "manager", "reader"] {
-			let view = actor(id).view(&d, &[], 3, true);
+			let view = actor(id).view(&d, &[], 3, true, &[]);
 			assert_eq!(view["workspaces"].as_array().unwrap().len(), 1);
 			assert!(!view.to_string().contains("outside"));
 			assert!(!actor(id).permissions(&d).space_admin("b", "same"));
 		}
-		let member = actor("member").view(&d, &[], 3, true);
+		let member = actor("member").view(&d, &[], 3, true, &[]);
 		assert_eq!(member["bindings"].as_array().unwrap().len(), 2);
 		assert_eq!(member["users"].as_array().unwrap().len(), 1);
 		assert_eq!(
-			actor("unknown").view(&d, &[], 3, true)["organizations"],
+			actor("unknown").view(&d, &[], 3, true, &[])["organizations"],
 			json!([])
 		);
 		assert_eq!(
-			actor("owner").view(&d, &[], 3, true)["permissions"]["issueKeys"],
+			actor("owner").view(&d, &[], 3, true, &[])["permissions"]["issueKeys"],
 			json!([])
 		);
 	}
@@ -877,7 +1039,7 @@ mod tests {
 		space.allowed_models.clear();
 		assert!(edit(&mut d, &who, Change::SaveWorkspace { value: space }).is_ok());
 		assert_eq!(
-			who.view(&d, &[], 1, false)["permissions"]["issueKeys"],
+			who.view(&d, &[], 1, false, &[])["permissions"]["issueKeys"],
 			json!([])
 		);
 	}
@@ -891,14 +1053,14 @@ mod tests {
 			d.bindings.push(other.clone());
 		}
 		assert_eq!(
-			actor("member").view(&d, &[], 1, true)["bindings"]
+			actor("member").view(&d, &[], 1, true, &[])["bindings"]
 				.as_array()
 				.unwrap()
 				.len(),
 			2
 		);
 		assert_eq!(
-			actor("unknown").view(&d, &[], 1, true)["bindings"],
+			actor("unknown").view(&d, &[], 1, true, &[])["bindings"],
 			json!([])
 		);
 	}
@@ -928,12 +1090,15 @@ mod tests {
 		nested.id = "fallback".into();
 		nested.value["metadata"]["name"] = json!({"nested":"confidential"});
 		let rows = [row, nested];
-		let view = actor("member").view(&d, &rows, 1, true);
+		let view = actor("member").view(&d, &rows, 1, true, &[]);
 		assert_eq!(view["keys"][0]["name"], "demo");
 		assert_eq!(view["keys"][1]["name"], "fallback");
 		assert!(!view.to_string().contains("confidential"));
 		assert!(!view.to_string().contains("private"));
-		assert_eq!(actor("outside").view(&d, &rows, 1, true)["keys"], json!([]));
+		assert_eq!(
+			actor("outside").view(&d, &rows, 1, true, &[])["keys"],
+			json!([])
+		);
 	}
 
 	#[test]

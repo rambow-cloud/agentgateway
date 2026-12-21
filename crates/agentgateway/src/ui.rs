@@ -355,6 +355,22 @@ async fn authorize_route(
 	let mut request = request.map(crate::http::Body::new);
 	if let Some(rbac) = &app.state.rbac {
 		let principal = access::authenticate(rbac, &request)?;
+		// File-granted audit permissions and existing sessions must also honor
+		// suspensions, including before a serving replica has reloaded.
+		if let Some(subject) = &principal.subject {
+			let snapshot = app
+				.config_resource_store()?
+				.snapshot(Some(ConfigResourceKind::AccessDirectory))
+				.await
+				.map_err(resource_api_error)?;
+			let directory = crate::rbac::Directory::read(&snapshot.resources)?;
+			if directory.suspended.contains(subject) {
+				return Err(ErrorResponse::Status(
+					StatusCode::FORBIDDEN,
+					"Account suspended".into(),
+				));
+			}
+		}
 		request.extensions_mut().insert(principal);
 	}
 	// In a fleet, shared production configuration can only be published
@@ -976,6 +992,35 @@ async fn upsert_config_resources_by_kind(
 	Ok(Json(response))
 }
 
+// Check the same pinned generation as the eventual write, including retries.
+// Retained keys may still be revoked while their owner is suspended.
+fn check_key_subjects(
+	app: &App,
+	rows: &[ConfigResource],
+	writes: &[PreparedResource],
+) -> Result<(), ErrorResponse> {
+	if app.state.rbac.is_none()
+		|| !writes
+			.iter()
+			.any(|r| r.kind == ConfigResourceKind::LlmApiKey)
+	{
+		return Ok(());
+	}
+	let dir = crate::rbac::Directory::read(rows)?;
+	if writes
+		.iter()
+		.filter(|r| r.kind == ConfigResourceKind::LlmApiKey)
+		.filter_map(|r| r.value.pointer("/scope/user").and_then(Value::as_str))
+		.any(|user| dir.suspended.contains(user))
+	{
+		return Err(ErrorResponse::Status(
+			StatusCode::FORBIDDEN,
+			"Cannot write keys for suspended accounts".into(),
+		));
+	}
+	Ok(())
+}
+
 async fn upsert_config_resources(
 	app: &App,
 	auth: &AuthorizationContext,
@@ -1036,6 +1081,7 @@ async fn upsert_config_resources(
 			ensure_absent(create_only, kind, &id, old.is_some() || in_file || repeated)?;
 		}
 
+		check_key_subjects(app, &snapshot.resources, &prepared)?;
 		let candidate = crate::config_store::apply_prepared_upsert(snapshot.resources, &prepared)
 			.map_err(resource_api_error)?;
 		validate_materialized_config(app, &candidate).await?;
@@ -1183,6 +1229,7 @@ async fn update_config_resource(
 				},
 			));
 		}
+		check_key_subjects(&app, &snapshot.resources, std::slice::from_ref(&prepared))?;
 		let renamed = prepared.id != id;
 		let candidate = if renamed {
 			crate::config_store::apply_delete(snapshot.resources, kind, &id)

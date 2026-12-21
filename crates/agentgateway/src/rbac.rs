@@ -145,6 +145,9 @@ pub(crate) struct Directory {
 	pub organizations: Vec<Organization>,
 	pub workspaces: Vec<Workspace>,
 	pub users: Vec<User>,
+	// Separate from editable profile data: renaming a person cannot re-enable access.
+	#[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+	pub suspended: std::collections::BTreeSet<String>,
 	pub bindings: Vec<Binding>,
 }
 
@@ -209,6 +212,10 @@ impl Directory {
 				"Invalid or duplicate user"
 			);
 		}
+		ensure!(
+			self.suspended.iter().all(|id| users.contains(id)),
+			"Resume a suspended account before deleting its profile"
+		);
 		let mut orgs = HashSet::new();
 		let mut eligible = HashSet::new();
 		for org in &self.organizations {
@@ -265,10 +272,15 @@ impl Directory {
 		let mut members: HashMap<_, Vec<Value>> = HashMap::new();
 		for binding in &self.bindings {
 			let scope = &binding.scope;
+			let allowed: &[String] = if self.suspended.contains(&scope.user) {
+				&[]
+			} else {
+				&binding.allowed_models
+			};
 			members
 				.entry((&scope.organization, &scope.workspace))
 				.or_default()
-				.push(json!({"id":scope.user, "allowedModels":binding.allowed_models}));
+				.push(json!({"id":scope.user, "allowedModels":allowed}));
 		}
 		let mut workspaces: HashMap<_, Vec<Value>> = HashMap::new();
 		for w in &self.workspaces {

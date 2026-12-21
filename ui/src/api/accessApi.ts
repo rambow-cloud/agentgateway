@@ -30,7 +30,7 @@ export interface Binding {
 export interface Directory {
 	principal: { subject: string | null; platformAdmin: boolean };
 	generation: number;
-	users: User[];
+	users: (User & { suspended?: boolean; protectedAdmin?: boolean })[];
 	organizations: Organization[];
 	workspaces: Workspace[];
 	bindings: Binding[];
@@ -46,6 +46,15 @@ export interface Directory {
 
 export type Change =
 	| { action: 'saveUser'; value: User }
+	| {
+			action: 'onboard';
+			users: User[];
+			organization: string;
+			workspace: string;
+			role: Role;
+			allowedModels: string[];
+	  }
+	| { action: 'suspendUser' | 'resumeUser' | 'offboardUser'; id: string }
 	| { action: 'saveOrganization'; value: Organization }
 	| { action: 'saveWorkspace'; value: Workspace }
 	| { action: 'saveBinding'; value: Binding }

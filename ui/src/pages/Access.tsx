@@ -34,7 +34,10 @@ import type { RuntimeInfo } from '@/api/runtimeApi';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
+const lifecycle = { suspendUser: 'Suspend', resumeUser: 'Resume', offboardUser: 'Offboard' };
 type Editor =
+	| { kind: 'onboard' }
+	| { kind: 'lifecycle'; action: keyof typeof lifecycle; id: string }
 	| { kind: 'user'; value?: User }
 	| { kind: 'organization'; value?: Organization }
 	| { kind: 'workspace'; organization: string; value?: Workspace }
@@ -101,6 +104,7 @@ function DirectoryPage({
 	const [error, setError] = useState<string>();
 	const [filter, setFilter] = useState<string>();
 	const [activity, setActivity] = useState<string>();
+	const [search, setSearch] = useState('');
 	const [tab, setTab] = useState('organizations');
 	const query = useQuery({
 		queryKey: ['accessDirectory', access],
@@ -200,6 +204,15 @@ function DirectoryPage({
 			)}
 			<Panel>
 				<Space wrap>
+					{tab === 'users' && (
+						<Input
+							allowClear
+							placeholder="Search name or subject"
+							aria-label="Search users"
+							value={search}
+							onChange={e => setSearch(e.target.value)}
+						/>
+					)}
 					{tab !== 'users' && (
 						<Select
 							aria-label="Filter organizations"
@@ -219,13 +232,21 @@ function DirectoryPage({
 					tabBarExtraContent={
 						platform &&
 						(tab === 'users' ? (
-							<Button
-								type="primary"
-								icon={<Plus size={16} />}
-								onClick={() => open({ kind: 'user' })}
-							>
-								Add user
-							</Button>
+							<Space>
+								<Button
+									disabled={!data.workspaces.length}
+									onClick={() => open({ kind: 'onboard' })}
+								>
+									Onboard people
+								</Button>
+								<Button
+									type="primary"
+									icon={<Plus size={16} />}
+									onClick={() => open({ kind: 'user' })}
+								>
+									Add user
+								</Button>
+							</Space>
 						) : tab === 'organizations' ? (
 							<Button
 								type="primary"
@@ -348,16 +369,55 @@ function DirectoryPage({
 								<Table
 									rowKey="id"
 									scroll={{ x: true }}
-									dataSource={data.users}
+									dataSource={data.users.filter(u =>
+										[u.id, u.name].some(v => v.toLowerCase().includes(search.trim().toLowerCase()))
+									)}
 									columns={[
 										{ title: 'Name', dataIndex: 'name' },
 										{ title: 'Identity subject', dataIndex: 'id' },
+										{
+											title: 'Status',
+											render: (_, u) => (
+												<Tag color={u.suspended ? 'orange' : 'green'}>
+													{u.suspended ? 'Suspended' : 'Active'}
+												</Tag>
+											)
+										},
+										{
+											title: 'Workspaces',
+											render: (_, u) => data.bindings.filter(b => b.scope.user === u.id).length
+										},
 										{
 											render: (_, u) =>
 												platform && (
 													<Space>
 														{edit({ kind: 'user', value: u })}
-														{remove(u.id, { action: 'removeUser', id: u.id })}
+														{!u.protectedAdmin && u.id !== access.subject && (
+															<>
+																<Button
+																	type="link"
+																	onClick={() =>
+																		open({
+																			kind: 'lifecycle',
+																			action: u.suspended ? 'resumeUser' : 'suspendUser',
+																			id: u.id
+																		})
+																	}
+																>
+																	{u.suspended ? 'Resume' : 'Suspend'}
+																</Button>
+																<Button
+																	type="link"
+																	danger
+																	onClick={() =>
+																		open({ kind: 'lifecycle', action: 'offboardUser', id: u.id })
+																	}
+																>
+																	Offboard
+																</Button>
+																{!u.suspended && remove(u.id, { action: 'removeUser', id: u.id })}
+															</>
+														)}
 													</Space>
 												)
 										}
@@ -483,7 +543,31 @@ function DirectoryPage({
 	);
 }
 
+function parsePeople(value: string) {
+	// Spreadsheet paste may append a newline. Tabs, even at the very start
+	// or end of a row, are structural and must never be trimmed away.
+	return value
+		.replace(/\r?\n$/, '')
+		.split(/\r?\n/)
+		.map(row => {
+			const cells = row.split('\t');
+			if (cells.length !== 2) return { id: '', name: '' };
+			return { id: cells[0].trim(), name: cells[1].trim() };
+		});
+}
+
+function placeLabel(org: string, workspace: string) {
+	return org.includes('/') ||
+		workspace.includes('/') ||
+		org.includes('"') ||
+		workspace.includes('"')
+		? JSON.stringify([org, workspace])
+		: `${org} / ${workspace}`;
+}
+
 type Fields = {
+	people: string;
+	destination: string;
 	name: string;
 	id: string;
 	admins?: string[];
@@ -524,16 +608,36 @@ function AccessEditor({
 			: []
 	);
 	const title =
-		e.kind === 'remove'
-			? e.change.action === 'revokeKey'
-				? 'Revoke key'
-				: 'Remove'
-			: e.kind === 'key'
-				? 'Issue key'
-				: (existing ? 'Edit ' : 'Add ') + e.kind;
+		e.kind === 'onboard'
+			? 'Onboard people'
+			: e.kind === 'lifecycle'
+				? `${lifecycle[e.action]} user`
+				: e.kind === 'remove'
+					? e.change.action === 'revokeKey'
+						? 'Revoke key'
+						: 'Remove'
+					: e.kind === 'key'
+						? 'Issue key'
+						: (existing ? 'Edit ' : 'Add ') + e.kind;
 	const submit = (fields: Fields) => {
 		const { name, id, allowedModels = [], admins = [], members = [], user, role } = fields;
 		switch (e.kind) {
+			case 'lifecycle':
+				return save({ action: e.action, id: e.id });
+			case 'onboard': {
+				const target = data.workspaces.find(
+					w => placeId({ organization: w.organization, workspace: w.id }) === fields.destination
+				);
+				if (!target) return;
+				return save({
+					action: 'onboard',
+					users: parsePeople(fields.people),
+					organization: target.organization,
+					workspace: target.id,
+					role,
+					allowedModels
+				});
+			}
 			case 'user':
 				return save({ action: 'saveUser', value: { id, name } });
 			case 'organization':
@@ -558,22 +662,32 @@ function AccessEditor({
 		}
 	};
 	const initial =
-		e.kind === 'membership'
-			? {
-					role: e.value?.role ?? 'viewer',
-					allowedModels: e.value?.allowedModels,
-					user: e.value?.scope.user
-				}
-			: 'value' in e
-				? e.value
-				: {};
+		e.kind === 'onboard'
+			? { role: 'viewer' as const }
+			: e.kind === 'membership'
+				? {
+						role: e.value?.role ?? 'viewer',
+						allowedModels: e.value?.allowedModels,
+						user: e.value?.scope.user
+					}
+				: 'value' in e
+					? e.value
+					: {};
 	return (
 		<Modal
 			open
 			title={title}
 			confirmLoading={saving}
-			okText={e.kind === 'remove' || e.kind === 'key' ? title : 'Save'}
-			okButtonProps={{ danger: e.kind === 'remove' }}
+			okText={
+				e.kind === 'lifecycle'
+					? lifecycle[e.action]
+					: e.kind === 'remove' || e.kind === 'key'
+						? title
+						: 'Save'
+			}
+			okButtonProps={{
+				danger: e.kind === 'remove' || (e.kind === 'lifecycle' && e.action !== 'resumeUser')
+			}}
 			onOk={() => form.submit()}
 			onCancel={() => !saving && close()}
 		>
@@ -585,6 +699,86 @@ function AccessEditor({
 				onFinish={submit}
 				disabled={saving}
 			>
+				{e.kind === 'lifecycle' && (
+					<>
+						<Typography.Paragraph>
+							Subject <strong>{e.id}</strong>
+						</Typography.Paragraph>
+						<Alert
+							type={e.action === 'resumeUser' ? 'info' : 'warning'}
+							message={
+								e.action === 'offboardUser'
+									? 'Suspend management access, remove all organization assignments and workspace roles, and permanently revoke database keys. File keys must be removed first. The identity provider account is unchanged.'
+									: e.action === 'resumeUser'
+										? 'Restore management access and any retained roles and keys. Revoked keys remain revoked.'
+										: 'Block management access and model use across organizations. Roles and keys are retained until offboarding.'
+							}
+						/>
+						<p>
+							{
+								data.organizations.filter(o => o.admins.includes(e.id) || o.members.includes(e.id))
+									.length
+							}{' '}
+							organizations · {data.bindings.filter(b => b.scope.user === e.id).length} memberships
+							· {data.keys.filter(k => k.scope.user === e.id).length} database keys
+						</p>
+						{e.action === 'offboardUser' && (
+							<Form.Item
+								name="confirm"
+								label="Type the identity subject to confirm"
+								rules={[
+									{ required: true },
+									{
+										validator: (_, v) =>
+											v === e.id
+												? Promise.resolve()
+												: Promise.reject(new Error('Subject must match.'))
+									}
+								]}
+							>
+								<Input autoComplete="off" />
+							</Form.Item>
+						)}
+					</>
+				)}
+				{e.kind === 'onboard' && (
+					<>
+						<Form.Item name="destination" label="Organization / workspace" rules={required}>
+							<Select
+								showSearch={{ optionFilterProp: 'label' }}
+								options={data.workspaces.map(w => ({
+									value: placeId({ organization: w.organization, workspace: w.id }),
+									label: placeLabel(w.organization, w.id)
+								}))}
+							/>
+						</Form.Item>
+						<Form.Item
+							name="people"
+							label="People"
+							extra="Paste up to 100 rows from a spreadsheet. Use a subject and display name separated by a tab. Existing profiles must match. All rows are saved together."
+							rules={[
+								...required,
+								{
+									validator: (_, v: string) => {
+										const people = parsePeople(v || '');
+										return people.length > 100 ||
+											people.some(u => !u.id || !u.name) ||
+											new Set(people.map(u => u.id)).size !== people.length
+											? Promise.reject(
+													new Error('Enter two tab-separated columns and a unique subject per row.')
+												)
+											: Promise.resolve();
+									}
+								}
+							]}
+						>
+							<Input.TextArea rows={4} placeholder="Subject    Display name" />
+						</Form.Item>
+						<Form.Item name="role" label="Management role" rules={required}>
+							<Select options={Object.entries(roles).map(([value, label]) => ({ value, label }))} />
+						</Form.Item>
+					</>
+				)}
 				{e.kind === 'remove' && (
 					<p>
 						{title} <strong>{e.label}</strong>?
@@ -618,11 +812,14 @@ function AccessEditor({
 						<Input disabled={existing} maxLength={256} />
 					</Form.Item>
 				)}
-				{e.kind !== 'membership' && e.kind !== 'remove' && (
-					<Form.Item label="Name" name="name" rules={required}>
-						<Input maxLength={e.kind === 'key' ? 128 : 256} />
-					</Form.Item>
-				)}
+				{e.kind !== 'membership' &&
+					e.kind !== 'remove' &&
+					e.kind !== 'onboard' &&
+					e.kind !== 'lifecycle' && (
+						<Form.Item label="Name" name="name" rules={required}>
+							<Input maxLength={e.kind === 'key' ? 128 : 256} />
+						</Form.Item>
+					)}
 				{e.kind === 'organization' && (
 					<>
 						<Form.Item name="admins" label="Organization administrators">
@@ -680,12 +877,15 @@ function AccessEditor({
 						</Form.Item>
 					</>
 				)}
-				{(e.kind === 'organization' || e.kind === 'workspace' || e.kind === 'membership') && (
+				{(e.kind === 'organization' ||
+					e.kind === 'workspace' ||
+					e.kind === 'membership' ||
+					e.kind === 'onboard') && (
 					<Form.Item
 						name="allowedModels"
 						label="Allowed models"
 						extra={
-							e.kind === 'membership'
+							e.kind === 'membership' || e.kind === 'onboard'
 								? 'Enter exact names. Both organization and workspace limits apply. Empty denies access.'
 								: 'Enter model names or patterns such as team/*. Empty denies access.'
 						}
