@@ -237,7 +237,7 @@ def run(cluster, service, args):
                 grant, key = provision("north", "alice", "team/fast")
                 second = write("issueKey", scope=grant["scope"], name="Load")["key"]
                 eventually(lambda: w.generation() == r.generation())
-                call(r, key, "team/large", 403)
+                r.models("invalid", 401)
                 return measure(
                     args,
                     current,
