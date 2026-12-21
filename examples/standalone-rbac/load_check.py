@@ -24,7 +24,8 @@ def measure(args, digest, drained, period, calls):
 
     with ThreadPoolExecutor(args.clients) as pool:
         samples = list(pool.map(client, range(args.clients)))
-    elapsed = time.monotonic() - start
+    finished = time.monotonic()
+    elapsed = finished - start
     latency = sum(samples, Counter())
     count = latency.total()
     expected = {
@@ -43,7 +44,6 @@ def measure(args, digest, drained, period, calls):
     with psycopg.connect(
         os.environ["AGW_TEST_TENANT_DATABASE_URL"], autocommit=True
     ) as db:
-        finished = time.monotonic()
 
         def pending():
             return count - db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
@@ -77,7 +77,11 @@ def measure(args, digest, drained, period, calls):
 
     rps = count / elapsed
     p95 = percentile(0.95)
-    passed = rps >= args.min_rps and p95 <= args.max_p95_ms
+    passed = (
+        rps >= args.min_rps
+        and p95 <= args.max_p95_ms
+        and drain_seconds <= args.max_drain_seconds
+    )
     print(
         json.dumps(
             dict(
