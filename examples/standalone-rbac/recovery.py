@@ -241,6 +241,8 @@ def run(cluster, service, args):
                 return measure(
                     args,
                     current,
+                    drained,
+                    period,
                     [
                         lambda: call(w, key, "team/fast"),
                         lambda: call(r, second, "team/fast"),

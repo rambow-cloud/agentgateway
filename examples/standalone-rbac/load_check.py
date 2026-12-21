@@ -11,7 +11,7 @@ import psycopg
 from verify import eventually
 
 
-def measure(args, digest, calls):
+def measure(args, digest, drained, period, calls):
     start = time.monotonic()
     deadline = start + args.load_seconds
 
@@ -46,27 +46,36 @@ def measure(args, digest, calls):
     ) as db:
         eventually(
             lambda: (
-                db.execute("SELECT count(*) FROM agw_charges").fetchone()[0] >= count
+                drained()
+                and db.execute("SELECT count(*) FROM agw_charges").fetchone()[0]
+                >= count
             )
         )
         rows = db.execute("""
-            SELECT gateway, count(DISTINCT id), count(*), sum(tokens)
-            FROM agw_usage_events JOIN agw_charges ON event_id=id
-            WHERE organization='north' AND workspace='ops' AND principal='alice'
+            SELECT gateway, count(DISTINCT id), count(*),
+              count(*) FILTER (WHERE organization='north' AND workspace='ops'
+                AND principal='alice' AND tokens=10 AND state='settled' AND amount=10)
+            FROM agw_usage_events FULL JOIN agw_charges ON event_id=id
+            FULL JOIN agw_team_holds USING (event_id)
             GROUP BY gateway
         """).fetchall()
-        assert {g: (ids, n, tokens) for g, ids, n, tokens in rows} == {
-            g: (n, n, n * 10) for g, n in expected.items()
-        }
-        assert db.execute(
-            "SELECT sum(used), sum(reserved), sum(unknown) FROM agw_team_months WHERE principal='alice'"
-        ).fetchone() == (count * 10, 0, 0)
+        assert {g: (ids, n, valid) for g, ids, n, valid in rows} == {
+            g: (n, n, n) for g, n in expected.items()
+        }, rows
+        assert db.execute("""
+            SELECT organization, workspace, principal, name, period, used, reserved, unknown, overflow
+            FROM agw_team_months
+        """).fetchall() == [
+            ("north", "", "alice", "personal", period, count * 10, 0, 0, 0)
+        ]
 
     rps = count / elapsed
     p95 = percentile(0.95)
+    passed = rps >= args.min_rps and p95 <= args.max_p95_ms
     print(
         json.dumps(
             dict(
+                passed=passed,
                 gateway_sha256=digest,
                 clients=args.clients,
                 seconds=round(elapsed, 3),
@@ -81,4 +90,4 @@ def measure(args, digest, calls):
             )
         )
     )
-    assert rps >= args.min_rps and p95 <= args.max_p95_ms, "Load SLO missed"
+    assert passed, "Load SLO missed"
