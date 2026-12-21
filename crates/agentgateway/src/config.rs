@@ -512,6 +512,17 @@ pub fn parse_config(
 			"config.fleet requires management RBAC and hybrid PostgreSQL storage"
 		);
 	}
+	let audit_archive = raw.audit_archive.map(Arc::new);
+	if let Some(settings) = &audit_archive {
+		settings.validate()?;
+		anyhow::ensure!(
+			raw.rbac.is_some()
+				&& database
+					.as_ref()
+					.is_some_and(|db| crate::database::is_postgres_url(&db.url)),
+			"config.auditArchive requires RBAC and hybrid PostgreSQL"
+		);
+	}
 	let metering = if let Some(settings) = raw.metering {
 		let issuer = raw
 			.rbac
@@ -535,7 +546,7 @@ pub fn parse_config(
 	};
 	let hbone_defaults = agent_hbone::Config::default();
 	Ok(crate::Config {
-		metering,rbac: raw.rbac, fleet,
+		audit_archive,metering,rbac: raw.rbac, fleet,
 		ipv6_enabled,
 		network: network.clone().into(),
 		self_identity,

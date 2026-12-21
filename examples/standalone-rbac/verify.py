@@ -94,6 +94,10 @@ def verify(tmp):
             }
         )
     )
+    if "--archive" in sys.argv:
+        import archive_check
+
+        return archive_check.check(tmp, binary, issuer, jwks, auth)
     if "--usage" in sys.argv:
         import usage_check
 

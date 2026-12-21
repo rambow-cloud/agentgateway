@@ -78,6 +78,7 @@ pub enum Resource {
 pub enum Access {
 	View,
 	Export,
+	Delete,
 }
 
 impl ManagementPolicy {

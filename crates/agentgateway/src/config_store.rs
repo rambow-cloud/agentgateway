@@ -3053,6 +3053,12 @@ async fn setup_postgres_schema(pool: &PgPool) -> anyhow::Result<()> {
 		.run_direct(None, &mut *connection, false)
 		.await
 		.context("failed to migrate PostgreSQL fleet tables")?;
+	let mut archive = sqlx_macros::migrate!("./src/config_store/archive_migrations");
+	archive.dangerous_set_table_name("_agentgateway_archive_migrations");
+	archive
+		.run_direct(None, &mut *connection, false)
+		.await
+		.context("failed to migrate audit archive tables")?;
 	Ok(())
 }
 

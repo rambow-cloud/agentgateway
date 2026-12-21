@@ -3248,3 +3248,41 @@ test('Accounting retains historical organizations and scopes budget and CSV view
 		/organization=archived&/
 	);
 });
+
+test('Audit archive highlights retries and disables removal on legal hold', async ({ page }) => {
+	const gateway = await mockGateway(page);
+	gateway.useHybridStore({
+		auditArchive: true,
+		access: { subject: 'security', audit: true, auditDelete: true, platformAdmin: false }
+	});
+	await page.route('**/api/audit?*', r => r.fulfill({ json: { events: [] } }));
+	let held = true;
+	await page.route('**/api/audit/archive', r =>
+		r.fulfill({
+			json: [
+				{
+					organization: 'west',
+					held,
+					revision: held ? 1 : 2,
+					candidate: 'batch123',
+					expired: 2,
+					failures: 3,
+					retentionDays: 30,
+					head: 6,
+					pending: 1,
+					digest: 'abc123'
+				}
+			]
+		})
+	);
+	await page.goto('/access/audit');
+	await expect(page.getByText('Retrying · 3 failures')).toBeVisible();
+	await expect(page.getByText('Legal hold', { exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Delete expired batch' })).toBeDisabled();
+	await expect(page.getByText('Release hold')).toHaveCount(0);
+	held = false;
+	await page.reload();
+	await expect(page.getByRole('button', { name: 'Delete expired batch' })).toBeEnabled();
+	await page.getByRole('button', { name: 'Delete expired batch' }).click();
+	await expect(page.getByText('Delete expired batch batch123?')).toBeVisible();
+});

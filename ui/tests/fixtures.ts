@@ -581,6 +581,7 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 	let access: {
 		fleet?: { name: string; gateway: string };
 		metering?: boolean;
+		auditArchive?: boolean;
 		configReadOnly?: boolean;
 		fileReadOnly?: boolean;
 		access?: {
@@ -588,6 +589,7 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 			platformAdmin: boolean;
 			audit?: boolean;
 			auditExport?: boolean;
+			auditDelete?: boolean;
 		};
 	} = {};
 

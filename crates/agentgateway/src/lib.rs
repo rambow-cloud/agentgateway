@@ -191,6 +191,8 @@ pub struct RawConfig {
 	fleet: Option<fleet::Fleet>,
 	/// Opt-in PostgreSQL metering, tenant cost allocation and monthly team budgets.
 	metering: Option<metering::Settings>,
+	/// Optional organization-specific HTTPS audit storage and SIEM delivery.
+	audit_archive: Option<ui::archive::Archive>,
 	/// Restricts which resource files configuration API validation and xDS backend TLS may use.
 	/// The longest matching prefix wins. A tie goes to `deny`.
 	file_access: Option<resource_manager::FileAccess>,
@@ -840,6 +842,8 @@ pub struct Config {
 	pub fleet: Option<fleet::Fleet>,
 	#[serde(skip)]
 	pub metering: Option<Arc<metering::Meter>>,
+	#[serde(skip)]
+	pub(crate) audit_archive: Option<Arc<ui::archive::Archive>>,
 	pub file_access: resource_manager::FileAccess,
 	#[serde_as(as = "Vec<serde_with::DisplayFromStr>")]
 	pub sensitive_headers: Vec<::http::HeaderName>,

@@ -263,13 +263,13 @@ pub(super) struct Filter {
 
 #[derive(Serialize, sqlx_macros::FromRow)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
+pub(super) struct Entry {
 	request_id: String,
 	resource_id: String,
 	summary: String,
 	persistence: String,
-	id: String,
-	occurred_ms: i64,
+	pub(super) id: String,
+	pub(super) occurred_ms: i64,
 	actor: String,
 	origin: String,
 	action: String,
