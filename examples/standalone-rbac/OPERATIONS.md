@@ -144,3 +144,6 @@ Migration 0003 changes the monthly bucket uniqueness constraint in both Standalo
 and xDS ledgers. Drain all writers, back up the database and each outbox, then
 upgrade gateways together. Older writers cannot reserve against the new index.
 Roll back with the matching database and outbox backup before resuming traffic.
+
+See [enterprise acceptance](../../deploy/enterprise/ACCEPTANCE.md) for the
+isolated load drill, configurable SLO checks and target-environment evidence.
