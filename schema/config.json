@@ -1470,6 +1470,13 @@
             "string",
             "null"
           ]
+        },
+        "user": {
+          "description": "Restrict this limit to one subject across all their keys.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
