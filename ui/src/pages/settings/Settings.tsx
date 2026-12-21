@@ -1,5 +1,5 @@
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { Descriptions, Menu, Tag } from 'antd';
+import { Descriptions, Menu, Space, Tag } from 'antd';
 
 import { PageHeader, Panel } from '@/components/Primitives';
 import { useRuntimeInfo } from '@/hooks';
@@ -17,9 +17,8 @@ export function SettingsLayout() {
 	const ui = runtime?.ui;
 	const session = ui?.governance;
 	const editors = ui?.features?.configuration !== false;
-	const tabs = editors
+	const shortcuts = editors
 		? [
-				...settingsTabs,
 				...(ui?.access?.audit ? [{ to: '/access/audit', label: 'Audit log' }] : []),
 				{ to: '/access/authentication', label: 'Authentication' },
 				{ to: '/raw-config', label: 'Raw Configuration' },
@@ -47,8 +46,56 @@ export function SettingsLayout() {
 						]
 					: [{ to: '/traffic/get-started', label: 'Set up Traffic' }])
 			]
-		: [settingsTabs[0]];
-	const active = tabs.find(tab => pathname.endsWith(tab.to));
+		: [];
+	const active = settingsTabs.find(tab => pathname.endsWith(tab.to));
+	function details() {
+		if (active?.to === '/settings/client-setup')
+			return (['llm', 'mcp'] as const).map(key => ({
+				key,
+				label: `${key.toUpperCase()} endpoint`,
+				children:
+					ui?.clientSetup?.[key]?.baseUrl ??
+					(cfg?.endpoints[key] ? 'Gateway listener' : 'Not configured')
+			}));
+		if (active?.to === '/settings/observability')
+			return [
+				{
+					key: 'logs',
+					label: 'Request logs',
+					children:
+						ui?.features?.telemetry === false ? (
+							'No source configured'
+						) : (
+							<Link to="/llm/logs">View logs</Link>
+						)
+				},
+				{
+					key: 'metering',
+					label: 'Metering',
+					children: ui?.metering ? <Link to="/accounting">View usage</Link> : 'Not configured'
+				}
+			];
+		return [
+			{
+				key: 'store',
+				label: 'Configuration',
+				children: editors ? ui?.configStoreMode : 'Externally managed'
+			},
+			{ key: 'account', label: 'Account', children: runtime?.user?.subject ?? 'Local' },
+			...(session
+				? [
+						{ key: 'scope', label: 'Namespace', children: session.namespace },
+						{
+							key: 'grants',
+							label: 'Permissions',
+							children: Object.keys(session.permissions)
+								.sort()
+								.map(k => <Tag key={k}>{k}</Tag>)
+						}
+					]
+				: [])
+		];
+	}
 	return (
 		<div className="settings-layout">
 			<nav className="settings-nav nav-list" aria-label="Settings">
@@ -61,7 +108,7 @@ export function SettingsLayout() {
 							type: 'group',
 							key: 'settings',
 							label: 'Settings',
-							children: tabs.map(tab => ({
+							children: settingsTabs.map(tab => ({
 								key: tab.to,
 								label: <Link to={tab.to}>{tab.label}</Link>
 							}))
@@ -69,39 +116,22 @@ export function SettingsLayout() {
 					]}
 				/>
 			</nav>
-			<div className="settings-content">
+			<div className="settings-content page-stack">
 				<PageHeader title="Settings" />
 				<Panel>
-					<Descriptions
-						column={1}
-						size="small"
-						items={[
-							{
-								key: 'store',
-								label: 'Configuration',
-								children: editors ? ui?.configStoreMode : 'Externally managed'
-							},
-							{ key: 'account', label: 'Account', children: runtime?.user?.subject ?? 'Local' },
-							{
-								key: 'endpoint',
-								label: 'Gateway URL',
-								children: ui?.clientSetup?.llm?.baseUrl ?? 'Default'
-							},
-							...(session
-								? [
-										{ key: 'scope', label: 'Namespace', children: session.namespace },
-										{
-											key: 'grants',
-											label: 'Permissions',
-											children: Object.keys(session.permissions)
-												.sort()
-												.map(k => <Tag key={k}>{k}</Tag>)
-										}
-									]
-								: [])
-						]}
-					/>
+					<Descriptions column={1} size="small" items={details()} />
 				</Panel>
+				{shortcuts.length > 0 && (
+					<Panel>
+						<Space wrap size="middle" className="configuration-links">
+							{shortcuts.map(item => (
+								<Link key={item.to} to={item.to}>
+									{item.label}
+								</Link>
+							))}
+						</Space>
+					</Panel>
+				)}
 				{editors && <Outlet />}
 			</div>
 		</div>

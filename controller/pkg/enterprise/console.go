@@ -103,8 +103,11 @@ func projectInventory(kind string, o *object) fields {
 		}
 		v["gateways"] = refNames(spec, "parentRefs", o.GetNamespace())
 		v["provider"] = value(spec, "provider")
+		if visibility := value(spec, "visibility"); visibility != "" {
+			v["visibility"] = strings.ToLower(visibility)
+		}
 	case "llm.provider":
-		for _, key := range []string{"ai", "mcp", "static", "dynamicForwardProxy", "a2a"} {
+		for _, key := range []string{"ai", "mcp", "static", "dynamicForwardProxy", "a2a", "aws"} {
 			if spec[key] != nil {
 				v["type"] = key
 				break

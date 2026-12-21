@@ -41,7 +41,7 @@ test('core pages render with mocked gateway data', async ({ page }) => {
 
 	for (const [path, heading] of pages) {
 		if (path !== '/') {
-			const link = page.locator(`.nav-list a[href="${path}"]`).first();
+			const link = page.locator(`:is(.nav-list,.configuration-links) a[href="${path}"]`).first();
 			if (!(await link.count())) await page.locator('.nav-list a[href="/settings"]').click();
 			await link.click();
 		}

@@ -255,6 +255,8 @@ func TestNamespaceController(t *testing.T) {
 			{"traffic.gateway", "Gateway", "ingress", `{"gatewayClassName":"agentgateway","listeners":[{"name":"http","protocol":"HTTP","port":8080}]}`},
 			{"traffic.route", "HTTPRoute", "chat", `{"parentRefs":[{"name":"ingress"}],"rules":[{"backendRefs":[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"chat-provider"}]}]}`},
 			{"llm.provider", "AgentgatewayBackend", "chat-provider", `{"ai":{"provider":{"openai":{"model":"gpt-4o-mini"}}},"policies":{"auth":{"secretRef":{"name":"private-provider"}}}}`},
+			{"llm.model", "AgentgatewayModel", "backend-only", `{"parentRefs":[{"name":"ingress"}],"visibility":"Internal","provider":"OpenAI","match":{"model":"internal-mini"}}`},
+			{"llm.model", "AgentgatewayModel", "general", `{"parentRefs":[{"name":"ingress"}],"provider":"OpenAI","match":{"model":"gpt-*"}}`},
 			{"llm.model", "AgentgatewayModel", "chat-mini", `{"parentRefs":[{"name":"ingress"}],"provider":"OpenAI","match":{"model":"gpt-4o-mini"}}`},
 		} {
 			gvr := inventory[row.kind]

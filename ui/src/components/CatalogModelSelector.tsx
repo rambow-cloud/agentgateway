@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 
 import { listCostModels } from '@/api/costsApi';
 import { FreeformCombobox } from '@/components/FreeformCombobox';
+import { useRuntimeInfo } from '@/hooks';
 
 export function CatalogModelSelector(props: {
 	id?: string;
@@ -15,14 +16,16 @@ export function CatalogModelSelector(props: {
 	mapOption?: (model: string) => string | undefined;
 	placeholder?: string;
 }) {
+	const catalogEnabled = useRuntimeInfo().data?.ui.features?.catalog !== false;
 	const catalog = useQuery({
+		enabled: catalogEnabled,
 		queryKey: ['cost-models'],
 		queryFn: listCostModels,
 		staleTime: 60_000,
 		retry: false
 	});
 	const options = useMemo(() => {
-		const providers = catalog.data?.providers ?? [];
+		const providers = catalogEnabled ? (catalog.data?.providers ?? []) : [];
 		const keys = catalogProviderKeys(props.provider);
 		const matched = keys.length
 			? providers.filter(provider => keys.includes(provider.provider.toLowerCase()))
@@ -31,7 +34,7 @@ export function CatalogModelSelector(props: {
 		return [...new Set(source.flatMap(provider => provider.models))].sort((a, b) =>
 			a.localeCompare(b)
 		);
-	}, [catalog.data, props.provider]);
+	}, [catalog.data, props.provider, catalogEnabled]);
 
 	return (
 		<FreeformCombobox

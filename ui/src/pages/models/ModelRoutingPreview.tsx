@@ -7,6 +7,7 @@ import { type CatalogModel, getModelCatalog } from '@/api/costsApi';
 import { catalogProviderKeys } from '@/components/CatalogModelSelector';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { providerDisplayName, providerReferenceName } from '@/config';
+import { useRuntimeInfo } from '@/hooks';
 import { isWildcardModelName, wildcardMatchesModel } from '@/modelResolution';
 import { outgoingModel } from '@/outgoingModel';
 import type { LlmModel, LlmProvider } from '@/types';
@@ -74,8 +75,9 @@ export function useModelRoutingPreview(props: {
 			? params?.awsRegion
 			: undefined;
 	const wildcard = isWildcardModelName(match);
+	const catalogEnabled = useRuntimeInfo().data?.ui.features?.catalog !== false;
 	const catalog = useQuery({
-		enabled: Boolean(match && props.provider),
+		enabled: catalogEnabled && Boolean(match && props.provider),
 		queryKey: ['model-catalog'],
 		queryFn: getModelCatalog,
 		staleTime: Number.POSITIVE_INFINITY,
@@ -83,8 +85,8 @@ export function useModelRoutingPreview(props: {
 	});
 	const [typed, setTyped] = useState<{ match: string; name: string }>();
 	const keys = catalogProviderKeys(props.provider);
-	const providers = Object.entries(catalog.data?.providers ?? {}).filter(([provider]) =>
-		keys.includes(provider.toLowerCase())
+	const providers = Object.entries(catalogEnabled ? (catalog.data?.providers ?? {}) : {}).filter(
+		([provider]) => keys.includes(provider.toLowerCase())
 	);
 	const chatModels = wildcard
 		? providers.flatMap(([, provider]) =>

@@ -312,7 +312,7 @@ function navigationGroups(
 					{ to: '/llm/models', label: 'Models', icon: Bot },
 					{ to: '/traffic/listeners', label: 'Listeners', icon: Network }
 				]
-			: collections.map(({ key, label, icon }) => ({ to: '/inventory/' + key, label, icon }))),
+			: collections.map(({ key, label, icon }) => ({ to: `/inventory/${key}`, label, icon }))),
 		{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck }
 	);
 	group(

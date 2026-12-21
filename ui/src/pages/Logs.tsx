@@ -106,7 +106,10 @@ import type {
 } from '@/types';
 export function LogsPage() {
 	const runtime = useRuntimeInfo();
-	if (runtime.data?.ui.features?.telemetry === false)
+	if (
+		runtime.data?.ui.features?.telemetry === false &&
+		runtime.data.ui.features.configuration === false
+	)
 		return (
 			<div className="page-stack">
 				<PageHeader title="Logs" />

@@ -217,7 +217,10 @@ export function useLlmClientData(options?: { enabled?: boolean; loadKeys?: boole
 		enabled: loadGlobals
 	});
 	const models = useMemo(
-		() => modelQuery.data?.resources.map(resource => resource.value) ?? [],
+		() =>
+			modelQuery.data?.resources
+				.map(resource => resource.value)
+				.filter(model => model.visibility !== 'internal') ?? [],
 		[modelQuery.data]
 	);
 	const virtualModels = useMemo(

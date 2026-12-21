@@ -79,6 +79,8 @@ async function run() {
 					Models: "gpt-4o-mini",
 				};
 				await expect(row(match[label])).toBeVisible();
+				if (label === "Models")
+					await expect(row("internal-mini")).toBeVisible();
 			} else if (label === "Models")
 				await expect(row("team/fast")).toBeVisible();
 			if (label === "Gateways" || label === "Models")
@@ -99,6 +101,16 @@ async function run() {
 			await expect(page.locator("body")).not.toContainText(
 				"Configuration API unavailable",
 			);
+			if (label === "Settings") {
+				const tabs = page
+					.getByRole("navigation", { name: "Settings" })
+					.getByRole("link");
+				await expect(tabs).toHaveText(["UI", "Client Setup", "Observability"]);
+				await tabs.last().click();
+				await expect(
+					page.getByText("Request logs", { exact: true }).first(),
+				).toBeVisible();
+			}
 			if (label === "Playground") {
 				await expect(page.locator("body")).not.toContainText(
 					"Loading LLM configuration",
@@ -107,6 +119,22 @@ async function run() {
 					"Gateway endpoint unavailable",
 				);
 				await snap(folder + "/playground");
+			}
+			if (
+				folder === "kubernetes" &&
+				(label === "Playground" || label === "Client Setup")
+			) {
+				if (label === "Client Setup") await click("curl");
+				await by("combobox", "Model").click();
+				await expect(
+					page.getByRole("option", { name: "internal-mini" }),
+				).toHaveCount(0);
+				await page.getByRole("option", { name: "gpt-*" }).click();
+				await by("combobox", "Specific model").fill("4o-mini");
+				if (label === "Client Setup")
+					await expect(page.locator(".client-code-block")).toContainText(
+						"gpt-4o-mini",
+					);
 			}
 		}
 		return links;

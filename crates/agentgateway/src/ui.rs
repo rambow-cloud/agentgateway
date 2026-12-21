@@ -469,6 +469,7 @@ struct RuntimeBuildInfo {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeUiInfo {
+	features: RuntimeFeatures,
 	audit_archive: bool,
 	metering: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -481,6 +482,11 @@ struct RuntimeUiInfo {
 	file_read_only: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	client_setup: Option<client_setup::ClientSetup>,
+}
+
+#[derive(Serialize)]
+struct RuntimeFeatures {
+	telemetry: bool,
 }
 
 #[derive(Serialize)]
@@ -650,6 +656,9 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 				build_target: build.build_target,
 			},
 			ui: RuntimeUiInfo {
+				features: RuntimeFeatures {
+					telemetry: !restricted && crate::telemetry::log_store::enabled(),
+				},
 				audit_archive: app.state.audit_archive.is_some(),
 				metering: !restricted && app.state.metering.is_some(),
 				fleet: if restricted {
@@ -2578,6 +2587,7 @@ false,
 				.await
 				.unwrap();
 			let runtime: Value = serde_json::from_slice(&body).unwrap();
+			assert_eq!(runtime["ui"]["features"]["telemetry"], false);
 			let expected = expected_subject
 				.map(|subject| {
 					serde_json::json!({

@@ -106,7 +106,7 @@ export function Dashboard() {
 							['Errors', total.errors.toLocaleString()],
 							[
 								'Error rate',
-								total.requests ? ((total.errors * 100) / total.requests).toFixed(2) + '%' : '—'
+								total.requests ? `${((total.errors * 100) / total.requests).toFixed(2)}%` : '—'
 							]
 						].map(([label, value]) => (
 							<div key={label}>
@@ -158,7 +158,12 @@ function summary(row: ConfigResource) {
 							: '')
 			];
 		case 'llm.model':
-			return [text('provider') || 'Model', text('name')];
+			return [
+				text('provider') || 'Model',
+				text('name'),
+				text('visibility') || 'public',
+				list('gateways') || text('gateways')
+			];
 		case 'llm.provider':
 			return [text('type') || text('provider') || 'Provider', text('name')];
 		default:
@@ -229,7 +234,7 @@ function Resources({
 					</Space>
 				)}
 			</div>
-			<Table
+			<Table<(typeof rows)[number]>
 				rowKey={row => JSON.stringify([row.source, row.id, row.uid])}
 				scroll={{ x: 640 }}
 				pagination={preview ? false : { hideOnSinglePage: true, pageSize: 15 }}
@@ -243,7 +248,8 @@ function Resources({
 						render: name => <strong>{name}</strong>
 					},
 					{
-						title: kind === 'traffic.route' ? 'Gateways' : 'Type',
+						title:
+							kind === 'traffic.route' ? 'Gateways' : kind === 'llm.model' ? 'Provider' : 'Type',
 						render: (_, r) => r.details[0] || '—'
 					},
 					{
@@ -255,6 +261,12 @@ function Resources({
 									: 'Match',
 						render: (_, r) => r.details[1] || '—'
 					},
+					...(kind === 'llm.model'
+						? [
+								{ title: 'Visibility', dataIndex: ['details', 2] },
+								{ title: 'Gateways', dataIndex: ['details', 3] }
+							]
+						: []),
 					{ title: 'Source', render: (_, r) => <Tag>{r.source}</Tag> }
 				]}
 			/>
