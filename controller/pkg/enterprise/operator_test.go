@@ -17,7 +17,7 @@ import (
 
 	"istio.io/istio/pkg/kube/krt"
 	authn "k8s.io/api/authentication/v1"
-	core "k8s.io/api/core/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -72,7 +72,7 @@ func TestNamespaceController(t *testing.T) {
 	ns := []string{"red", "blue"}
 	servers := map[string]*httptest.Server{}
 	for _, name := range ns {
-		_, err = kube.CoreV1().Namespaces().Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
+		_, err = kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: name}, metav1.CreateOptions{})
 		check(t, err)
 		op := Operator{Client: client, Namespace: name}
 		go func() {
@@ -84,7 +84,7 @@ func TestNamespaceController(t *testing.T) {
 		defer server.Close()
 		servers[name] = server
 	}
-	sa, err := kube.CoreV1().ServiceAccounts("red").Create(ctx, &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "manager"}}, metav1.CreateOptions{})
+	sa, err := kube.CoreV1().ServiceAccounts("red").Create(ctx, &corev1.ServiceAccount{Name: "manager"}, metav1.CreateOptions{})
 	check(t, err)
 	token, err := kube.CoreV1().ServiceAccounts("red").CreateToken(ctx, sa.Name, &authn.TokenRequest{Spec: authn.TokenRequestSpec{Audiences: []string{audience}}}, metav1.CreateOptions{})
 	check(t, err)
@@ -117,9 +117,9 @@ func TestNamespaceController(t *testing.T) {
 		return saved
 	}
 	permissions := []string{"get", "list", "create", "update", "delete"}
-	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{ObjectMeta: metav1.ObjectMeta{Name: "manager"}, Rules: []rbac.PolicyRule{{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions}}}, metav1.CreateOptions{})
+	_, err = kube.RbacV1().Roles("red").Create(ctx, &rbac.Role{Name: "manager", Rules: []rbac.PolicyRule{{APIGroups: []string{Group}, Resources: []string{"*"}, Verbs: permissions}}}, metav1.CreateOptions{})
 	check(t, err)
-	_, err = kube.RbacV1().RoleBindings("red").Create(ctx, &rbac.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "manager"}, Subjects: []rbac.Subject{{Kind: "ServiceAccount", Name: "manager", Namespace: "red"}}, RoleRef: rbac.RoleRef{Kind: "Role", APIGroup: rbac.GroupName, Name: "manager"}}, metav1.CreateOptions{})
+	_, err = kube.RbacV1().RoleBindings("red").Create(ctx, &rbac.RoleBinding{Name: "manager", Subjects: []rbac.Subject{{Kind: "ServiceAccount", Name: "manager", Namespace: "red"}}, RoleRef: rbac.RoleRef{Kind: "Role", APIGroup: rbac.GroupName, Name: "manager"}}, metav1.CreateOptions{})
 	check(t, err)
 	call("red", "GET", "policies", "", "", 403)
 	const budget = `{"limit":{"unit":"Tokens","amount":120},"reserve":20,"window":{"unit":"Month","alignment":"Calendar","timeZone":"UTC"},"onBudgetExceeded":"Block"}`
@@ -179,7 +179,7 @@ func TestNamespaceController(t *testing.T) {
 		check(t, runtime.DefaultUnstructuredConverter.FromUnstructured(p.Object, &typed))
 		sec, err := kube.CoreV1().Secrets(n).Get(ctx, p.GetName(), metav1.GetOptions{})
 		check(t, err)
-		col := krt.NewStaticCollection[*core.Secret](nil, []*core.Secret{sec}, krt.WithName("enterprise-"+n), krt.WithStop(ctx.Done()))
+		col := krt.NewStaticCollection[*corev1.Secret](nil, []*corev1.Secret{sec}, krt.WithName("enterprise-"+n), krt.WithStop(ctx.Done()))
 		policies, err := plugins.TranslatePolicyToAgw(plugins.PolicyCtx{Krt: krt.TestingDummyContext{}, Collections: &plugins.AgwCollections{Secrets: col}, CredentialResolver: kubeutils.NewSecretCredentialResolver(col)}, &typed)
 		check(t, err)
 		if n == "red" {

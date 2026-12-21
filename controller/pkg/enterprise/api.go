@@ -121,8 +121,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/", "/index.html":
 			http.ServeFileFS(w, r, web, "web/index.html")
-		case "/app.js", "/app.css":
-			http.ServeFileFS(w, r, web, "web"+r.URL.Path)
+		case "/app.js":
+			http.ServeFileFS(w, r, web, "web/app.js")
+		case "/app.css":
+			http.ServeFileFS(w, r, web, "web/app.css")
 		default:
 			http.NotFound(w, r)
 		}
@@ -142,21 +144,21 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 {
 		name = parts[1]
 		if len(validation.IsDNS1123Label(name)) != 0 {
-			http.Error(w, "Invalid local name", 400)
+			http.Error(w, "Invalid local name", http.StatusBadRequest)
 			return
 		}
 		verb = map[string]string{"GET": "get", "POST": "create", "PUT": "update", "DELETE": "delete"}[r.Method]
-	} else if r.Method != "GET" {
+	} else if r.Method != http.MethodGet {
 		verb = ""
 	}
 	if verb == "" {
-		http.Error(w, "Method not allowed", 405)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	write := verb != "list" && verb != "get"
 	if !ok || (kind == "access" && write) || !a.authorize(ctx, raw, kind, verb, name) {
-		http.Error(w, "Access denied", 403)
+		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
 
@@ -209,12 +211,12 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !editable(obj) {
-			http.Error(w, "Managed externally", 403)
+			http.Error(w, "Managed externally", http.StatusForbidden)
 			return
 		}
 		rv := obj.GetResourceVersion()
 		if r.Header.Get("If-Match") != rv {
-			http.Error(w, "Refresh before editing", 409)
+			http.Error(w, "Refresh before editing", http.StatusConflict)
 			return
 		}
 		if verb == "delete" {
@@ -230,7 +232,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Spec fields `json:"spec"`
 	}
 	if decoder.Decode(&body) != nil || decoder.Decode(&struct{}{}) != io.EOF || body.Spec == nil {
-		http.Error(w, "Expected a resource spec", 400)
+		http.Error(w, "Expected a resource spec", http.StatusBadRequest)
 		return
 	}
 	if verb == "create" {

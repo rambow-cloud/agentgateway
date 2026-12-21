@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"slices"
 	"time"
-	_ "time/tzdata"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +24,8 @@ import (
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+
+	_ "time/tzdata"
 )
 
 const Group = "enterprise.agentgateway.dev"
