@@ -14,6 +14,8 @@ case ${1:-build} in
   build)
     [[ $(uname -s) == Linux ]] || { echo 'Build on Linux' >&2; exit 1; }
     (cd ui && pnpm install --frozen-lockfile && pnpm build)
+    rm -rf "$out/ui"
+    cp -R ui/dist "$out/ui"
     if [[ $(uname -m) == aarch64 ]]; then export JEMALLOC_SYS_WITH_LG_PAGE=16; fi
     profile=${PROFILE:-quick-release}
     [[ $profile == quick-release || $profile == dev || $profile == release ]] || exit 2
@@ -50,7 +52,12 @@ case ${1:-build} in
 esac
 for name in "${components[@]}"; do
   image="$prefix/$name:$tag"
-  docker build -f deploy/enterprise/Dockerfile --build-arg BINARY="$name" \
+  dockerfile=deploy/enterprise/Dockerfile
+  if [[ $name == agentgateway-enterprise ]]; then
+    test -f "$out/ui/index.html"
+    dockerfile=controller/cmd/enterprise/Dockerfile
+  fi
+  docker build -f "$dockerfile" --build-arg BINARY="$name" \
     --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-rambow-cloud/agentgateway}" \
     --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$tag" \
     -t "$image" "$out"

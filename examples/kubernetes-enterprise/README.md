@@ -17,16 +17,17 @@ Use one companion release per trusted namespace. First build the image from
 the repository root and publish it to your own registry.
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o enterprise ./controller/cmd/enterprise
-docker build -f controller/cmd/enterprise/Dockerfile -t "$IMAGE" .
+deploy/enterprise/images.sh build
+docker tag local/agentgateway-enterprise:local-dev "$IMAGE"
+docker push "$IMAGE"
 helm upgrade --install access controller/install/helm/agentgateway-enterprise \
   --namespace red --set-string image="$IMAGE"
 ```
 
 The chart installs four cluster-visible CRD definitions with namespaced objects.
-Manage CRD upgrades separately from Helm upgrades. The service account can
-request TokenReview and SubjectAccessReview at cluster scope. Its data permissions
-are restricted to the release namespace. It can read, create and update Secrets
+Manage CRD upgrades separately from Helm upgrades. Only the optional UI service account can
+request TokenReview and SubjectAccessReview at cluster scope. Both service accounts have data permissions
+restricted to the release namespace. Only the reconciler can read, create and update Secrets
 there. Isolate unrelated workloads and secrets in separate namespaces. Use
 admission controls to reserve generated names beginning with agw-access- and
 the metadata keys agwBinding and agwNative for this controller. Keep the
@@ -72,40 +73,29 @@ AI request without a metering backend fails closed. Deploy the new proxy
 before publishing any budgeted policy. Older proxies do not enforce the new
 metadata. PostgreSQL connectivity is required at startup.
 
-## Management UI
+## Shared management UI
 
-```sh
-kubectl -n red port-forward deployment/access-access 8080:8080
-```
+Upgrade the image and chart together. The reconciler no longer serves a token
+form on port 8080. Enable `ui.enabled` and supply `tlsSecret` to run the
+existing React build and its API on one HTTPS Service (`access-ui:443` for
+release access). Use `ui.features.costManagement=true` for Virtual Keys and
+budget management. Both flags default to false. See the
+[installation steps](../../deploy/enterprise/KUBERNETES.md#启用共用管理界面).
 
-Open http://127.0.0.1:8080/ with a short-lived Kubernetes bearer token trusted
-for audience enterprise.agentgateway.dev. Set the chart audience for an existing
-identity integration. The default loopback endpoint supports local forwarding.
-For a Service on 443, set tlsSecret to a TLS Secret and rotate by restarting
-the Deployment. Use network policies to constrain access.
-
-The UI checks both native Kubernetes permissions and an explicit management
-grant on every request. It keeps the token in memory. Manage RBACPolicy through
-Kubernetes only. Direct Kubernetes writes follow Kubernetes RBAC and admission
-policies. For GitOps, declaratively manage the source CRDs and grant view-only
-access. The UI writes only UI-owned resources, requires the resource version
-for changes and rejects external ownership and Argo CD or Flux markers. Set
-enterprise.agentgateway.dev/gitops on a source before transferring ownership.
-Do not let GitOps reconcile the generated policy or Secret.
-
-The embedded editor supports JSON specs for policies, role bindings and
-budgets, plus read-only management grants. This first Kubernetes implementation
-uses namespaced virtual-key bindings, monthly USD or token budgets and a
-dedicated editor. It does not install Solo CRDs, cluster-wide runtime roles,
-an OIDC login flow or a second writable copy of Gateway and HTTPRoute. Check
-Ready on the enterprise policy and the native parent's conditions. Attached
-means the controller accepted the current policy generation. Inspect xDS
-acknowledgements and probe the serving gateway separately.
+Protect /ui/ and /api/ on the same origin with an OIDC proxy. Strip client
+Authorization headers, forward only a per-user bearer token accepted by
+Kubernetes for the configured audience, verify upstream TLS and block other
+ingress. Do not enable CORS. Preserve If-Match and X-Requested-With.
+The API checks Kubernetes permissions and explicit management grants. Grant
+changes stay in Kubernetes. External and GitOps resources are read-only.
+Set enterprise.agentgateway.dev/gitops before transferring ownership.
+Do not let GitOps reconcile generated policies or Secrets. Check the policy
+and parent conditions, then probe the gateway to verify data plane convergence.
 
 ## Reproduce the integration test
 
 Set KUBEBUILDER_ASSETS to the directory containing kube-apiserver and etcd.
-The browser check also needs the UI's Playwright dependencies and Chromium.
+For the browser check run `(cd ui && pnpm install --frozen-lockfile && pnpm build && pnpm exec playwright install chromium)`. Set AGW_SCREENSHOTS to an absolute directory for screenshots.
 Use an absolute AGENTGATEWAY_BIN path and a fresh, disposable PostgreSQL
 database for the live proxy check. The following example assumes a local
 PostgreSQL server accepting the current user and an envtest tools directory.

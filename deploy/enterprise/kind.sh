@@ -60,7 +60,7 @@ deploy/enterprise/attach-route.sh red
 forward_to() {
   if [[ -n ${forward:-} ]]; then kill "$forward" 2>/dev/null || true; wait "$forward" || true; fi
   : >"$work/forward"
-  kubectl -n red port-forward --address 127.0.0.1 "svc/$1" :8080 >"$work/forward" &
+  kubectl -n red port-forward --address 127.0.0.1 "svc/$1" ":${2:-8080}" >"$work/forward" &
   forward=$!
   for _ in {1..30}; do
     port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/forward")
@@ -69,6 +69,19 @@ forward_to() {
   done
   return 1
 }
+# Enable the optional UI without changing the running reconciler.
+test -z "$(k get deploy access-ui --ignore-not-found -o name)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext subjectAltName=IP:127.0.0.1 -keyout "$work/key" -out "$work/crt" 2>/dev/null
+k create secret tls ui-tls --key="$work/key" --cert="$work/crt"
+helm upgrade access "$chart/agentgateway-enterprise" -n red --reuse-values --wait \
+  --set ui.enabled=true,ui.features.costManagement=true,tlsSecret=ui-tls
+test "$(k auth can-i get secrets --as=system:serviceaccount:red:access-ui)" = no
+test "$(k auth can-i create tokenreviews --as=system:serviceaccount:red:access-access)" = no
+forward_to access-ui 443
+ui="https://127.0.0.1:$port"
+curl --cacert "$work/crt" -fsS "$ui/ui/traffic/policies" | grep -q 'data-kubernetes'
+test "$(curl --cacert "$work/crt" -sS -o /dev/null -w '%{http_code}' "$ui/api/session")" = 403
 forward_to ingress
 probe() {
   local status

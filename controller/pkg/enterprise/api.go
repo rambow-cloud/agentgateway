@@ -2,7 +2,6 @@ package enterprise
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -23,15 +22,13 @@ const uiOwner = "agentgateway-enterprise-ui"
 
 var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "policies": "Policy", "access": "RBACPolicy"}
 
-//go:embed web/*
-var web embed.FS
-
 // The management server is pinned to exactly one namespace. A browser can
 // narrow its authority, but cannot pick a different namespace in a request.
 type API struct {
 	Operator
-	Reviews  kubernetes.Interface
-	Audience string
+	Reviews        kubernetes.Interface
+	Audience       string
+	CostManagement bool
 }
 
 func gitOps(o *object) bool {
@@ -75,63 +72,83 @@ func granted(p *object, user authn.UserInfo, kind, verb string) bool {
 	return false
 }
 
-func (a API) authorize(ctx context.Context, token, kind, verb, name string) bool {
+// Build the permission check once per request. The UI uses the same checks
+// for navigation that the API repeats on each operation.
+func (a API) permissions(ctx context.Context, token string) (string, func(string, string, string) bool) {
 	if token == "" || a.Audience == "" || len(validation.IsDNS1123Label(a.Namespace)) != 0 {
-		return false
+		return "", nil
 	}
 	review, err := a.Reviews.AuthenticationV1().TokenReviews().Create(ctx, &authn.TokenReview{Spec: authn.TokenReviewSpec{Token: token, Audiences: []string{a.Audience}}}, metav1.CreateOptions{})
 	if err != nil || !review.Status.Authenticated || !slices.Contains(review.Status.Audiences, a.Audience) || review.Status.User.Username == "" {
-		return false
+		return "", nil
 	}
 	user := review.Status.User
 	extra := map[string]authz.ExtraValue{}
 	for k, v := range user.Extra {
 		extra[k] = authz.ExtraValue(v)
 	}
-	if verb == "create" {
-		name = ""
-	}
-	sar, err := a.Reviews.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authz.SubjectAccessReview{Spec: authz.SubjectAccessReviewSpec{
-		User: user.Username, UID: user.UID, Groups: user.Groups, Extra: extra,
-		ResourceAttributes: &authz.ResourceAttributes{Namespace: a.Namespace, Group: Group, Version: Version, Resource: resources[kind].Resource, Name: name, Verb: verb},
-	}}, metav1.CreateOptions{})
-	if err != nil || !sar.Status.Allowed || sar.Status.Denied {
-		return false
-	}
 	grants, err := a.namespaced(resources["access"]).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return false
+		return "", nil
 	}
-	for i := range grants.Items {
-		if granted(&grants.Items[i], user, kind, verb) {
-			return true
+	return user.Username, func(kind, verb, name string) bool {
+		if (kind == "roles" || kind == "budgets") && !a.CostManagement {
+			return false
 		}
+		if (kind == "access" && verb != "list" && verb != "get") || (kind == "budgets" && verb == "update") {
+			return false
+		}
+		if !slices.ContainsFunc(grants.Items, func(p object) bool { return granted(&p, user, kind, verb) }) {
+			return false
+		}
+		if verb == "create" {
+			name = ""
+		}
+		sar, err := a.Reviews.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authz.SubjectAccessReview{Spec: authz.SubjectAccessReviewSpec{
+			User: user.Username, UID: user.UID, Groups: user.Groups, Extra: extra,
+			ResourceAttributes: &authz.ResourceAttributes{Namespace: a.Namespace, Group: Group, Version: Version, Resource: resources[kind].Resource, Name: name, Verb: verb},
+		}}, metav1.CreateOptions{})
+		return err == nil && sar.Status.Allowed && !sar.Status.Denied
 	}
-	return false
 }
+
 func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
-		if r.Method != http.MethodGet {
-			http.NotFound(w, r)
-			return
-		}
-		switch r.URL.Path {
-		case "/", "/index.html":
-			http.ServeFileFS(w, r, web, "web/index.html")
-		case "/app.js":
-			http.ServeFileFS(w, r, web, "web/app.js")
-		case "/app.css":
-			http.ServeFileFS(w, r, web, "web/app.css")
-		default:
-			http.NotFound(w, r)
-		}
+		http.NotFound(w, r)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		http.Error(w, "Access denied", http.StatusForbidden)
+		return
+	}
+	user, allowed := a.permissions(ctx, raw)
+	if allowed == nil {
+		http.Error(w, "Access denied", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/api/session" && r.Method == "GET" {
+		permissions := map[string][]string{}
+		for kind := range resources {
+			if !allowed(kind, "list", "") {
+				continue
+			}
+			permissions[kind] = []string{"list"}
+			for _, verb := range []string{"create", "update", "delete"} {
+				if allowed(kind, verb, "") {
+					permissions[kind] = append(permissions[kind], verb)
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fields{"user": user, "namespace": a.Namespace, "permissions": permissions})
+		return
+	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
 	kind := parts[0]
 	gvr, ok := resources[kind]
@@ -155,9 +172,8 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	write := verb != "list" && verb != "get"
-	if !ok || (kind == "access" && write) || !a.authorize(ctx, raw, kind, verb, name) {
+	if !allowed(kind, verb, name) {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}

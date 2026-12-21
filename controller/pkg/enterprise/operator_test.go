@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"istio.io/istio/pkg/kube/krt"
@@ -80,7 +81,7 @@ func TestNamespaceController(t *testing.T) {
 				t.Errorf("run %s: %v", name, err)
 			}
 		}()
-		server := httptest.NewServer(API{Operator: op, Reviews: kube, Audience: audience})
+		server := httptest.NewServer(API{Operator: op, Reviews: kube, Audience: audience, CostManagement: true})
 		defer server.Close()
 		servers[name] = server
 	}
@@ -140,15 +141,11 @@ func TestNamespaceController(t *testing.T) {
 	role := `{"roles":["developer"],"subjects":[{"virtualKey":"alice","user":"staff","keyHash":"` + hash + `"}]}`
 	managed := create("red", "roles", "git", role)
 	call("red", "DELETE", "roles/git", "", managed.GetResourceVersion(), 403)
-	if os.Getenv("AGW_TEST_BROWSER") == "1" {
-		cmd := exec.CommandContext(ctx, "node", "browser.cjs")
-		cmd.Env = append(cmd.Environ(), "AGW_TEST_URL="+servers["red"].URL)
-		cmd.Stdin = strings.NewReader(token.Status.Token)
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("UI: %v %s", err, strings.ReplaceAll(string(output), token.Status.Token, "[redacted]"))
-		}
-		t.Log("browser verified role CRUD, managed resources and RBAC denial")
+	permissionsByKind := call("red", "GET", "session", "", "", 200)["permissions"].(fields)
+	if permissionsByKind["budgets"] != nil || permissionsByKind["roles"] == nil {
+		t.Fatal("session exposed the wrong resources")
 	}
+	call("red", "GET", "budgets", "", "", 403)
 	create("blue", "roles", "engineers", strings.Replace(role, hash, "sha256:"+strings.Repeat("b", 64), 1))
 	create("blue", "policies", "chat", policy)
 	call("red", "POST", "policies/chat", `{"spec":`+policy+`}`, "", 200)
@@ -227,6 +224,37 @@ func TestNamespaceController(t *testing.T) {
 	}
 	setStatus("Valid", p.GetGeneration())
 	eventually(t, func() bool { return reason("red") == "Attached" })
+	if os.Getenv("AGW_TEST_BROWSER") == "1" {
+		create("red", "access", "finance", `{"subjects":[{"kind":"User","name":"system:serviceaccount:red:manager"}],"grants":[{"resource":"budgets","verbs":["get","list","create","delete"]},{"resource":"access","verbs":["get","list"]}]}`)
+		api := API{Operator: Operator{Client: client, Namespace: "red"}, Reviews: kube, Audience: audience, CostManagement: true}
+		dist := os.Getenv("AGW_UI_DIST")
+		if dist == "" {
+			dist = "../../../ui/dist"
+		}
+		off := api
+		off.CostManagement = false
+		req := httptest.NewRequest("GET", "/api/roles", nil)
+		req.Header.Set("Authorization", "Bearer "+token.Status.Token)
+		response := httptest.NewRecorder()
+		off.ServeHTTP(response, req)
+		if response.Code != 403 {
+			t.Fatal("disabled virtual keys are accessible")
+		}
+		ui, err := NewUI(os.DirFS(dist), api)
+		check(t, err)
+		// Emulate the authenticating ingress. The browser never sees the token.
+		site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Authorization", "Bearer "+token.Status.Token)
+			ui.ServeHTTP(w, r)
+		}))
+		defer site.Close()
+		cmd := exec.CommandContext(ctx, "node", "browser.cjs")
+		cmd.Env = append(cmd.Environ(), "AGW_TEST_URL="+site.URL)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("UI: %v %s", err, output)
+		}
+		t.Log("browser verified shared navigation, permissions, bindings, budgets and policies")
+	}
 	setStatus("PartiallyValid", p.GetGeneration())
 	eventually(t, func() bool { return reason("red") == "AwaitingAttachment" })
 	setStatus("Valid", p.GetGeneration())
@@ -269,4 +297,25 @@ func TestNamespaceController(t *testing.T) {
 		t.Fatal("failed to revoke immutable credentials")
 	}
 	exerciseProxy(t, snapshots[0], snapshots[1])
+}
+
+func TestSharedUI(t *testing.T) {
+	ui, err := NewUI(fstest.MapFS{"index.html": {Data: []byte("<head><script></script></head>")}}, API{})
+	check(t, err)
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/ui/access/api-keys", 200}, {"GET", "/app.js", 404},
+		{"GET", "/api/session", 403}, {"POST", "/api/roles/test", 403},
+	} {
+		res := httptest.NewRecorder()
+		ui.ServeHTTP(res, httptest.NewRequest(tc.method, tc.path, nil))
+		if res.Code != tc.status {
+			t.Errorf("%s: %d", tc.path, res.Code)
+		}
+		if tc.status == 200 && !strings.Contains(res.Body.String(), `<base href="/ui/" data-kubernetes>`) {
+			t.Error("missing shared UI base")
+		}
+	}
 }

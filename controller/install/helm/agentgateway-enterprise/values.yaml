@@ -2,7 +2,7 @@
 image: ""
 imagePullSecrets: []
 audience: enterprise.agentgateway.dev
-# Without a TLS secret the browser endpoint listens on loopback only.
+# The optional UI service requires a TLS secret and an authenticating ingress.
 tlsSecret: ""
 resources:
   requests:
@@ -10,3 +10,7 @@ resources:
     memory: 64Mi
   limits:
     memory: 256Mi
+ui:
+  enabled: false
+  features:
+    costManagement: false

@@ -6,7 +6,7 @@
 | 接入公司 IdP 和 PostgreSQL | [外部身份和数据库](#外部身份和数据库) | 公司域名下的 /ui/access/directory |
 | LDAP、AD 和多身份源登录 | [企业目录](DIRECTORY.md) | Dex 身份源选择页 |
 | 在集群运行同一套人员目录 | [Standalone Helm](../../examples/standalone-rbac/README.md) | 单独配置 OIDC 管理监听器 |
-| 用 Kubernetes 管理路由、虚拟密钥和预算 | [Gateway API 部署](KUBERNETES.md) | 每个受信任的命名空间一个管理服务 |
+| 用 Kubernetes 管理路由、虚拟密钥和预算 | [Gateway API 部署](KUBERNETES.md) | 按命名空间启用共用管理界面 |
 
 人员目录使用 Standalone 的 YAML 基线和 PostgreSQL。Gateway API 模式由 Kubernetes 保存资源，PostgreSQL 记录用量。两种模式请使用独立的数据库、身份配置和密钥。安装 Operator 不会自动导入 Standalone 人员目录。
 
@@ -30,7 +30,7 @@ deploy/enterprise/images.sh build
 | --- | --- |
 | local/agentgateway:local-dev | Standalone 或 Gateway API 数据面，包含管理 UI |
 | local/agentgateway-controller:local-dev | 原生 Gateway API 控制器 |
-| local/agentgateway-enterprise:local-dev | 企业 CRD 调谐和 Kubernetes 管理 UI |
+| local/agentgateway-enterprise:local-dev | 企业 CRD 调谐与可选的共用 React UI 服务 |
 
 [Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。选取已审核并通过测试的 dev 提交创建新标签。打标签不会把 dev 合入 main。例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
 

@@ -1,4 +1,5 @@
-import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { Button, Dropdown, Layout, Menu, type MenuProps } from 'antd';
 import {
 	BarChart3,
@@ -32,14 +33,17 @@ import {
 import { useEffect, useRef, useState } from 'react';
 
 import { apiBase } from '@/api/base';
-import type { RuntimeUser } from '@/api/runtimeApi';
+import { getSession } from '@/api/kubernetes';
+import type { RuntimeInfo, RuntimeUser } from '@/api/runtimeApi';
 import logoDark from '@/assets/agw-dark.svg';
 import logoLight from '@/assets/agw-light.svg';
+import { kubernetesUI } from '@/basePath';
 import { buildVersionLabel } from '@/buildVersion';
 import { preloadEditors } from '@/components/lazyEditor';
 import { StatusBanner, Tooltip, useDismissiblePopover } from '@/components/Primitives';
 import { useConfigDumpMode, useRuntimeInfo } from '@/hooks';
 import { AccessPage } from '@/pages/Access';
+import { KubernetesResources } from '@/pages/KubernetesResources';
 import { useTheme } from '@/theme';
 
 type NavItemConfig = {
@@ -68,14 +72,93 @@ const projectLinks = [
 	}
 ] as const;
 
-export function Shell() {
+export const Shell = kubernetesUI ? Kubernetes : Standalone;
+
+function Kubernetes() {
+	const path = useRouterState({ select: r => r.location.pathname });
+	const { data, error } = useQuery({
+		queryKey: ['kubernetes-session'],
+		queryFn: getSession,
+		retry: false,
+		refetchInterval: 30000,
+		refetchOnWindowFocus: 'always'
+	});
+	if (error || !data)
+		return (
+			<StatusBanner
+				state={error ? 'bad' : 'loading'}
+				title={error ? 'Unable to verify access' : 'Checking access'}
+			>
+				{error?.message}
+			</StatusBanner>
+		);
+	const pages = [
+		{ group: '', kind: 'budgets', to: '/llm/costs', label: 'Cost Management', icon: Coins },
+		{
+			group: '',
+			kind: 'roles',
+			to: '/access/api-keys',
+			label: 'Virtual Keys',
+			icon: KeyRound
+		},
+		{
+			group: 'Inventory',
+			kind: 'policies',
+			to: '/traffic/policies',
+			label: 'Policies',
+			icon: ShieldCheck
+		},
+		{
+			group: 'Settings',
+			kind: 'access',
+			to: '/access/directory',
+			label: 'Management access',
+			icon: Building2
+		}
+	] as const;
+	const visible = pages.filter(item => data.permissions[item.kind]);
+	const navGroups = [...new Set(visible.map(item => item.group))].map(title => ({
+		title,
+		items: visible.filter(item => item.group === title)
+	}));
+	if (visible.length && (path === '/' || path === '/login'))
+		return <Navigate replace to={visible[0].to} />;
+	const page = visible.find(item => item.to === path);
+	if (!visible.length)
+		return (
+			<StatusBanner state="warn" title="No management access">
+				Contact the administrator of {data.namespace}.
+			</StatusBanner>
+		);
+	return (
+		<AppLayout
+			navGroups={navGroups}
+			user={{ subject: data.user, name: null, email: null, canLogout: false }}
+		>
+			{page ? (
+				<KubernetesResources
+					key={`${data.user}:${page.kind}`}
+					kind={page.kind}
+					title={page.label}
+					session={data}
+				/>
+			) : (
+				<StatusBanner state="warn" title="Page unavailable">
+					Choose an available page in the navigation.
+				</StatusBanner>
+			)}
+		</AppLayout>
+	);
+}
+
+function Standalone() {
 	const router = useRouterState();
-	const navigate = useNavigate();
+
 	const runtime = useRuntimeInfo();
 	const mode = useConfigDumpMode();
 	const dumpMode = mode.data?.mode === 'dump';
 	const sections = runtime.data?.config;
-	const { theme, toggleTheme } = useTheme();
+
 	useEffect(preloadEditors, []);
 	const access = runtime.data?.ui.access;
 	const restricted =
@@ -92,17 +175,52 @@ export function Shell() {
 		hasBinds: dumpMode || (sections?.binds ?? false),
 		dumpMode
 	});
+	return (
+		<AppLayout navGroups={navGroups} user={runtime.data?.user} build={runtime.data?.build}>
+			{runtime.data?.configReload && !runtime.data.configReload.synchronized && (
+				<StatusBanner state="warn" title="Configuration reload failed">
+					The last configuration reload was rejected, so the gateway is still running the previous
+					configuration. Fix the configuration and save it to retry.
+				</StatusBanner>
+			)}
+			{(runtime.data?.ui.configReadOnly || runtime.data?.ui.configStoreMode === 'readOnly') && (
+				<StatusBanner state="info" title="Read-only mode">
+					The UI is configured as read-only. Editing is disabled.
+				</StatusBanner>
+			)}
+			{runtime.isPending ? null : restricted ? <AccessPage /> : <Outlet />}
+		</AppLayout>
+	);
+}
+
+function AppLayout({
+	navGroups,
+	user,
+	build,
+	children
+}: {
+	navGroups: ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }>;
+	user?: RuntimeUser | null;
+	build?: RuntimeInfo['build'];
+	children: React.ReactNode;
+}) {
+	const router = useRouterState();
+	const navigate = useNavigate();
+	const { theme, toggleTheme } = useTheme();
 	const nav = navGroups.flatMap(group => group.items);
 	const matchedNav = nav
 		.filter(item => navItemActive(item, router.location.pathname))
 		.sort((left, right) => right.to.length - left.to.length)[0];
 	const currentNav = matchedNav ?? nav[0];
 	const CurrentIcon = currentNav.icon;
-	const selectedKeys = matchedNav && !matchedNav.placeholder ? [matchedNav.to] : [];
+	const selectedKeys =
+		(matchedNav || router.location.pathname === '/') && !currentNav.placeholder
+			? [currentNav.to]
+			: [];
 	const menuItems: MenuProps['items'] = navGroups.map(group => ({
 		type: 'group',
 		key: group.title,
-		label: group.title,
+		label: group.title || undefined,
 		children: group.items.map(item => {
 			const Icon = item.icon;
 			return {
@@ -123,10 +241,8 @@ export function Shell() {
 				<Link to="/" className="brand" aria-label="agentgateway home">
 					<img className="brand-logo brand-logo-light" src={logoLight} alt="agentgateway" />
 					<img className="brand-logo brand-logo-dark" src={logoDark} alt="agentgateway" />
-					{runtime.data?.build.version && (
-						<small title={runtime.data.build.gitRevision}>
-							{buildVersionLabel(runtime.data.build.version)}
-						</small>
+					{build?.version && (
+						<small title={build.gitRevision}>{buildVersionLabel(build.version)}</small>
 					)}
 				</Link>
 				<nav className="nav-list" aria-label="Primary">
@@ -151,7 +267,7 @@ export function Shell() {
 						</Button>
 					</Dropdown>
 				</div>
-				{runtime.data?.user && <UserMenu user={runtime.data.user} />}
+				{user && <UserMenu user={user} />}
 				<div className="sidebar-links">
 					{projectLinks.map(link => {
 						const Icon = link.icon;
@@ -179,20 +295,7 @@ export function Shell() {
 				</div>
 			</aside>
 			<Layout className="main-area">
-				<Layout.Content className="content">
-					{runtime.data?.configReload && !runtime.data.configReload.synchronized && (
-						<StatusBanner state="warn" title="Configuration reload failed">
-							The last configuration reload was rejected, so the gateway is still running the
-							previous configuration. Fix the configuration and save it to retry.
-						</StatusBanner>
-					)}
-					{(runtime.data?.ui.configReadOnly || runtime.data?.ui.configStoreMode === 'readOnly') && (
-						<StatusBanner state="info" title="Read-only mode">
-							The UI is configured as read-only. Editing is disabled.
-						</StatusBanner>
-					)}
-					{runtime.isPending ? null : restricted ? <AccessPage /> : <Outlet />}
-				</Layout.Content>
+				<Layout.Content className="content">{children}</Layout.Content>
 			</Layout>
 		</Layout>
 	);

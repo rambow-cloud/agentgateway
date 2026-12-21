@@ -9,7 +9,7 @@ import {
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { routerBasePath } from '@/basePath';
+import { kubernetesUI, routerBasePath } from '@/basePath';
 import { registerPreload } from '@/components/lazyEditor';
 import { Shell } from '@/components/Shell';
 import { AccessPage } from '@/pages/Access';
@@ -62,7 +62,7 @@ const rootRoute = createRootRoute();
 const loginRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: '/login',
-	component: LoginPage
+	component: kubernetesUI ? Shell : LoginPage
 });
 
 const appRoute = createRoute({

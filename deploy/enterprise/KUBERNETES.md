@@ -46,18 +46,12 @@ kubectl -n "$NS" get networkpolicy isolate-ingress
 
 ## 授权与路由
 
-本例使用 10 分钟的专用服务账号令牌管理 UI，企业部署可换成真实 Kubernetes 用户和组。服务账号当前只用作演示，禁止把它的令牌分发给多人。样例的流量主体为 alice，每月预算为 100000 tokens。身份令牌只用于管理，随机虚拟密钥只用于推理。
+样例将管理授权授予 Kubernetes 组 gateway-managers。部署前将清单中两处组名换成集群内已核实的专用组，并确认其中的人员可以管理整个命名空间的流量授权。样例的流量主体为 alice，每月预算为 100000 tokens。随机虚拟密钥只用于推理。
 
 ```bash
-kubectl -n "$NS" create serviceaccount gateway-manager
 CLIENT_KEY=$(openssl rand -hex 32)
 HASH=$(printf '%s' "$CLIENT_KEY" | sha256sum | cut -d' ' -f1)
-SUBJECT="system:serviceaccount:$NS:gateway-manager"
-sed -e "s/kind: Group, name: gateway-managers/kind: User, name: $SUBJECT/" \
-    -e 's/^- kind: Group$/- kind: User/' \
-    -e "/^- kind: User$/{n;s/^  name: gateway-managers$/  name: $SUBJECT/;}" \
-    -e "s/sha256:0\{64\}/sha256:$HASH/" examples/kubernetes-enterprise/resources.yaml \
-    | kubectl -n "$NS" apply -f -
+sed "s/sha256:0\{64\}/sha256:$HASH/" examples/kubernetes-enterprise/resources.yaml | kubectl -n "$NS" apply -f -
 deploy/enterprise/attach-route.sh "$NS"
 kubectl -n "$NS" get agentgatewaypolicy agw-access-chat -o yaml
 kubectl -n "$NS" get httproute chat -o yaml
@@ -79,26 +73,40 @@ curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $CLIENT_
 
 成功探测应返回模型响应。预算不足返回 429。验证撤权可在测试命名空间中删除 engineers 角色绑定，等待策略调谐，再次使用原密钥应被拒绝。始终保留保护策略，删除策略本身会撤去防护。通过验收后再添加仅允许受信任调用方的 NetworkPolicy 和 TLS 入口。未配置可信入口时保留隔离。
 
-使用 `kubectl -n red port-forward deployment/access-access 18081:8080`，打开 http://127.0.0.1:18081/ 。在可信终端执行以下命令生成临时令牌并在页面连接，不要将令牌粘贴到工单或日志。
+## 启用共用管理界面
+
+按 [Solo 企业版的 UI 部署方式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/ui-observability/)，控制器只负责调谐。旧版 Operator 的 8080 页面和令牌输入框已移除。新版本默认关闭 UI。升级需使用包含本次更改的镜像和配套 Chart，旧版 enterprise-v0.1.0 不支持这些参数。若原来配置了 tlsSecret 和入口，升级前先准备新后端与身份代理，然后切换入口。
+
+1. 配置受信任的 OIDC 反向代理。对同一域名的 /ui/ 和 /api/ 强制登录，清除来访请求的 Authorization，在服务端设置 Authorization Bearer 为该用户的短效令牌。集群 TokenReview 必须认可该签发者和受众。将下方 AUDIENCE 设为实际受众，核对 Kubernetes 映射后的组名。禁止用共享服务账号替代登录用户。代理应禁止跨域访问，保留 X-Requested-With 和 If-Match，校验后端证书。
+2. 在 red 命名空间中创建名为 access-ui-tls 的 TLS Secret，证书须覆盖 access-ui.red.svc。使用网络策略只允许身份代理连接 UI 的 8443 端口。使用同一版本的镜像升级，保留原有自定义 values。
 
 ```bash
-kubectl -n red create token gateway-manager --audience=enterprise.agentgateway.dev --duration=10m
+AUDIENCE=enterprise.agentgateway.dev
+helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reuse-values \
+  --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
+  --set ui.enabled=true --set ui.features.costManagement=true \
+  --set-string audience="$AUDIENCE" --set-string tlsSecret=access-ui-tls
+kubectl -n "$NS" rollout status deployment/access-ui
 ```
 
-kubectl 或 GitOps 创建的对象在 UI 中只读。UI 创建的资源由 UI 管理。权限需同时满足 TokenReview、SubjectAccessReview 和 EnterpriseAgentgatewayRBACPolicy。管理页面的 JSON 编辑器不会修改 Gateway、HTTPRoute 或外部 Git 仓库。
+3. 将代理上游设为 https://access-ui.red.svc:443，保留路径。登录后打开 /ui/。确认 Inventory → Policies 中 chat 状态正确，Virtual Keys 中 engineers 为外部只读，Cost Management 中 monthly 的额度正确。普通用户不应看到未授权的菜单。测试中关闭 ui.enabled 后，已部署的网关应继续处理请求。
+
+UI 和 API 由同一服务提供。每次操作检查 TokenReview、SubjectAccessReview 和 EnterpriseAgentgatewayRBACPolicy。管理授权只读。kubectl 或 GitOps 创建的对象只读。UI 创建的对象支持表单管理，修改额度需新建预算再切换引用。虚拟密钥仅提交 SHA-256 摘要。ui.features.costManagement 默认关闭，同时隐藏并禁用虚拟密钥绑定和预算接口，不影响已有策略执行。
+
+当前对齐范围为[官方界面](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/explore/)中的策略、虚拟密钥和预算操作。原生 OIDC 会话、全局角色映射、完整 Inventory、追踪和成本分析尚未接入。人员目录仍属于 Standalone。
 
 ## 常见故障
 
 - **策略一直未就绪**。检查 `kubectl -n red logs deployment/access-access`、同名 chat 路由、生成的 agw-access-chat 策略和原生控制器状态。已有同名 Secret 或策略时控制器拒绝接管，先排查归属。
 - **代理启动失败**。核对镜像标签、Secret 文件末尾换行、PostgreSQL 连接、PVC 权限、fsGroup 10101 和 StorageClass。查看生成的 ConfigMap，确认 rawConfig 中的 metering 已投影。
-- **管理界面 403**。检查令牌过期时间、audience、服务账号完整用户名、RoleBinding 与企业管理授权是否一致。访问审计时不要打印令牌。
+- **管理界面 403**。检查令牌过期时间、audience、用户和组映射、RoleBinding 与企业管理授权是否一致。访问审计时不要打印令牌。
 - **升级或失联**。暂停发布，保留运行中的代理，参照[运维手册](../../examples/standalone-rbac/OPERATIONS.md)核对 xDS 确认、账本和撤权。只做清单校验时，可在本地 Dex 运行且测试集群已安装全部 CRD 后使用 `KUBE_CHECK_NAMESPACE=red deploy/enterprise/check.sh` 做服务端 dry-run。
 
 ## 自动验收
 
 从仓库根目录运行 `deploy/enterprise/images.sh build` 后，执行 `deploy/enterprise/kind.sh`。需要 Linux、Docker、Go（通过 tools/kind 运行固定版本的 kind）、Helm、kubectl 和上文所列命令行工具。使用自定义镜像时，两步使用相同的 `IMAGE_PREFIX` 与 `IMAGE_TAG`。集群镜像、PostgreSQL 和 Python 测试服务需要联网拉取。
 
-脚本创建独立 kubeconfig 和临时单节点集群，加载三个待测镜像，安装原生与企业控制器。通过真实 Gateway、PVC 和本地模拟供应商验证未知密钥拒绝、有效密钥调用、撤权拒绝及 PostgreSQL 账本归属。退出时删除该测试集群。该测试通过回环端口转发访问代理，不验证生产 CNI 的隔离效果或多节点容灾。
+脚本创建独立 kubeconfig 和临时单节点集群，加载三个待测镜像，安装原生与企业控制器。先验证默认关闭 UI、启用后的 HTTPS 路径、服务账号权限和匿名访问拒绝，再通过真实 Gateway、PVC 和本地模拟供应商验证未知密钥拒绝、有效密钥调用、撤权拒绝及 PostgreSQL 账本归属。退出时删除该测试集群。该测试通过回环端口转发访问代理，不验证生产 CNI 的隔离效果或多节点容灾。
 
 ### 双网关故障演练
 

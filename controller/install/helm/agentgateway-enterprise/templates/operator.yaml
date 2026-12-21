@@ -1,34 +1,8 @@
 {{- $name := printf "%s-access" .Release.Name -}}
-{{- $review := printf "%s-%s" .Release.Namespace $name -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $name }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ $review }}
-rules:
-- apiGroups: ["authentication.k8s.io"]
-  resources: ["tokenreviews"]
-  verbs: ["create"]
-- apiGroups: ["authorization.k8s.io"]
-  resources: ["subjectaccessreviews"]
-  verbs: ["create"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ $review }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $review }}
-subjects:
-- kind: ServiceAccount
-  name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -36,11 +10,8 @@ metadata:
   name: {{ $name }}
 rules:
 - apiGroups: ["enterprise.agentgateway.dev"]
-  resources: ["enterpriseagentgatewayrbacpolicies"]
-  verbs: ["get","list"]
-- apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewaypolicies","enterpriseagentgatewayrolebindings","enterpriseagentgatewaybudgets"]
-  verbs: ["get","list","watch","create","update","delete"]
+  verbs: ["get","list","watch"]
 - apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewaypolicies/status"]
   verbs: ["update"]
@@ -91,18 +62,6 @@ spec:
       containers:
       - name: enterprise
         image: {{ required "image must identify a published companion image" .Values.image | quote }}
-        args:
-        - {{ printf "--audience=%s" .Values.audience | quote }}
-        {{- if .Values.tlsSecret }}
-        - --tls-dir=/var/run/tls
-        ports:
-        - name: https
-          containerPort: 8443
-        volumeMounts:
-        - name: tls
-          mountPath: /var/run/tls
-          readOnly: true
-        {{- end }}
         env:
         - name: POD_NAMESPACE
           valueFrom:
@@ -115,21 +74,3 @@ spec:
             drop: ["ALL"]
         resources:
           {{- toYaml .Values.resources | nindent 10 }}
-      {{- if .Values.tlsSecret }}
-      volumes:
-      - name: tls
-        secret:
-          secretName: {{ .Values.tlsSecret | quote }}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $name }}
-spec:
-  selector:
-    app.kubernetes.io/name: {{ $name }}
-  ports:
-  - port: 443
-    targetPort: https
-    name: https
-{{- end }}
