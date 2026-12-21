@@ -20,8 +20,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
+	"istio.io/istio/pilot/pkg/util/protoconv"
 )
 
 const resourceType = "type.googleapis.com/agentgateway.dev.resource.Resource"
@@ -126,9 +126,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 	port := binding.Addr().(*net.TCPAddr).Port
 	check(t, binding.Close())
 	encode := func(name, version string, r *api.Resource) *discovery.Resource {
-		b, err := anypb.New(r)
-		check(t, err)
-		return &discovery.Resource{Name: name, Version: version, Resource: b}
+		return &discovery.Resource{Name: name, Version: version, Resource: protoconv.MessageToAny(r)}
 	}
 	var resources []*discovery.Resource
 	for name, js := range map[string]string{

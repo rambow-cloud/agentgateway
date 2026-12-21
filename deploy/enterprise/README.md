@@ -11,7 +11,7 @@
 
 ## 构建和发布
 
-已有镜像可跳至下一节。以下命令从仓库根目录运行。准备 Linux、Git、Docker Engine 和 Compose v2、Bash、jq、OpenSSL、编译工具链、CMake、Clang、pkg-config、Rustup、Node 26.15 和 Go 1.27.5。Rust 版本由 rust-toolchain.toml 指定。可用以下命令安装 Ubuntu 上的编译依赖和仓库锁定的 pnpm。
+已有镜像可跳至下一节。以下命令从仓库根目录运行。准备 Linux、Git、Docker Engine、Buildx 和 Compose v2、Bash、jq、OpenSSL、编译工具链、CMake、Clang、pkg-config、Rustup、Node 26.15 和 Go 1.27.5。Rust 版本由 rust-toolchain.toml 指定。可用以下命令安装 Ubuntu 上的编译依赖和仓库锁定的 pnpm。
 
 ```bash
 sudo apt-get update
@@ -40,7 +40,7 @@ git tag enterprise-v1.0.0
 git push origin refs/tags/enterprise-v1.0.0
 ```
 
-仅 `enterprise-v主.次.补丁` 标签触发这条发布路径。三个镜像先构建，在临时 PostgreSQL 和 Dex 上通过登录与人员管理验收后推送到 `ghcr.io/<仓库所有者>/<镜像名>:<标签>`。不覆盖 latest。仅在三个推送均成功且下载到 `enterprise-image-digests` 工件后投产。推送中断时可能只有部分镜像存在，请勿混用版本。私有包需先用具有 read:packages 的凭据登录 GHCR。正式环境优先按摘要拉取。此处的 v1.0.0 仅展示命名规则。
+仅 `enterprise-v主.次.补丁` 标签触发这条发布路径。三个镜像先构建，在临时 PostgreSQL 和 Dex 上通过登录与人员管理验收，再通过 [kind 集群测试](KUBERNETES.md#自动验收) 后推送到 `ghcr.io/<仓库所有者>/<镜像名>:<标签>`。工作流按远端摘要回拉，校验镜像 ID 与测试版本一致。不覆盖 latest。仅在三个推送均成功且下载到 `enterprise-image-digests` 工件后投产。推送中断时可能只有部分镜像存在，请勿混用版本。私有包需先用具有 read:packages 的凭据登录 GHCR。正式环境优先按摘要拉取。此处的 v1.0.0 仅展示命名规则。
 
 ### 离线搬运本地开发镜像
 
