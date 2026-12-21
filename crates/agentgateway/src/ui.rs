@@ -32,6 +32,7 @@ mod access;
 mod audit;
 pub(crate) mod client_setup;
 mod model_hints;
+mod releases;
 #[derive(Clone, Copy)]
 pub(crate) struct AdminListener;
 
@@ -108,6 +109,10 @@ pub fn router(
 		model_catalog,
 	};
 	let router = Router::new()
+		.route(
+			"/api/config/fleet",
+			get(releases::list).post(releases::change),
+		)
 		.route("/api/config/access/activity", get(access::activity))
 		.route("/api/config/access", get(access::list).put(access::update))
 		.route("/api/config", get(get_config).post(write_config))
@@ -341,6 +346,21 @@ async fn authorize_route(
 		let principal = access::authenticate(rbac, &request)?;
 		request.extensions_mut().insert(principal);
 	}
+	// In a fleet, shared production configuration can only be published
+	// through a release. Access administration remains a separate API.
+	if app.state.fleet.is_some()
+		&& !request.method().is_safe()
+		&& (request.uri().path().starts_with("/api/config")
+			|| request.uri().path() == "/api/costs/refresh-base")
+		&& !matches!(
+			request.uri().path(),
+			"/api/config/fleet" | "/api/config/access"
+		) {
+		return Err(ErrorResponse::Status(
+			StatusCode::FORBIDDEN,
+			"Submit a fleet proposal for production configuration".into(),
+		));
+	}
 	let attributes = app.state.logging.standard_attributes.load();
 	let executor = cel::Executor::new_request(&request);
 	let user = attributes
@@ -411,6 +431,8 @@ struct RuntimeBuildInfo {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeUiInfo {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	fleet: Option<crate::fleet::Fleet>,
 	gateway_mode: GatewayRuntimeMode,
 	config_store_mode: ConfigStoreMode,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -588,6 +610,11 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 				build_target: build.build_target,
 			},
 			ui: RuntimeUiInfo {
+				fleet: if restricted {
+					None
+				} else {
+					app.state.fleet.clone()
+				},
 				gateway_mode: if app.state.xds.address.is_some() {
 					GatewayRuntimeMode::Xds
 				} else {

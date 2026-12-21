@@ -3106,3 +3106,79 @@ test('personal activity is read-only after demotion and scoped to the selected k
 	await expect(dialog).toContainText('23 / 90 Tokens');
 	await expect(dialog).toContainText('team/fast');
 });
+
+test('Fleet displays drift and submits a scoped proposal with a version precondition', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	const fleet = { name: 'prod', gateway: 'blue' };
+	gateway.useHybridStore({ fleet, access: { subject: 'alice', platformAdmin: true } });
+	const writes: unknown[] = [];
+	await page.route('**/api/config/fleet', route => {
+		const request = route.request();
+		if (request.method() === 'POST') {
+			writes.push([request.headers()['if-match'], request.postDataJSON()]);
+			return route.fulfill({ json: { id: 'draft', generation: 6 } });
+		}
+		return route.fulfill({
+			json: {
+				fleet,
+				generation: 6,
+				instances: [
+					{
+						id: '12345678',
+						gateway: 'blue',
+						version: 'test',
+						started: 1,
+						heartbeat: 2,
+						baseline: 'one',
+						status: 'Up to date',
+						applied: 6
+					},
+					{
+						id: '23456789',
+						gateway: 'green',
+						version: 'test',
+						started: 1,
+						heartbeat: 2,
+						baseline: 'two',
+						status: 'Different config file',
+						applied: 5
+					}
+				],
+				active: [],
+				head: null,
+				baseline: 'one',
+				releases: []
+			}
+		});
+	});
+	await page.goto('/fleet');
+	await expect(page.getByText('Different config file')).toBeVisible();
+	await page.getByLabel('View gateway').click();
+	await page.locator('.ant-select-item-option').filter({ hasText: 'blue' }).click();
+	await expect(page.getByText('Different config file')).toHaveCount(0);
+	await page.getByRole('button', { name: 'New proposal' }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByText('Add example for blue').click();
+	await dialog.getByLabel('Reason').fill('Canary');
+	await dialog.getByRole('button', { name: 'Submit for approval' }).click();
+	await expect
+		.poll(() => writes)
+		.toEqual([
+			[
+				'6',
+				{
+					action: 'propose',
+					reason: 'Canary',
+					entries: [
+						{
+							kind: 'traffic.gateway',
+							value: { name: 'preview', port: 8080 },
+							scopes: ['gateway:blue']
+						}
+					]
+				}
+			]
+		]);
+});

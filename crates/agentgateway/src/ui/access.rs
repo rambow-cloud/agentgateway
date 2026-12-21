@@ -436,6 +436,11 @@ async fn load(
 ) -> Result<(ConfigResourceStore, config_store::Snapshot, Directory), ErrorResponse> {
 	let cfg = app.state.rbac.as_ref().ok_or_else(denied)?;
 	let store = app.config_resource_store()?;
+	let store = if app.state.fleet.is_some() {
+		store.for_directory()
+	} else {
+		store
+	};
 	let snapshot = if write {
 		// Candidate validation on writes needs the complete configuration.
 		store.snapshot(None).await
@@ -537,14 +542,7 @@ pub(super) async fn list(
 	))
 }
 
-pub(super) async fn update(
-	State(app): State<App>,
-	principal: Option<Extension<Principal>>,
-	headers: HeaderMap,
-	Json(change): Json<Change>,
-) -> Result<impl IntoResponse, ErrorResponse> {
-	let Extension(who) = principal.ok_or_else(denied)?;
-	change.audit();
+pub(super) fn check_subject(who: &Principal, headers: &HeaderMap) -> Result<(), ErrorResponse> {
 	// A second browser tab may have switched sessions since this form opened.
 	// This optional client precondition can only reject a write. Authorization
 	// always uses the verified principal above.
@@ -558,6 +556,18 @@ pub(super) async fn update(
 			));
 		}
 	}
+	Ok(())
+}
+
+pub(super) async fn update(
+	State(app): State<App>,
+	principal: Option<Extension<Principal>>,
+	headers: HeaderMap,
+	Json(change): Json<Change>,
+) -> Result<impl IntoResponse, ErrorResponse> {
+	let Extension(who) = principal.ok_or_else(denied)?;
+	change.audit();
+	check_subject(&who, &headers)?;
 	app.ensure_writable()?;
 	let (store, snap, mut dir) = load(&app, true).await?;
 	audit::version(Some(snap.generation));

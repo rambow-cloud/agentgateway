@@ -281,3 +281,81 @@ Use an allow rule such as `ent.has_role("ai-user")` for HTTP, or
 `ent.has_role("ai-user") && mcp.tool.name == "echo"` for MCP. Missing roles
 evaluate to false. A deny-only policy allows unmatched callers. Run
 `agentgateway --validate-only -f config.yaml` before projecting the file.
+
+### Fleet and production releases
+
+Enable a fleet on a dedicated PostgreSQL database or isolated schema. All members must
+use the same database, issuer and traffic file. Use a dedicated database role and set
+its search path to the fleet schema if using one cluster. Stop other configuration
+writers before adoption. A store claimed by a fleet refuses another fleet or issuer.
+The PostgreSQL guard also prevents pre-existing Standalone writers from directly
+updating production resources. Do not run older binaries against an active fleet.
+
+Merge these fields into the Standalone example and name two real, distinct IdP subjects.
+
+```yaml
+config:
+  fleet:
+    name: production
+  rbac:
+    issuer: https://id.example.com
+    admins: [release-engineer, reviewer]
+```
+
+Set `FLEET_GATEWAY_NAME` separately for each deployment. All replicas share that
+name. The environment variables `FLEET_NAME` and `FLEET_GATEWAY_NAME` override the file.
+On Kubernetes use one Deployment per gateway and a shared ConfigMap for the traffic
+baseline. Expose the UI only on the management deployment through a private authenticated
+listener named `management`. Set `UI_READ_ONLY=true` on traffic-only replicas. Configure
+the management listener explicitly with `ui.gateways: management`. The controller in
+Gateway API mode does not use this deployment model.
+
+Go to **Fleet** to select a gateway, check its instances and review releases.
+A proposal is a complete replacement of the entries in **Published resources**.
+File resources, the existing shared database baseline, directory and personal keys
+are separate. Direct production resource writes and cost catalog refresh are disabled.
+Supported release kinds are traffic gateways, HTTP/TCP routes, LLM providers, models,
+virtual models, MCP targets and LLM/MCP policies. Manage tenancy and key issuance
+through Users & roles. Keep credentials out of proposals, whose history is visible
+to platform administrators. Configure sensitive provider parameters via secret references.
+
+```yaml
+- kind: traffic.route
+  scopes: [gateway:blue]
+  value:
+    name: canary
+    gateways: public
+    matches:
+    - path: {exact: /canary}
+    policies:
+      directResponse: {status: 200, body: ready}
+```
+
+This example requires a file-owned `public` listener. Change the scope to
+`fleet:production` to reach every gateway. Multi-gateway lists are supported
+for models, virtual models, providers and MCP targets. Names must be unique
+within each projected configuration. A changed projection on an online gateway
+with a different file blocks publication. The digest covers canonical YAML before
+environment expansion and excludes management settings. Verify environment values
+and mounted secrets separately. Each replica reports independently every 10 seconds.
+Offline begins after 90 seconds. Instances leave the status list after 24 hours.
+A failed reload retains the last valid routing configuration. Check gateway logs for
+the detailed diagnostic, which can contain sensitive data.
+
+A different signed-in platform administrator reviews the diff and approves the
+immutable proposal. Any change requires a fresh proposal. Publication compares both
+the original file digest and database generation. A concurrent directory update also
+invalidates pending approvals. An emergency rollback restores only the immediate
+predecessor of the current release and requires a reason. Use the release UUID to
+correlate the actor, reason and result in release history and the audit log.
+The unauthenticated local bootstrap listener cannot approve or publish.
+
+Use `GET /api/config/fleet` for status, proposals and active entries. Send POST to the
+same endpoint with `If-Match` equal to the current generation. The allowed actions are
+`propose` with entries and reason, `approve`, `discard` or `publish` with the proposal
+id, and `rollback` with the active id and reason. Repeat the two-gateway test using the
+same prerequisites as verify.py and an empty disposable PostgreSQL database.
+
+```sh
+python3 examples/standalone-rbac/verify.py --fleet
+```

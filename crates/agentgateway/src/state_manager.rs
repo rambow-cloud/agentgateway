@@ -341,8 +341,7 @@ impl LocalClient {
 				.config_resource_store
 				.as_ref()
 				.ok_or_else(|| anyhow::anyhow!("hybrid configuration requires a resource store"))?;
-			let (content, generation) =
-				config_store::materialize_hybrid_snapshot(&self.cfg, store).await?;
+			let (content, generation) = crate::fleet::runtime(&self.config, &self.cfg, store).await?;
 			return Ok((content, Some(generation)));
 		}
 		Ok((

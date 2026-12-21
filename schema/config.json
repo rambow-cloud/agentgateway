@@ -234,6 +234,18 @@
             }
           ]
         },
+        "fleet": {
+          "description": "Enable approved configuration releases for a PostgreSQL-backed Standalone fleet.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fleet"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "fileAccess": {
           "description": "Restricts which resource files configuration API validation and xDS backend TLS may use.\nThe longest matching prefix wins. A tie goes to `deny`.",
           "anyOf": [
@@ -1276,6 +1288,22 @@
       "enum": [
         "self"
       ]
+    },
+    "Fleet": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "DNS label identifying this PostgreSQL configuration store. FLEET_NAME overrides the file.",
+          "type": "string",
+          "default": ""
+        },
+        "gateway": {
+          "description": "DNS label shared by replicas of this deployment. FLEET_GATEWAY_NAME overrides the file.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
     },
     "FileAccess": {
       "description": "Restricts which resource files configuration API validation and xDS backend TLS may use.\n\nThe longest matching prefix wins. A tie goes to `deny`.",

@@ -145,7 +145,7 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 										Identity source · {row.origin}
 										{row.resourceId && (
 											<>
-												Key ID{' '}
+												Resource ID{' '}
 												<Typography.Text copyable code>
 													{row.resourceId}
 												</Typography.Text>

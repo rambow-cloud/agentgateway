@@ -29,6 +29,7 @@ export interface RuntimeInfo {
 		buildTarget: string;
 	};
 	ui: {
+		fleet?: { name: string; gateway: string };
 		access?: {
 			subject: string | null;
 			platformAdmin: boolean;
