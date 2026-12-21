@@ -2372,6 +2372,7 @@ fn ui_matches(oidc_redirect_path: Option<Strng>) -> Vec<RouteMatch> {
 		PathMatch::PathPrefix("/api/config".into()),
 		PathMatch::PathPrefix("/api/cel".into()),
 		PathMatch::PathPrefix("/api/logs".into()),
+		PathMatch::PathPrefix("/api/audit".into()),
 		PathMatch::PathPrefix("/api/costs".into()),
 		PathMatch::PathPrefix("/api/budgets".into()),
 	];

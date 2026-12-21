@@ -1114,11 +1114,102 @@
             "type": "string"
           },
           "default": []
+        },
+        "policies": {
+          "description": "Additional management grants for verified subjects and IdP groups.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ManagementPolicy"
+          },
+          "default": []
         }
       },
       "additionalProperties": false,
       "required": [
         "issuer"
+      ]
+    },
+    "ManagementPolicy": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Subject"
+          }
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Grant"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "subjects",
+        "grants"
+      ]
+    },
+    "Subject": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "user"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "group"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Grant": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
+        "access": {
+          "$ref": "#/$defs/Access"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "access"
+      ]
+    },
+    "Resource": {
+      "type": "string",
+      "enum": [
+        "audit"
+      ]
+    },
+    "Access": {
+      "type": "string",
+      "enum": [
+        "view",
+        "export"
       ]
     },
     "FileAccess": {

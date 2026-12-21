@@ -2993,6 +2993,12 @@ async fn setup_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
 		.run_direct(None, &mut *tx, false)
 		.await
 		.context("failed to migrate SQLite config store schema")?;
+	let mut enterprise = sqlx_macros::migrate!("./src/config_store/enterprise_migrations");
+	enterprise.dangerous_set_table_name("_agentgateway_enterprise_migrations");
+	enterprise
+		.run_direct(None, &mut *tx, false)
+		.await
+		.context("failed to migrate SQLite enterprise tables")?;
 	tx.commit().await?;
 	Ok(())
 }
@@ -3014,6 +3020,12 @@ async fn setup_postgres_schema(pool: &PgPool) -> anyhow::Result<()> {
 		.run_direct(None, &mut *connection, false)
 		.await
 		.context("failed to migrate Postgres config store schema")?;
+	let mut enterprise = sqlx_macros::migrate!("./src/config_store/enterprise_migrations");
+	enterprise.dangerous_set_table_name("_agentgateway_enterprise_migrations");
+	enterprise
+		.run_direct(None, &mut *connection, false)
+		.await
+		.context("failed to migrate Postgres enterprise tables")?;
 	Ok(())
 }
 

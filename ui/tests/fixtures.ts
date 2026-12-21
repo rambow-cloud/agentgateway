@@ -581,7 +581,12 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 	let access: {
 		configReadOnly?: boolean;
 		fileReadOnly?: boolean;
-		access?: { subject: string | null; platformAdmin: boolean };
+		access?: {
+			subject: string | null;
+			platformAdmin: boolean;
+			audit?: boolean;
+			auditExport?: boolean;
+		};
 	} = {};
 
 	await page.route('**/api/runtime', async route => {

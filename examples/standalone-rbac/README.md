@@ -132,3 +132,106 @@ No real provider credential or external identity service is used.
 ```sh
 python3 examples/standalone-rbac/verify.py
 ```
+
+## Management audit
+
+With `config.rbac`, the gateway records management changes and denied management requests in
+`agw_audit`, independently of proxy logging. Platform administrators and the local admin listener
+can query and export events. To give a reviewer read access across the issuer, add this under
+`config.rbac` and restart all replicas. Use a group from the verified IdP `groups` array or a
+`user` matching the verified subject. Grants from matching policies are combined.
+
+```yaml
+policies:
+- name: inspect
+  subjects: [{group: auditors}]
+  grants: [{resource: audit, access: view}]
+- name: export
+  subjects: [{user: security-lead}]
+  grants: [{resource: audit, access: view}, {resource: audit, access: export}]
+```
+
+**Access → Audit log** filters by time, actor, resource, organization and workspace. Expand a
+row to see the correlation ID, identity source, key resource ID and membership change summary.
+Export downloads a JSON page. These grants cover every organization in the issuer. Reserve
+them for central reviewers. Export permits data retrieval even without the interactive view.
+Ordinary members cannot modify or delete events using the management API.
+
+- `GET /api/audit` and `GET /api/audit/export` accept exact `actor`, `resource`, `organization`
+  and `workspace` filters and inclusive `from` and `to` times in Unix milliseconds. Pass the
+  returned `next` as `before` to continue. A page defaults to 100 events.
+- Each write starts with a durable pending record. An audit store failure at this step prevents
+  the operation. Completion updates that record and stores additional batch items under the same
+  `requestId`, returned as `X-Agentgateway-Audit-Id`. If completion fails, reconcile pending
+  records against the applied configuration. Check the gateway logs and the
+  `X-Agentgateway-Audit-Incomplete` header before retrying. A pending record can represent a
+  committed write whose response was interrupted.
+- `persistence` distinguishes a committed version from one confirmed applied by the local
+  gateway. A failed or timed-out reload can leave a committed version in storage. Check each
+  replica. An HTTP denial records an attempted operation. Failed authentication upstream of
+  the management API belongs in the identity provider or ingress logs.
+- Events use verified subjects, configured identifiers and a list of allowed change fields.
+  Keys, headers, free-form names, model lists, prompts and request bodies are omitted. Keep
+  secrets out of identifiers. Protect database credentials and restrict administrative SQL access.
+
+## Standalone on Kubernetes
+
+This uses the [Standalone chart](../../controller/install/helm/agentgateway-standalone).
+It has the same YAML and PostgreSQL ownership as the local deployment. Keep Kubernetes Gateway
+API resources under their controller and use a separate deployment for that mode.
+
+1. Check the unmodified example with Helm and PyYAML using `examples/standalone-rbac/check-helm.sh`.
+2. Create a Secret named `standalone-rbac` in the target namespace with `DATABASE_URL` and
+   `OPENAI_API_KEY`. Use a dedicated database.
+3. Build an image containing the UI and set `GATEWAY_IMAGE` to its full reference, including the
+   registry and immutable tag or digest. Keep the [base values](values.yaml) unchanged.
+4. Supply the real issuer and admin subjects in a separate `identity.yaml` as shown below.
+
+```yaml
+config:
+  config:
+    rbac:
+      issuer: https://login.example.org
+      admins: [admin-subject]
+```
+
+Verify that the final render preserves the baseline and uses exactly the requested image.
+Run Helm with the target namespace selected.
+
+```sh
+export GATEWAY_IMAGE
+examples/standalone-rbac/check-helm.sh identity.yaml
+helm upgrade --install standalone-rbac controller/install/helm/agentgateway-standalone \
+  -f examples/standalone-rbac/values.yaml -f identity.yaml \
+  --set-string image="$GATEWAY_IMAGE"
+```
+
+Only the LLM port is served by the ClusterIP Service. Use a restricted port-forward for
+bootstrap. Anyone able to forward the admin port can manage all tenants. For ongoing use,
+configure the authenticated management listener above and keep the bootstrap listener private.
+Use `UI_READ_ONLY=true` for a separate serving deployment if only one deployment should write.
+Render and compare the baseline on each replica before a rolling update.
+
+## Upgrade and restore drill
+
+Run the following as an unprivileged user with PostgreSQL 17 `initdb`, `postgres` and `pg_ctl`
+on PATH. Build the previous gateway from the pre-audit revision `d8fe4f8a` in a separate
+checkout. The script starts its own disposable password-protected PostgreSQL instance. It
+does not access the configured production database.
+
+```sh
+AGENTGATEWAY_PREVIOUS_BIN=/path/to/previous/agentgateway python3 examples/standalone-rbac/recovery.py
+```
+
+The drill upgrades from the previous gateway, rejects an invalid configuration drift,
+stops the database during model discovery, verifies post-recovery revocation, rolls back the
+gateway, restores a cold backup and checks both views, versions, keys and audit records.
+The prior binary requires a baseline without the new `policies` field. Keep writes frozen while
+running that version because it cannot produce management audit events. The audit schema has
+its own migration history so the prior binary can read the existing configuration store.
+
+For a cold restore, drain writers, stop PostgreSQL cleanly and back up the entire cluster
+including WAL, any external tablespaces, the matching YAML revision and secret references.
+Restore into an isolated directory with the same PostgreSQL major version. Verify the issuer,
+admin bindings, model discovery and revoked keys before admitting traffic. Reapply revocations
+made after the backup. The drill explicitly checks that a later test write is excluded.

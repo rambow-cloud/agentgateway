@@ -29,7 +29,12 @@ export interface RuntimeInfo {
 		buildTarget: string;
 	};
 	ui: {
-		access?: { subject: string | null; platformAdmin: boolean };
+		access?: {
+			subject: string | null;
+			platformAdmin: boolean;
+			audit?: boolean;
+			auditExport?: boolean;
+		};
 		clientSetup?: {
 			llm?: { baseUrl?: string; oauth?: ClientOAuthDefaults };
 			mcp?: { baseUrl?: string };

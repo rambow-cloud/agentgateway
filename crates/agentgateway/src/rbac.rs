@@ -15,6 +15,60 @@ pub struct ManagementRbac {
 	/// Platform administrators identified by immutable subject (sub). Keep the admin port private.
 	#[serde(default)]
 	pub admins: Vec<String>,
+	/// Additional management grants for verified subjects and IdP groups.
+	#[serde(default)]
+	pub policies: Vec<ManagementPolicy>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagementPolicy {
+	pub name: String,
+	pub subjects: Vec<Subject>,
+	pub grants: Vec<Grant>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Subject {
+	User(String),
+	Group(String),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Grant {
+	pub resource: Resource,
+	pub access: Access,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum Resource {
+	Audit,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+	View,
+	Export,
+}
+
+impl ManagementPolicy {
+	pub(crate) fn matches(&self, user: &str, groups: Option<&Value>) -> bool {
+		self.subjects.iter().any(|subject| match subject {
+			Subject::User(id) => id == user,
+			Subject::Group(id) => groups
+				.and_then(Value::as_array)
+				.is_some_and(|values| values.iter().any(|g| g.as_str() == Some(id.as_str()))),
+		})
+	}
 }
 
 pub(crate) fn valid(text: &str) -> bool {
@@ -30,6 +84,19 @@ impl ManagementRbac {
 			valid(&self.issuer) && self.admins.iter().all(|s| valid(s)),
 			"invalid config.rbac issuer or subject"
 		);
+		let mut names = HashSet::new();
+		for policy in &self.policies {
+			ensure!(
+				valid(&policy.name)
+					&& names.insert(&policy.name)
+					&& !policy.grants.is_empty()
+					&& !policy.subjects.is_empty()
+					&& policy.subjects.iter().all(|s| match s {
+						Subject::User(id) | Subject::Group(id) => valid(id),
+					}),
+				"invalid or duplicate config.rbac policy"
+			);
+		}
 		Ok(())
 	}
 }

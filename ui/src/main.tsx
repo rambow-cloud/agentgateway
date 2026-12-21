@@ -13,6 +13,7 @@ import { routerBasePath } from '@/basePath';
 import { registerPreload } from '@/components/lazyEditor';
 import { Shell } from '@/components/Shell';
 import { AccessPage } from '@/pages/Access';
+import { AuditPage } from '@/pages/Audit';
 import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
 import { CostsPage } from '@/pages/Costs';
@@ -146,6 +147,11 @@ const legacyKeysRoute = createRoute({
 	beforeLoad: () => {
 		throw redirect({ to: '/access/api-keys', replace: true });
 	}
+});
+const auditRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/access/audit',
+	component: AuditPage
 });
 const directoryRoute = createRoute({
 	getParentRoute: () => appRoute,
@@ -308,6 +314,7 @@ const router = createRouter({
 			analyticsRoute,
 			legacyKeysRoute,
 			directoryRoute,
+			auditRoute,
 			keysRoute,
 			playgroundRoute,
 			clientSetupRoute,
