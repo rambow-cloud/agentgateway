@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | 本机从零体验人员管理 | [本地环境](#本地环境) | http://localhost:4100/ui/access/directory |
 | 接入公司 IdP 和 PostgreSQL | [外部身份和数据库](#外部身份和数据库) | 公司域名下的 /ui/access/directory |
+| LDAP、AD 和多身份源登录 | [企业目录](DIRECTORY.md) | Dex 身份源选择页 |
 | 在集群运行同一套人员目录 | [Standalone Helm](../../examples/standalone-rbac/README.md) | 单独配置 OIDC 管理监听器 |
 | 用 Kubernetes 管理路由、虚拟密钥和预算 | [Gateway API 部署](KUBERNETES.md) | 每个受信任的命名空间一个管理服务 |
 

@@ -31,8 +31,27 @@ async function test() {
         return (await api.get(endpoint,{maxRedirects:0,timeout:2000})).status();
       } catch {return 0;}
     },{timeout:45000}).toBe(302);
-    await page.goto(origin + '/ui/access/directory');
-    await page.getByText('Sign in with SSO').click();
+    const login = async (tab, provider) => {
+      await tab.goto(origin + '/ui/access/directory');
+      await tab.getByText('Sign in with SSO').click();
+      const choice = tab.getByText('Log in with '+provider);
+      await choice.or(tab.locator('input[name=login]')).first().waitFor();
+      if (await choice.isVisible()) await choice.click();
+    };
+    const employee = process.env.LDAP_TEST_USER;
+    if (employee) {
+      const staff = await browser.newPage();
+      await login(staff, 'Company directory');
+      await staff.locator('input[name=login]').fill(employee);
+      await staff.locator('input[type=password]').fill(process.env.LDAP_TEST_PASSWORD);
+      await staff.locator('button[type=submit]').click();
+      await expect(staff.getByText('Organizations & access',{exact:true})).toBeVisible();
+      const {principal} = await (await staff.request.get(endpoint)).json();
+      assert(principal.subject && !principal.platformAdmin);
+      await staff.close();
+      console.log('Directory login verified without platform privileges');
+    }
+    await login(page, 'Email');
     await page.locator('input[name=login]').fill('admin@example.test');
     await page.locator('input[type=password]').fill(password);
     await page.locator('button[type=submit]').click();

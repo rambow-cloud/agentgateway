@@ -1,0 +1,17 @@
+# Append to dex.yaml. Dex expands only the connector settings at startup.
+connectors:
+- type: ldap
+  id: directory
+  name: Company directory
+  config:
+    host: "$LDAP_HOST"
+    rootCA: /etc/dex/ldap-ca.pem
+    bindDN: "$LDAP_BIND_DN"
+    bindPW: "$LDAP_BIND_PASSWORD"
+    userSearch:
+      baseDN: "$LDAP_BASE_DN"
+      filter: "$LDAP_FILTER"
+      username: "$LDAP_LOGIN"
+      idAttr: "$LDAP_SUBJECT"
+      emailAttr: mail
+      nameAttr: cn

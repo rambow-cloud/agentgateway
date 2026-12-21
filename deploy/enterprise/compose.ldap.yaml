@@ -1,0 +1,19 @@
+# Optional second login source for the private Compose lab.
+services:
+  dex:
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cat /etc/dex/lab.yaml /etc/dex/ldap.yaml > /tmp/dex.yaml
+        exec /usr/local/bin/dex serve /tmp/dex.yaml
+    environment:
+      LDAP_HOST: ${LDAP_HOST:?directory host and LDAPS port}
+      LDAP_BIND_DN: ${LDAP_BIND_DN:?read-only search account}
+      LDAP_BIND_PASSWORD: ${LDAP_BIND_PASSWORD:?directory password}
+      LDAP_BASE_DN: ${LDAP_BASE_DN:?user search base}
+      LDAP_FILTER: ${LDAP_FILTER:-(objectClass=inetOrgPerson)}
+      LDAP_LOGIN: ${LDAP_LOGIN:-uid}
+      LDAP_SUBJECT: ${LDAP_SUBJECT:-entryUUID}
+    volumes:
+      - ./ldap.yaml:/etc/dex/ldap.yaml:ro
+      - ${LDAP_CA:?absolute path to directory CA certificate}:/etc/dex/ldap-ca.pem:ro
