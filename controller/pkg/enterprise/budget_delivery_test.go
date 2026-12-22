@@ -24,7 +24,9 @@ func TestBudgetDelivery(t *testing.T) {
 	check(t, err)
 	c := &plugins.AgwCollections{Client: client, ControllerName: gatewayController, SystemNamespace: systemNS, KrtOpts: krtutil.NewKrtOptions(ctx.Done(), nil)}
 	c.GatewayClasses = krt.NewStaticCollection(nil, []*gwv1.GatewayClass{{Name: "agw", Spec: gwv1.GatewayClassSpec{ControllerName: gwv1.GatewayController(c.ControllerName)}}})
-	c.Gateways = krt.NewStaticCollection(nil, []*gwv1.Gateway{{Name: "ingress", Namespace: "team-a", Spec: gwv1.GatewaySpec{GatewayClassName: "agw"}}})
+	gw := &gwv1.Gateway{Name: "ingress", Namespace: "team-a", Spec: gwv1.GatewaySpec{GatewayClassName: "agw", Listeners: []gwv1.Listener{{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType}}}}
+	gateways := krt.NewMutableCollection(nil, []*gwv1.Gateway{gw})
+	c.Gateways = gateways.AsCollection()
 	c.Namespaces = krt.NewInformer[*core.Namespace](client, c.KrtOpts.ToOptions("namespaces")...)
 	refs := plugins.BuildReferenceIndex(nil, nil, plugins.DefaultReferenceTypes(c))
 	plugin := plugins.NewBudgetPlugin(c)
@@ -37,7 +39,7 @@ func TestBudgetDelivery(t *testing.T) {
 	p := contractSample(t, "policy")
 	p.SetNamespace("team-a")
 	selection := fields{"from": "Selector", "selector": fields{"matchLabels": fields{"billing": "true"}}}
-	spec := fields{"targetRefs": []any{fields{"group": gatewayGroup, "kind": "Gateway", "name": "ingress"}},
+	spec := fields{"targetRefs": []any{fields{"group": gatewayGroup, "kind": "Gateway", "name": "ingress", "sectionName": "http"}},
 		"traffic": fields{"entBudgetEnforcement": fields{"onNoMatchingBudget": "Block", "discovery": fields{"namespaces": selection}}}}
 	p.Object["spec"] = spec
 	policies := admin.Resource(enterprisePolicies).Namespace("team-a")
@@ -84,6 +86,16 @@ func TestBudgetDelivery(t *testing.T) {
 	require.Equal(t, "team-b/team-budgets/team", entry.Name)
 	require.Equal(t, "America/Los_Angeles", entry.GetTimeZone())
 	require.Equal(t, int64(100), entry.Amount)
+	gateways.DeleteObject("team-a/ingress")
+	eventually(t, func() bool { return len(col.List()) == 0 })
+	gateways.UpdateObject(gw)
+	wait(1, false)
+	withoutListener := gw.DeepCopy()
+	withoutListener.Spec.Listeners = nil
+	gateways.UpdateObject(withoutListener)
+	eventually(t, func() bool { return len(col.List()) == 0 })
+	gateways.UpdateObject(gw)
+	wait(1, false)
 	label("false")
 	after := wait(0, false)
 	label("true")
@@ -95,7 +107,25 @@ func TestBudgetDelivery(t *testing.T) {
 	check(t, err)
 	wait(0, false)
 	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: group, expression: apiKey.group}, {id: dept, expression: apiKey.dept}]"}
-	_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	cm, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	wait(2, false)
+	// Missing or unparsable dimensions fail open. Do not turn a configuration
+	// error into a no-match denial or reuse a stale budget snapshot.
+	valid := cm.DeepCopy()
+	cm.Object["data"] = fields{dimensions.Key: "hierarchy: ["}
+	cm, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	wait(0, true)
+	cm.Object["data"] = valid.Object["data"]
+	cm, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	wait(2, false)
+	check(t, maps.Delete(ctx, cm.GetName(), metav1.DeleteOptions{}))
+	wait(0, true)
+	valid.SetResourceVersion("")
+	valid.SetUID("")
+	_, err = maps.Create(ctx, valid, metav1.CreateOptions{})
 	check(t, err)
 	wait(2, false)
 	p.Object["spec"].(fields)["traffic"] = fields{"authorization": fields{"action": "Require", "roles": fields{"anyOf": []any{"member"}}}}

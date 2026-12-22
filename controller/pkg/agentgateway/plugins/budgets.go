@@ -64,8 +64,16 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 			}
 
 			cfg, enabled := traffic["entBudgetEnforcement"].(map[string]any)
-			snapshot := &api.BudgetEnforcement{Disabled: !enabled, BlockUnmatched: cfg["onNoMatchingBudget"] == "Block"}
+			var keys sets.Set[string]
 			if enabled {
+				cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
+				keys = budgetKeys(cm)
+			}
+			// A missing or unparsable dimensions ConfigMap fails open, even
+			// for built-ins. This differs from a valid selector matching no budgets.
+			snapshot := &api.BudgetEnforcement{Disabled: keys == nil}
+			if !snapshot.Disabled {
+				snapshot.BlockUnmatched = cfg["onNoMatchingBudget"] == "Block"
 				var all []*core.Namespace
 				if from, _, _ := unstructured.NestedString(cfg, "discovery", "namespaces", "from"); from == "All" || from == "Selector" {
 					all = krt.Fetch(ctx, c.Namespaces)
@@ -74,8 +82,6 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 				if err != nil {
 					return nil
 				}
-				cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
-				keys := budgetKeys(cm)
 				for _, ns := range sets.List(namespaces) {
 					for _, b := range index.Fetch(ctx, ns) {
 						snapshot.Entries = append(snapshot.Entries, budgetEntries(b, keys)...)
@@ -89,7 +95,7 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 				Inheritance: translatePolicyInheritance(p.Spec.Strategy), CreationTimestamp: max(0, p.CreationTimestamp.Unix()),
 				Kind: &api.Policy_Traffic{Traffic: &api.TrafficPolicySpec{Kind: &api.TrafficPolicySpec_BudgetEnforcement{BudgetEnforcement: snapshot}}},
 			}
-			_, out := attachPolicy(ctx, p, c, input.References, []*api.Policy{base}, nil)
+			_, out := attachPolicy(ctx, p, c, input.References, []*api.Policy{base}, nil, true)
 			return out
 		}, c.KrtOpts.ToOptions("policies/BudgetEnforcement")...)
 	}
@@ -97,14 +103,16 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 }
 
 func budgetKeys(cm *core.ConfigMap) sets.Set[string] {
+	if cm == nil || cm.DeletionTimestamp != nil {
+		return nil
+	}
+	cfg, err := dimensions.Parse(cm.Data[dimensions.Key])
+	if err != nil {
+		return nil
+	}
 	keys := sets.New("model", "provider", "requestedModel")
-	if cm != nil && cm.DeletionTimestamp == nil {
-		cfg, err := dimensions.Parse(cm.Data[dimensions.Key])
-		if err == nil {
-			for _, d := range slices.Concat(cfg.Hierarchy, cfg.Attributes) {
-				keys.Insert(d.ID)
-			}
-		}
+	for _, d := range slices.Concat(cfg.Hierarchy, cfg.Attributes) {
+		keys.Insert(d.ID)
 	}
 	return keys
 }

@@ -210,10 +210,10 @@ func TranslateAgentgatewayPolicy(
 		CredentialResolver: credentialResolver,
 	}
 	translated, err := TranslatePolicyToAgw(pctx, policy)
-	return attachPolicy(ctx, policy, agw, references, translated, err)
+	return attachPolicy(ctx, policy, agw, references, translated, err, false)
 }
 
-func attachPolicy(ctx krt.HandlerContext, policy *agentgateway.AgentgatewayPolicy, agw *AgwCollections, references ReferenceIndex, baseTranslatedPolicies []*api.Policy, baseErr error) (*gwv1.PolicyStatus, []AgwPolicy) {
+func attachPolicy(ctx krt.HandlerContext, policy *agentgateway.AgentgatewayPolicy, agw *AgwCollections, references ReferenceIndex, baseTranslatedPolicies []*api.Policy, baseErr error, requireResolved bool) (*gwv1.PolicyStatus, []AgwPolicy) {
 	var agwPolicies []AgwPolicy
 	existingStatus := policy.Status.DeepCopy()
 	var ancestors []gwv1.PolicyAncestorStatus
@@ -245,7 +245,7 @@ func attachPolicy(ctx krt.HandlerContext, policy *agentgateway.AgentgatewayPolic
 			// chain happens to reference the same name, which would push config for a phantom target.
 			// Gateway/route targets use direct lookup (no PolicyAttachments), so they're safe.
 			var gatewayTargets []types.NamespacedName
-			if !IsBackendLikeTarget(policyTarget) || targetErr == nil {
+			if targetErr == nil || (!requireResolved && !IsBackendLikeTarget(policyTarget)) {
 				gatewayTargets = references.LookupGatewaysForPolicyTarget(ctx, targetObject, policyTarget).UnsortedList()
 				translatedPolicies := ClonePoliciesForTarget(baseTranslatedPolicies, policyTarget)
 				for _, translatedPolicy := range translatedPolicies {
