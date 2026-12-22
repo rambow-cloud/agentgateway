@@ -87,6 +87,11 @@ func TestDestinationsAndListeners(t *testing.T) {
 	id.namespaces = append(id.namespaces, "team-a")
 	_, err = api.namespaced(services).Create(ctx, &object{Object: fields{"kind": "Service", "apiVersion": "v1", "metadata": fields{"name": "empty"}, "spec": fields{"ports": []any{fields{"port": int64(80)}}}}}, metav1.CreateOptions{})
 	check(t, err)
+	gateway := create(inventory["traffic.gateway"], "Gateway", fields{"spec": fields{"gatewayClassName": "agentgateway", "listeners": []any{fields{"name": "http", "protocol": "HTTP", "port": int64(80)}}}})
+	generation = gateway.GetGeneration()
+	gateway.Object["status"] = fields{"conditions": []any{cond("Accepted", "True", "Accepted"), cond("Programmed", "True", "Programmed")}}
+	_, err = api.namespaced(inventory["traffic.gateway"]).UpdateStatus(ctx, gateway, metav1.UpdateOptions{})
+	check(t, err)
 	for _, target := range [][3]string{{ns, "chat-route", "chat"}, {"team-a", "denied-route", "chat"}, {"team-a", "chat-route", "other"}} {
 		space, name := target[0], target[1]
 		state, reason := "True", "ResolvedRefs"
@@ -94,7 +99,7 @@ func TestDestinationsAndListeners(t *testing.T) {
 			state, reason = "False", "RefNotPermitted"
 		}
 		routes := client.Resource(inventory["traffic.route"]).Namespace(space)
-		parentRef := fields{"name": "agentgateway-proxy"}
+		parentRef := fields{"name": "chat"}
 		link := fields{"name": target[2], "namespace": ns, "port": int64(443)}
 		rule := fields{"matches": []any{fields{"path": fields{"type": "PathPrefix", "value": "/chat"}}}, "backendRefs": []any{link}}
 		route, err := routes.Create(ctx, &object{Object: fields{"kind": "HTTPRoute", "apiVersion": "gateway.networking.k8s.io/v1", "metadata": fields{"name": name}, "spec": fields{"parentRefs": []any{parentRef}, "rules": []any{rule}}}}, metav1.CreateOptions{FieldValidation: "Strict"})
@@ -108,7 +113,7 @@ func TestDestinationsAndListeners(t *testing.T) {
 		api.Usage = traceStore(t, "JSON").Usage
 		_, err = api.Usage.ExecContext(ctx, `INSERT INTO otel_traces_json SELECT now64()-toIntervalSecond(intDiv(number*number,48)),?,leftPad(toString(number),16,'0'),'',(4+number%9)*1000000,
 		'{"cluster_name":"mgmt-cluster","k8s.namespace.name":"agentgateway-system"}'::JSON,
-		toJSONString(map('route','agentgateway-system/chat-route','http.request.method','POST','http.response.status_code',if(number=0,'503','200')))::JSON FROM numbers(100)`, traceFixture)
+		toJSONString(map('route','agentgateway-system/chat-route','agw.gateway',if(number=0,'team-a/chat','agentgateway-system/chat'),'http.request.method','POST','http.response.status_code',if(number=0,'503','200')))::JSON FROM numbers(100)`, traceFixture)
 		check(t, err)
 		_, err = api.Usage.ExecContext(ctx, `INSERT INTO otel_traces_json SELECT now64(),?,'bbbbbbbbbbbbbbbb','',27000000,
 		'{"cluster_name":"mgmt-cluster","k8s.namespace.name":"team-a"}'::JSON,

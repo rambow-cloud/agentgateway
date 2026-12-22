@@ -320,7 +320,11 @@ function Resources({
 					{kind === 'traffic.policy' ? (
 						<PolicyDetails row={selected} back={() => state.change({ resource: undefined })} />
 					) : traffic ? (
-						<TrafficDetails row={selected} back={() => state.change({ resource: undefined })} />
+						<TrafficDetails
+							key={resourceKey(selected)}
+							row={selected}
+							back={() => state.change({ resource: undefined })}
+						/>
 					) : kind === 'llm.provider' ? (
 						<DestinationDetails
 							key={resourceKey(selected)}

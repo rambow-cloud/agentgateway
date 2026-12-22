@@ -1,12 +1,14 @@
 import { Link } from '@tanstack/react-router';
-import { Button, Descriptions, Space, Table, Tabs, Tag } from 'antd';
-import { ArrowLeft } from 'lucide-react';
+import { Button, Descriptions, Input, Modal, Space, Table, Tabs, Tag } from 'antd';
+import { ArrowLeft, Search } from 'lucide-react';
+import { useState } from 'react';
 
 import type { ConfigResource } from '@/api/configResourcesApi';
-import { Panel } from '@/components/Primitives';
+import { JsonBlock, Panel } from '@/components/Primitives';
+import type { Range } from '@/components/TracePeriod';
 import type { LocalAttachedRoute, LocalGateway } from '@/gateway-config';
 import { useConfigResourcesByKind } from '@/hooks';
-import { RouteMetrics } from '@/pages/RouteMetrics';
+import { RouteMetrics, routeKey, useRouteStats } from '@/pages/RouteMetrics';
 import { localGateways, localListeners, refersToBackend, resourceKey } from '@/trafficInventory';
 
 type Conditions = Partial<
@@ -142,10 +144,28 @@ export function TrafficStatus({ status }: { status: string }) {
 	);
 }
 
-export function relatedRows(
-	resources: ConfigResource[],
-	collection: 'routes' | 'gateways' | 'destinations'
-) {
+export function InventoryJSON({ row }: { row: ConfigResource }) {
+	const [json, showJson] = useState(false);
+	if (row.source !== 'managed') return null;
+	return (
+		<>
+			<Button onClick={() => showJson(true)}>View JSON</Button>
+			{json && (
+				<Modal
+					width={720}
+					open
+					title="Inventory JSON · safe fields"
+					footer={null}
+					onCancel={() => showJson(false)}
+				>
+					<JsonBlock value={row} />
+				</Modal>
+			)}
+		</>
+	);
+}
+
+function relatedRows(resources: ConfigResource[], collection: 'gateways' | 'destinations') {
 	return (
 		<Table
 			rowKey={resourceKey}
@@ -178,6 +198,93 @@ export function relatedRows(
 						])
 			]}
 		/>
+	);
+}
+
+export function RelatedRoutes({
+	links,
+	metrics
+}: {
+	links: ConfigResource[];
+	metrics: ReturnType<typeof useRouteStats>['metrics'];
+}) {
+	const [search, setSearch] = useState('');
+	const display = links
+		.map(r => {
+			const parents = (r.value as Traffic).parents;
+			return {
+				route: r,
+				...trafficSummary(r, []),
+				reason: parents?.find(p => p.conditions?.ResolvedRefsReason)?.conditions
+					?.ResolvedRefsReason,
+				p95: metrics?.data[routeKey(r)]?.p95Ms
+			};
+		})
+		.filter(v =>
+			[
+				v.route.id,
+				v.route.namespace,
+				v.route.cluster,
+				v.associations,
+				v.matches,
+				v.destinations,
+				v.status
+			]
+				.join(' ')
+				.toLowerCase()
+				.includes(search.toLowerCase())
+		);
+	return (
+		<div className="page-stack">
+			<Input
+				aria-label="Search routes"
+				style={{ maxWidth: 300 }}
+				prefix={<Search size={15} />}
+				placeholder="Search routes..."
+				value={search}
+				onChange={e => setSearch(e.target.value)}
+				allowClear
+			/>
+			<Table
+				size="small"
+				scroll={{ x: 970 }}
+				pagination={{ hideOnSinglePage: true }}
+				dataSource={display}
+				rowKey={v => resourceKey(v.route)}
+				columns={[
+					{
+						title: 'Name',
+						render: (_, v) => (
+							<Link
+								to="/inventory/$collection"
+								params={{ collection: 'routes' }}
+								search={{ resource: resourceKey(v.route) }}
+							>
+								{v.route.id}
+							</Link>
+						)
+					},
+					{ title: 'Namespace', render: (_, v) => v.route.namespace || '—' },
+					{ title: 'Cluster', render: (_, v) => v.route.cluster || '—' },
+					{
+						title: 'Status',
+						render: (_, v) => (
+							<>
+								<TrafficStatus status={v.status} />
+								{v.reason}
+							</>
+						)
+					},
+					{ title: 'Match', dataIndex: 'matches' },
+					{ title: 'Destinations', dataIndex: 'destinations' },
+					{ title: 'Gateway', dataIndex: 'associations' },
+					{
+						title: 'p95',
+						render: (_, v) => (v.p95 == null ? '—' : `${v.p95.toFixed(1)} ms`)
+					}
+				]}
+			/>
+		</div>
 	);
 }
 
@@ -255,31 +362,54 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 		row.source === 'managed'
 			? (v.listeners ?? [])
 			: localListeners(row.id, row.value as LocalGateway);
+	const [range, setRange] = useState<Range>('5m');
+	const routeNames = gateway
+		? related.isSuccess && !related.forbidden && !related.data?.partial
+			? peers
+					.filter(r => state(r, r.value as Traffic) === 'Active')
+					.map(routeKey)
+					.sort()
+			: []
+		: [routeKey(row)];
+	const query = useRouteStats(
+		row.cluster,
+		state(row, v) === 'Active' ? routeNames : [],
+		range,
+		true,
+		gateway ? routeKey(row) : undefined
+	);
 	const linkTab = gateway ? 'routes' : 'gateways';
 	const links = {
 		key: linkTab,
 		label: gateway ? 'Routes' : 'Gateways',
-		children: related.forbidden
-			? 'Restricted'
-			: related.error
-				? 'Unavailable'
-				: relatedRows(peers, linkTab)
+		children: related.forbidden ? (
+			'Restricted'
+		) : related.error ? (
+			'Unavailable'
+		) : gateway ? (
+			<RelatedRoutes links={peers} metrics={query.metrics} />
+		) : (
+			relatedRows(peers, 'gateways')
+		)
 	};
 	return (
 		<div className="page-stack">
-			<Space wrap>
-				<Button
-					aria-label="Back to list"
-					shape="circle"
-					icon={<ArrowLeft size={16} />}
-					onClick={back}
-				/>
-				<h2>{row.id}</h2>
-				<TrafficStatus status={state(row, v)} />
-				{row.namespace && <Tag>{row.namespace}</Tag>}
-				{row.cluster && <Tag>{row.cluster}</Tag>}
-			</Space>
-			{!gateway && state(row, v) === 'Active' && <RouteMetrics key={resourceKey(row)} row={row} />}
+			<div className="key-toolbar">
+				<Space wrap>
+					<Button
+						aria-label="Back to list"
+						shape="circle"
+						icon={<ArrowLeft size={16} />}
+						onClick={back}
+					/>
+					<h2>{row.id}</h2>
+					<TrafficStatus status={state(row, v)} />
+					{row.namespace && <Tag>{row.namespace}</Tag>}
+					{row.cluster && <Tag>{row.cluster}</Tag>}
+				</Space>
+				<InventoryJSON row={row} />
+			</div>
+			<RouteMetrics query={query} range={range} setRange={setRange} />
 			<Panel>
 				<Descriptions column={{ xs: 1, sm: 2 }}>
 					{gateway && <Descriptions.Item label="Class">{v.class || 'Local'}</Descriptions.Item>}
