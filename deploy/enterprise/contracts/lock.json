@@ -29,6 +29,7 @@
   },
   "render": {
     "kubernetes": "b6e09334b4930bd0a6b4db7a83753bb82d43ea16809f2ee441cd61372e1b38db",
+    "kubernetes-autoauth": "1f5fa8a50343954e1966811092f5d45d44b490f61ffa9fd3a929d3a182bb4582",
     "kubernetes-rls": "0b9dafb65d2649f2dce7a7342e6a6245ad5198cb174970281c1460a28f9cf411",
     "kubernetes-oidc": "b46559b23ddb052a5650ceb4b9bd83441d99cf9855a2a1b4c6c9465411c4cbce",
     "standalone": "26ff668e69fe1fa4104bdf749e1f85f7bb0578501b5d21801e501bce71df8293",

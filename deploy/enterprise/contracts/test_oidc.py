@@ -51,6 +51,21 @@ class OIDC(unittest.TestCase):
         self.assertNotIn("BACKEND_CLIENT_SECRET", str(docs))
         self.assertNotIn(secret["data"]["clientSecret"], str(docs))
 
+    def test_autoauth_reference(self):
+        docs = json.loads((Path(os.environ["AGW_CONTRACTS"]) / "kubernetes-autoauth.json").read_bytes())
+        spec = resource(docs, "Deployment", "enterprise-agentgateway-ui")["spec"]
+        self.assertEqual(spec["replicas"], 1)
+        env = {c["name"]: {e["name"]: e.get("value") for e in c["env"]}
+               for c in spec["template"]["spec"]["containers"]}
+        backend, idp = env["ui-backend"], env["idp"]
+        self.assertEqual(idp["PROFILE_SET"], "kagent-enterprise")
+        self.assertEqual(backend["AUTO_AUTH_ENABLED"], "true")
+        self.assertEqual(backend["AUTO_AUTH_IDP_BASE_URL"], idp["ISSUER"])
+        self.assertEqual(backend["KAGENT_ENTERPRISE_UI_OIDC_ISSUER"], idp["ISSUER"])
+        self.assertEqual(backend["MANAGEMENT_RBAC_USER_CLAIM"], "sub")
+        self.assertEqual(backend["MANAGEMENT_RBAC_GROUPS_CLAIM"], "Groups")
+        self.assertEqual(settings(docs)["defaultRoles"], [])
+
     def test_trace_paths(self):
         key = "ui.rbac.traces.metadataAllowlist"
         for paths in (None, [], ["gen_ai.request.user", "department.name"]):
