@@ -39,13 +39,27 @@ class Preflight(unittest.TestCase):
                 self.assertIn("multiple sources share target", row["conflicts"])
                 self.assertIsNone(row["target"]["namespace"])
             elif row["target"]["kind"] == PREFIX + "Policy":
-                self.assertEqual([ref["source"][1] for ref in row["references"]], [ns, ns])
-                self.assertEqual([ref["target"][1] for ref in row["references"]], [ns, ""])
+                self.assertEqual([ref["source"][1] for ref in row["references"]], [ns, ns, ns])
+                self.assertEqual([ref["target"][1] for ref in row["references"]], [ns, "", ns])
+                self.assertEqual(row["references"][-1]["source"], ("HTTPRoute", ns, "chat"))
             else:
                 self.assertEqual(row["target"]["namespace"], ns)
                 self.assertEqual("target already exists" in row["conflicts"],
                                  ns == "red" and row["target"]["kind"] == PREFIX + "Budget")
         self.assertEqual(data, snapshot(old))
+
+    def test_existing_cluster_binding(self):
+        obj = {"apiVersion": LEGACY, "kind": PREFIX + "RoleBinding", "spec": {},
+               "metadata": {"namespace": "red", "name": "staff"}}
+        for ns in ({}, {"namespace": None}, {"namespace": ""}):
+            target = dict(obj, apiVersion="enterpriseagentgateway.solo.io/v1alpha1",
+                          metadata={"name": "staff", **ns})
+            row = report(snapshot([obj]), snapshot([target]), self.schemas)["objects"][0]
+            self.assertIn("target already exists", row["conflicts"])
+        for ns in (False, 0, "red"):
+            target["metadata"]["namespace"] = ns
+            with self.assertRaises(ValueError):
+                report(snapshot([obj]), snapshot([target]), self.schemas)
 
     def test_invalid_or_missing(self):
         item = {"apiVersion": LEGACY, "kind": PREFIX + "Policy", "metadata": {"name": "x", "namespace": "red"},

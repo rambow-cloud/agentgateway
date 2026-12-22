@@ -30,7 +30,10 @@ def inventory(data, schemas, source):
         schema = schemas[kind]["spec"]
         version = LEGACY if source else schema["group"] + "/v1alpha1"
         ns = meta.get("namespace", "")
-        if (obj["apiVersion"] != version or not meta["name"]
+        if ns is None:
+            ns = ""
+        if (obj["apiVersion"] != version or not isinstance(meta["name"], str) or not meta["name"]
+                or not isinstance(ns, str)
                 or bool(ns) != (source or schema["scope"] == "Namespaced")):
             raise ValueError("unexpected GVK or scope")
         key = kind, ns, meta["name"]
@@ -66,6 +69,9 @@ def report(source, target, schemas):
                 refs.append({"field": field, "source": ref, "target": destinations.get(ref)})
                 if ref not in old:
                     gaps.append("unresolved " + field)
+        if kind == PREFIX + "Policy":
+            route = ("HTTPRoute", ns, name)
+            refs.append({"field": "implicit gateway.networking.k8s.io target", "source": route, "target": route})
         rows.append({
             "source": {"apiVersion": LEGACY, "kind": kind, "namespace": ns, "name": name,
                        "uid": meta.get("uid"), "resourceVersion": meta.get("resourceVersion"),
