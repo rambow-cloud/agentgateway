@@ -574,6 +574,8 @@ ui:
 
 按[官方使用指南](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/)打开 `/connectors`，该入口跳转到同一前端的 `/ui/connectors`。查询参数 `audience` 仅用于定位行，授权状态由服务响应决定。没有配置此功能时，Standalone 和 K8s 都隐藏导航。当前可查看授权、上次使用、目标详情和移除记录。Connect 与 Reconnect 暂不可用，不能从此页面开始 OAuth。服务不可用时检查服务地址、网络策略、令牌受众和 Identity Service 就绪状态。
 
+启用 Connectors 时，K8s Playground 对可用的单后端 MCP 路由请求协议 `2025-11-25`，也接受网关协商为 `2025-03-26`。未声明 `elicitation.url`，按[官方 MCP 客户端说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/about/#mcp-client)处理初始化的 `instructions` 和工具返回的文本授权提示。只有目标属于当前后端、同时出现在登录用户的目标清单中时，才显示本站 Connectors 链接。提示不代表实际授权状态。确认浏览器登录身份与路由令牌的用户一致，在企业环境完成授权后手动重新连接，工具不会自动重试。此流程与旧 STS Elicitations 分开。
+
 ### 连接器管理员 API
 
 使用[官方管理 API](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/#admin)。沿用上述开关和 Identity Service，不增加管理员页面。必须显式携带短期 Bearer 令牌，不能使用浏览器 Cookie。先调用 `GET /api/connectors/v1/me` 确认 `admin` 为 true。实际权限由 Identity Service 按 EnterpriseIdentityConfig 的 `spec.trust.admins` 验证，带有 `act` 声明的委托令牌不能用于管理员操作。UI 全局角色不会自动授予此权限。

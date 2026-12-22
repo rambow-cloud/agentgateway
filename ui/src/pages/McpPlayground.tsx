@@ -21,7 +21,13 @@ import { CopyButton } from '@/components/CopyButton';
 import { SecretInput } from '@/components/SecretInput';
 import { downloadText } from '@/download';
 import '@/pages/ManagedMcp.css';
-import { type McpAuth, sendMcpJsonRpc } from '@/api/playgroundApi';
+
+import {
+	connectorMcpVersion,
+	type McpAuth,
+	type McpVersion,
+	sendMcpJsonRpc
+} from '@/api/playgroundApi';
 import { EnumSelector } from '@/components/EnumSelector';
 import { MiniMonacoEditor } from '@/components/MiniMonacoEditor';
 import {
@@ -35,6 +41,7 @@ import {
 	Panel,
 	StatusBanner
 } from '@/components/Primitives';
+import { connectorAudiences } from '@/connectorHints';
 import { contentKeys } from '@/contentKeys';
 import { corsNeedsUpdate, currentOrigin, playgroundCorsPolicy } from '@/cors';
 import { apiKeyRef, hasKeyValue, keyLabel } from '@/credentialDisplay';
@@ -49,12 +56,13 @@ import {
 } from '@/hooks';
 import {
 	extractMcpTools,
-	initializeMcpSession,
 	type McpTool,
 	mcpEndpointLabel,
 	nextRpcId,
-	sendInitializedNotification
+	sendInitializedNotification,
+	startMcpSession
 } from '@/mcp';
+import { ConnectorHints } from '@/pages/Connectors';
 
 type JsonSchema = {
 	type?: string | string[];
@@ -875,11 +883,17 @@ export function ManagedMcpPlayground({
 	route,
 	switchRoute
 }: {
-	route: { name: string; gateway?: string; port?: number; query: string };
+	route: { name: string; backend?: string; gateway?: string; port?: number; query: string };
 	switchRoute: () => void;
 }) {
 	const [token, setToken] = useState('');
-	const [session, setSession] = useState<{ id: string; tools: McpTool[] }>();
+	const backend = useRuntimeInfo().data?.ui.features?.connectors && route.backend;
+	const [session, setSession] = useState<{
+		id: string;
+		version: McpVersion;
+		tools: McpTool[];
+		hints: Set<string>;
+	}>();
 	const [tool, select] = useState<McpTool>();
 	const [values, setValues] = useState<Record<string, unknown>>({});
 	const [schema, showSchema] = useState(false);
@@ -909,21 +923,27 @@ export function ManagedMcpPlayground({
 		setResult(undefined);
 		try {
 			if (!session) {
-				const id = await initializeMcpSession(
+				const { id, version, instructions } = await startMcpSession(
 					apiBase,
 					'agentgateway-playground',
-					'',
 					auth,
-					controller.signal
+					controller.signal,
+					backend ? connectorMcpVersion : undefined
 				);
 				const response = await sendMcpJsonRpc({
 					...request,
+					version,
 					sessionId: id,
 					body: { jsonrpc: '2.0', id: nextRpcId(), method: 'tools/list', params: {} }
 				});
 				const tools = extractMcpTools(response.body);
 				if (tools.some(t => !validToolForm(t))) throw Error('Invalid MCP tool definition.');
-				setSession({ id, tools });
+				setSession({
+					id,
+					version,
+					tools,
+					hints: backend ? connectorAudiences(instructions, backend) : new Set()
+				});
 			} else if (tool) {
 				const args = argumentsFromForm(tool.inputSchema, values);
 				const required = (tool.inputSchema as JsonSchema | undefined)?.required ?? [];
@@ -932,6 +952,7 @@ export function ManagedMcpPlayground({
 				const response = await sendMcpJsonRpc({
 					...request,
 					sessionId: session.id,
+					version: session.version,
 					body: {
 						jsonrpc: '2.0',
 						id: nextRpcId(),
@@ -939,7 +960,19 @@ export function ManagedMcpPlayground({
 						params: { name: tool.name, arguments: args }
 					}
 				});
-				setResult((response.body as { result: typeof result }).result);
+				const output = (response.body as { result: typeof result }).result;
+				if (backend && output?.isError && Array.isArray(output.content)) {
+					const hints = new Set(session.hints);
+					output.content = output.content.map(item => {
+						if (item?.type !== 'text') return item;
+						const targets = connectorAudiences(item.text, backend, true);
+						if (!targets.size) return item;
+						for (const audience of targets) hints.add(audience);
+						return { type: 'text', text: 'Authorization required. Check Connectors.' };
+					});
+					setSession({ ...session, hints });
+				}
+				setResult(output);
 			}
 		} catch (e) {
 			setError(e instanceof Error ? e.message : 'MCP request failed.');
@@ -987,6 +1020,7 @@ export function ManagedMcpPlayground({
 					{error}
 				</StatusBanner>
 			)}
+			{backend && session && session.hints.size > 0 && <ConnectorHints audiences={session.hints} />}
 			{!session ? (
 				<Panel className="page-stack">
 					<h3>
