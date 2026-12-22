@@ -62,7 +62,9 @@ Shared Gateway workload pod template
 metadata:
   annotations:
   {{- /* Add managed resource checksums to trigger rollout when config changes */}}
-  {{- $managedChecksums := dict "checksum/config" (include "configmap.yaml" . | sha256sum) }}
+  {{- /* The proxy watches the mounted file for updates to system dimensions. */}}
+  {{- $static := dict "Values" (omit .Values "budgetDimensions") "Version" .Version }}
+  {{- $managedChecksums := dict "checksum/config" (include "configmap.yaml" $static | sha256sum) }}
   {{- if and $gateway.xds.tls $gateway.xds.tls.enabled }}
   {{- $_ := set $managedChecksums "checksum/xds-ca" (include "xds-ca-configmap.yaml" . | sha256sum) }}
   {{- end }}

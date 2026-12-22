@@ -32,6 +32,7 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/apiclient"
 	"github.com/agentgateway/agentgateway/controller/pkg/common"
 	"github.com/agentgateway/agentgateway/controller/pkg/deployer"
+	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 	"github.com/agentgateway/agentgateway/controller/pkg/logging"
 	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk"
 	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk/collections"
@@ -207,6 +208,19 @@ func NewGatewayReconciler(
 	r.svcClient.AddEventHandler(parentHandler)
 	r.configMapClient.AddEventHandler(parentHandler)
 	r.secretClient.AddEventHandler(parentHandler)
+
+	// Re-render all managed Gateways when system defaults change, including deletion.
+	if cms := cfg.AgwCollections.ConfigMaps; cms != nil {
+		cms.Register(func(event krt.Event[*corev1.ConfigMap]) {
+			cm := event.Latest()
+			if cm.Namespace != gwParams.ControlPlaneNamespace() || cm.Name != dimensions.Name {
+				return
+			}
+			for _, gw := range cfg.AgwCollections.GatewaysForDeployer.List() {
+				r.queue.Add(types.NamespacedName{Namespace: gw.Namespace, Name: gw.Name})
+			}
+		})
+	}
 
 	// add handler to reconcile the parent Gateway when the GatewayForDeployer changes
 	// this is necessary for two reasons:

@@ -23,12 +23,14 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/utils/ptr"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/yaml"
 
 	"github.com/agentgateway/agentgateway/controller/api/annotations"
 	"github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agwplugins "github.com/agentgateway/agentgateway/controller/pkg/agentgateway/plugins"
 	"github.com/agentgateway/agentgateway/controller/pkg/apiclient/fake"
 	"github.com/agentgateway/agentgateway/controller/pkg/common"
+	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk/collections"
 	"github.com/agentgateway/agentgateway/controller/pkg/schemes"
 	"github.com/agentgateway/agentgateway/controller/pkg/wellknown"
@@ -547,6 +549,109 @@ func TestAgentgatewayParametersApplier_ApplyOverlaysToObjects_NilParams(t *testi
 
 // TestGetObjsToDeploy_MergesSupportResourceOverlays verifies GatewayClass and Gateway overlays are
 // merged into one support resource per kind, with Gateway overlays taking precedence.
+func testGatewayDeployer(t *testing.T, cms krt.Collection[*corev1.ConfigMap], objects ...common.KubeObject) *Deployer {
+	t.Helper()
+	fakeClient := fake.NewClient(t, objects...)
+	inputs := &Inputs{
+		ImageDefaults: &agentgateway.Image{
+			Registry:   new("cr.agentgateway.dev"),
+			Repository: new("agentgateway"),
+			Tag:        new("latest"),
+		},
+		ControlPlane: ControlPlaneInfo{
+			XdsHost:          "agentgateway",
+			AgwXdsPort:       15000,
+			XdsTLSSecretName: "xds-tls",
+			ControlPlaneNs:   "agentgateway-system",
+		},
+		NoListenersDummyPort:       15021,
+		AgentgatewayClassName:      wellknown.DefaultAgwClassName,
+		AgentgatewayControllerName: wellknown.DefaultAgwControllerName,
+		AgwCollections: &agwplugins.AgwCollections{
+			ConfigMaps:          cms,
+			ControllerName:      wellknown.DefaultAgwControllerName,
+			GatewaysForDeployer: krt.NewStaticCollection[collections.GatewayForDeployer](nil, nil),
+		},
+	}
+	gp := NewGatewayParameters(fakeClient, inputs).WithSessionKeyGenerator(func() (string, error) {
+		return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", nil
+	})
+	stop := test.NewStop(t)
+	fakeClient.RunAndWait(stop)
+	deployer, err := NewGatewayDeployer(
+		wellknown.DefaultAgwControllerName,
+		wellknown.DefaultAgwClassName,
+		schemes.DefaultScheme(),
+		fakeClient,
+		gp,
+	)
+	require.NoError(t, err)
+
+	return deployer
+}
+
+func TestBudgetDimensions(t *testing.T) {
+	const ns = "agentgateway-system"
+	gw := &gwv1.Gateway{Name: "gw", Namespace: "team-a", Spec: gwv1.GatewaySpec{
+		GatewayClassName: gwv1.ObjectName(wellknown.DefaultAgwClassName),
+		Infrastructure: &gwv1.GatewayInfrastructure{ParametersRef: &gwv1.LocalParametersReference{
+			Group: agentgateway.GroupName, Kind: gwv1.Kind(wellknown.AgentgatewayParametersGVK.Kind), Name: "override"}},
+		Listeners: []gwv1.Listener{{Name: "http", Protocol: gwv1.HTTPProtocolType, Port: 8080}},
+	}}
+	gw.SetGroupVersionKind(wellknown.GatewayGVK)
+	gwc := &gwv1.GatewayClass{Name: wellknown.DefaultAgwClassName, Spec: gwv1.GatewayClassSpec{ControllerName: gwv1.GatewayController(wellknown.DefaultAgwControllerName)}}
+	params := &agentgateway.AgentgatewayParameters{Name: "override", Namespace: gw.Namespace}
+	params.Spec.RawConfig = &apiextensionsv1.JSON{Raw: []byte(`{"config":{"standardAttributes":{"user":"jwt.email","team":"jwt.team"}}}`)}
+	cms := krt.NewMutableCollection[*corev1.ConfigMap](nil, nil, krt.WithStop(test.NewStop(t)))
+	d := testGatewayDeployer(t, cms.AsCollection(), gw, gwc, params)
+	put := func(namespace, expr string) {
+		data := fmt.Sprintf("hierarchy: [{id: user, expression: jwt.sub}]\nattributes: [{id: costCenter, expression: %q}]", expr)
+		cms.UpdateObject(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: dimensions.Name, Namespace: namespace},
+			Data:       map[string]string{dimensions.Key: data},
+		})
+	}
+	render := func(want string) string {
+		t.Helper()
+		objs, err := d.GetObjsToDeploy(t.Context(), gw)
+		require.NoError(t, err)
+		var attrs map[string]string
+		var checksum string
+		for _, o := range objs {
+			switch o := o.(type) {
+			case *corev1.ConfigMap:
+				if o.Name == gw.Name {
+					var cfg struct {
+						Config struct{ StandardAttributes map[string]string }
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(o.Data["config.yaml"]), &cfg))
+					attrs = cfg.Config.StandardAttributes
+				}
+			case *appsv1.Deployment:
+				checksum = o.Spec.Template.Annotations["checksum/config"]
+			}
+		}
+		require.NotEmpty(t, checksum)
+		expected := map[string]string{"user": "jwt.email", "team": "jwt.team"}
+		if want != "" {
+			expected["costCenter"] = want
+		}
+		require.Equal(t, expected, attrs)
+		return checksum
+	}
+	put(gw.Namespace, "jwt.untrusted")
+	initial := render("")
+	for _, expr := range []string{"jwt.costCenter", `coalesce(jwt.costCenter, request.headers["x-cost-center"])`} {
+		put(ns, expr)
+		require.Equal(t, initial, render(expr))
+	}
+	put(ns, "(")
+	_, err := d.GetObjsToDeploy(t.Context(), gw)
+	require.ErrorContains(t, err, "invalid CEL")
+	cms.DeleteObject(ns + "/" + dimensions.Name)
+	require.Equal(t, initial, render(""))
+}
+
 func TestGetObjsToDeploy_MergesSupportResourceOverlays(t *testing.T) {
 	const (
 		gatewayName     = "gw"
@@ -632,41 +737,7 @@ func TestGetObjsToDeploy_MergesSupportResourceOverlays(t *testing.T) {
 		},
 	}
 
-	fakeClient := fake.NewClient(t, gw, gwc, classParams, gwParams)
-	inputs := &Inputs{
-		ImageDefaults: &agentgateway.Image{
-			Registry:   new("cr.agentgateway.dev"),
-			Repository: new("agentgateway"),
-			Tag:        new("latest"),
-		},
-		ControlPlane: ControlPlaneInfo{
-			XdsHost:          "agentgateway",
-			AgwXdsPort:       15000,
-			XdsTLSSecretName: "xds-tls",
-			ControlPlaneNs:   "agentgateway-system",
-		},
-		NoListenersDummyPort:       15021,
-		AgentgatewayClassName:      wellknown.DefaultAgwClassName,
-		AgentgatewayControllerName: wellknown.DefaultAgwControllerName,
-		AgwCollections: &agwplugins.AgwCollections{
-			ControllerName:      wellknown.DefaultAgwControllerName,
-			GatewaysForDeployer: krt.NewStaticCollection[collections.GatewayForDeployer](nil, nil),
-		},
-	}
-	gp := NewGatewayParameters(fakeClient, inputs).WithSessionKeyGenerator(func() (string, error) {
-		return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", nil
-	})
-	stop := test.NewStop(t)
-	fakeClient.RunAndWait(stop)
-	deployer, err := NewGatewayDeployer(
-		wellknown.DefaultAgwControllerName,
-		wellknown.DefaultAgwClassName,
-		schemes.DefaultScheme(),
-		fakeClient,
-		gp,
-	)
-	require.NoError(t, err)
-
+	deployer := testGatewayDeployer(t, nil, gw, gwc, classParams, gwParams)
 	objs, err := deployer.GetObjsToDeploy(context.Background(), gw)
 	require.NoError(t, err)
 

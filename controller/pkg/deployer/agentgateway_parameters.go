@@ -25,6 +25,7 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/apiclient"
 	"github.com/agentgateway/agentgateway/controller/pkg/common"
 	"github.com/agentgateway/agentgateway/controller/pkg/deployer/strategicpatch"
+	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk/collections"
 	"github.com/agentgateway/agentgateway/controller/pkg/wellknown"
 )
@@ -348,8 +349,27 @@ func (g *agentgatewayParametersHelmValuesGenerator) GetValues(ctx context.Contex
 	}
 
 	var jsonVals map[string]any
-	err = JsonConvert(vals, &jsonVals)
-	return jsonVals, err
+	if err := JsonConvert(vals, &jsonVals); err != nil {
+		return nil, err
+	}
+	if cms := g.inputs.AgwCollections.ConfigMaps; cms != nil {
+		ns := g.inputs.ControlPlane.ControlPlaneNs
+		if gw.Namespace == ns && gw.Name == dimensions.Name {
+			return nil, fmt.Errorf("gateway conflicts with the budget dimensions ConfigMap")
+		}
+		if cm := cms.GetKey(ns + "/" + dimensions.Name); cm != nil {
+			cfg, err := dimensions.Parse((*cm).Data[dimensions.Key])
+			if err != nil {
+				return nil, err
+			}
+			defaults, err := cfg.Expressions()
+			if err != nil {
+				return nil, err
+			}
+			jsonVals["budgetDimensions"] = defaults
+		}
+	}
+	return jsonVals, nil
 }
 
 // resolvedParameters holds the resolved parameters for a Gateway, supporting
@@ -520,6 +540,9 @@ func applyManagedOIDCCookieKeyDefaults(gtw *AgentgatewayHelmGateway, gatewayName
 
 func (g *agentgatewayParametersHelmValuesGenerator) GetCacheSyncHandlers() []cache.InformerSynced {
 	handlers := []cache.InformerSynced{g.agwParamClient.HasSynced, g.gwClassClient.HasSynced, g.secretClient.HasSynced}
+	if g.inputs != nil && g.inputs.AgwCollections != nil && g.inputs.AgwCollections.ConfigMaps != nil {
+		handlers = append(handlers, g.inputs.AgwCollections.ConfigMaps.HasSynced)
+	}
 	if g.inputs != nil && g.inputs.AgwCollections != nil && g.inputs.AgwCollections.MeshConfig != nil {
 		handlers = append(handlers, g.inputs.AgwCollections.MeshConfig.AsCollection().HasSynced)
 	}

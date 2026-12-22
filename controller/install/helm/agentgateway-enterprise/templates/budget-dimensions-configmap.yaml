@@ -1,0 +1,20 @@
+{{- if .Values.budgetDimensions.enabled }}
+{{- $config := .Values.budgetDimensions.config }}
+{{- $seen := dict }}
+{{- range concat ($config.hierarchy | default list) ($config.attributes | default list) }}
+  {{- $id := required "missing budget dimension id" .id }}
+  {{- if ne $id (trim $id) }}{{ fail "invalid budget dimension id" }}{{ end }}
+  {{- if has $id (list "model" "provider") }}{{ fail (printf "built-in budget dimension %s" $id) }}{{ end }}
+  {{- if hasKey $seen $id }}{{ fail (printf "duplicate budget dimension %s" $id) }}{{ end }}
+  {{- if not (trim (.expression | default "")) }}{{ fail (printf "missing expression for %s" $id) }}{{ end }}
+  {{- $_ := set $seen $id true }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentgateway-enterprise-budget-dimensions
+  namespace: {{ .Release.Namespace }}
+data:
+  dimensions.yaml: |
+    {{- toYaml $config | nindent 4 }}
+{{- end }}
