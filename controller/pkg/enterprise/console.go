@@ -89,6 +89,12 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 	if a.Identity != nil && a.Identity.directory != nil {
 		ui["directorySubject"] = a.caller.actor.sub
 	}
+	if a.tracesEnabled() {
+		features := ui["features"].(fields)
+		features["telemetry"] = true
+		features["logAccess"] = fields{"logs": true, "settings": false, "analytics": false, "ownLogs": false, "ownAnalytics": false,
+			"tracePayloads": a.canReadTracePayloads(), "stream": false}
+	}
 	if a.mappingsEnabled() {
 		ui["mappingSubject"] = a.caller.actor.sub
 	}

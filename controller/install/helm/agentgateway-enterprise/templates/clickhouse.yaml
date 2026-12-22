@@ -1,10 +1,17 @@
+{{- define "enterprise.clickhouseEnabled" -}}
+{{- $ui := .Values.ui -}}
+{{- $ch := $ui.backend.clickhouse -}}
+{{- if and $ui.enabled $ui.oidc.issuer $ch (or $ui.features.costManagement $ch.address $ch.secretRef $ui.clickhouse.external.enabled) -}}
+true
+{{- end -}}
+{{- end -}}
 {{- define "enterprise.clickhouseName" -}}
 {{ printf "%s-clickhouse-connection" (default "enterprise-agentgateway-ui" .Values.ui.nameOverride) }}
 {{- end -}}
 {{- $ui := .Values.ui -}}
 {{- $ch := $ui.backend.clickhouse -}}
 {{- $external := ($ui.clickhouse | default dict).external -}}
-{{- if and $ui.enabled $ui.oidc.issuer $ui.features.costManagement $ch $ch.generateConfig }}
+{{- if and (include "enterprise.clickhouseEnabled" .) $ch.generateConfig }}
 apiVersion: v1
 kind: Secret
 metadata:

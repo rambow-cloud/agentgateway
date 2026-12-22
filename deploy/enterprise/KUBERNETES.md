@@ -549,3 +549,21 @@ ui:
 - 此处仅接入上述五种请求。上游 OAuth 发起、回调和管理端批量操作未在本节开放。身份服务不可用时查询失败，不能根据错误响应推断已授权。
 
 按[官方使用指南](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/)打开 `/connectors`，该入口跳转到同一前端的 `/ui/connectors`。查询参数 `audience` 仅用于定位行，授权状态由服务响应决定。没有配置此功能时，Standalone 和 K8s 都隐藏导航。当前可查看授权、上次使用、目标详情和移除记录。Connect 与 Reconnect 暂不可用，不能从此页面开始 OAuth。服务不可用时检查服务地址、网络策略、令牌受众和 Identity Service 就绪状态。
+
+### Tracing 的读取权限
+
+参照[官方 Trace 载荷授权与元数据表](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#trace-payloads)。启用 OIDC，并按上文配置已有 ClickHouse。关闭成本功能时也可以单独配置 `ui.backend.clickhouse.secretRef` 与 `generateConfig: false`，或者使用 `ui.clickhouse.external.enabled` 指向外部服务。使用专用只读用户和 TLS。Chart 不安装 Collector 或表。确保已启用 OTLP Trace 导出，配置可信 Collector 将数据写入连接所选数据库的 `otel_traces_json`。
+
+- 读取 Timestamp、TraceId、SpanId、ParentSpanId、Duration（纳秒）、ResourceAttributes 和 SpanAttributes。两类属性支持 ClickHouse JSON 或 Map(String,String)。Collector 必须覆盖资源属性 cluster_name 为 `ui.cluster`。限制了 watchNamespaces 时还需覆盖资源属性 k8s.namespace.name 为实际工作负载命名空间。不要接受客户端自行提供的资源归属，也不要把跨租户代理的共享命名空间当作业务归属边界。
+- 列表、搜索和按 ID 查看都在查询中限定集群与监听范围，缺少必需标签的记录不可见。单次最多 100 条、30 天，查询结果限制为 8 MiB。使用 trace ID 或 `traceId.spanId` 定位。搜索只匹配 ID 和公开元数据，不检索正文。
+- coarse 模式按全局角色读取。fine-grained 模式默认允许查看元数据，只有匹配 `agentgateway:traces:payloads` 的 view 或覆盖它的通配授权才可查看载荷，global.Admin 单独不生效。授权覆盖整个可见范围。在 UI 获取数据前即脱敏。数据库和独立导出仍须单独管控。
+- `ui.rbac.traces.metadataAllowlist` 只扩展明确的标量及数组属性。对象不会暴露其子属性，不支持通配符。下例将请求中的用户标识公开给所有能查看这条 Trace 的人员，部署前确认符合隐私要求。
+
+```yaml
+ui:
+  rbac:
+    mode: fine-grained
+    traces:
+      metadataAllowlist:
+      - gen_ai.request.user
+```

@@ -7,7 +7,7 @@
 {{- if and $features.connectors (not $ui.oidc.issuer) }}
 {{- fail "ui.features.connectors requires ui.oidc.issuer" }}
 {{- end }}
-{{- $usage := and $features.costManagement $ui.oidc.issuer $ui.backend.clickhouse -}}
+{{- $usage := include "enterprise.clickhouseEnabled" . -}}
 {{- $ch := $ui.backend.clickhouse -}}
 {{- $name := printf "%s-ui" .Release.Name -}}
 {{- $review := printf "%s-%s" .Release.Namespace $name -}}

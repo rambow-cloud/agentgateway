@@ -230,6 +230,9 @@ class BudgetUsage(unittest.TestCase):
     def test_clickhouse(self):
         args = ["-f", HERE / "oidc.yaml"]
         self.assertNotIn("clickhouse", str(render(*args)))
+        traces = render(*args, "--set", "ui.backend.clickhouse.address=traces")
+        self.assertIn("/etc/clickhouse-config", str(resource(traces,"Deployment","test-ui")))
+        self.assertNotIn("virtualkeys", str(traces))
         args += ["--set", "ui.features.costManagement=true"]
         name = "enterprise-agentgateway-ui-clickhouse-connection"
         docs = render(*args)
