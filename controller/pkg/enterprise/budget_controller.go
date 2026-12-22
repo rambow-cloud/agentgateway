@@ -3,6 +3,7 @@ package enterprise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -72,7 +73,7 @@ func attachmentStatus(policy *object, entry *enforcement) *object {
 		return nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	add := func(id types.NamespacedName, group, attached, reason, message string) {
+	add := func(id types.NamespacedName, group string, problems []string, ignored int) {
 		ref := fields{"group": group, "kind": "Gateway", "name": id.Name}
 		if id.Namespace != "" {
 			ref["namespace"] = id.Namespace
@@ -86,27 +87,33 @@ func attachmentStatus(policy *object, entry *enforcement) *object {
 			}
 			return fields{"type": kind, "status": state, "reason": why, "message": msg, "observedGeneration": policy.GetGeneration(), "lastTransitionTime": transition}
 		}
-		next = append(next, fields{"ancestorRef": ref, "controllerName": budgetController, "conditions": []any{
-			condition("Accepted", "True", "Valid", "Policy accepted"),
-			condition("Attached", attached, reason, message),
-		}})
+		var conditions []any
+		if group == gatewayGroup || len(problems) > 0 {
+			attached := condition("Attached", "True", "Attached", "Attached to all targets")
+			if len(problems) > 0 {
+				attached = condition("Attached", "False", "Pending", strings.Join(problems, "; "))
+			}
+			conditions = []any{condition("Accepted", "True", "Valid", "Policy accepted"), attached}
+		}
+		if ignored > 0 {
+			conditions = append(conditions, condition("StatusSummarized", "True", "StatusSummary", fmt.Sprintf("%d AncestorRefs ignored due to max status size", ignored)))
+		}
+		next = append(next, fields{"ancestorRef": ref, "controllerName": budgetController, "conditions": conditions})
 	}
-	if entry != nil {
+	if entry != nil && len(next) < 16 {
 		parents := entry.gateways.UnsortedList()
 		slices.SortFunc(parents, func(a, b types.NamespacedName) int { return strings.Compare(a.String(), b.String()) })
-		// Gateway API limits the entire list, including other controllers, to 16.
-		problems := entry.problems
-		if len(next)+len(parents) > 16 {
-			problems = append(slices.Clone(problems), "ancestor status limit reached")
+		// Reserve one shared summary for unresolved targets or truncation.
+		slots := 16 - len(next)
+		summary := len(entry.problems) > 0 || len(parents) > slots
+		if summary {
+			slots--
 		}
-		if len(problems) > 0 && len(next) < 16 {
-			add(types.NamespacedName{Name: "StatusSummary"}, "agentgateway.dev", "False", "Pending", strings.Join(problems, "; "))
+		for _, parent := range parents[:min(slots, len(parents))] {
+			add(parent, gatewayGroup, nil, 0)
 		}
-		for _, parent := range parents {
-			if len(next) >= 16 {
-				break
-			}
-			add(parent, gatewayGroup, "True", "Attached", "Attached to all targets")
+		if summary {
+			add(types.NamespacedName{Name: "StatusSummary"}, "agentgateway.dev", entry.problems, max(0, len(parents)-slots))
 		}
 	}
 	if reflect.DeepEqual(status["ancestors"], next) {

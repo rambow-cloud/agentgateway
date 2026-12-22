@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -182,4 +183,44 @@ func TestBudgetDiscoveryWatch(t *testing.T) {
 func inWithPolicy(in budgetInputs, p *object) *enforcement {
 	in.policies = []*object{p}
 	return in.build().policies[identityOf(p)]
+}
+
+func TestBudgetDiscoveryPartialAndTruncated(t *testing.T) {
+	in := discoveryFixture(t)
+	p := in.policies[0]
+	spec := p.Object["spec"].(fields)
+	delete(spec, "targetRefs")
+	spec["targetSelectors"] = []any{fields{"group": gatewayGroup, "kind": "Gateway", "matchLabels": fields{"env": "prod"}, "sectionName": "public"}}
+	other := fields{"controllerName": "example.org/other", "ancestorRef": fields{"name": "other"}}
+	p.Object["status"] = fields{"ancestors": []any{other}}
+	broken := in.gateways[0].DeepCopy()
+	broken.SetName("broken")
+	broken.Object["spec"].(fields)["listeners"] = []any{}
+	in.gateways = append(in.gateways, broken)
+	get := func() []fields {
+		entry := in.build().policies[identityOf(p)]
+		next := attachmentStatus(p, entry)
+		require.NotNil(t, next)
+		require.Nil(t, attachmentStatus(next, entry))
+		a := objects(next.Object["status"].(fields), "ancestors")
+		require.Equal(t, other, a[0])
+		return a
+	}
+	a := get()
+	require.Len(t, a, 3)
+	require.Equal(t, "True", observed(a[1], 0)["Attached"])
+	require.Equal(t, "Pending", observed(a[2], 0)["AttachedReason"])
+	in.gateways = in.gateways[:1]
+	for i := 0; i < 16; i++ {
+		g := in.gateways[0].DeepCopy()
+		g.SetName(fmt.Sprintf("proxy-%02d", i))
+		in.gateways = append(in.gateways, g)
+	}
+	a = get()
+	require.Len(t, a, 16)
+	summary := objects(a[15], "conditions")
+	require.Len(t, summary, 1)
+	require.Equal(t, "StatusSummarized", summary[0]["type"])
+	require.Equal(t, "True", summary[0]["status"])
+	require.Equal(t, "3 AncestorRefs ignored due to max status size", summary[0]["message"])
 }

@@ -168,9 +168,13 @@ func (in budgetInputs) build() budgetIndex {
 				entry.problems = append(entry.problems, fmt.Sprintf("target %d: %s", i, err))
 				continue
 			}
-			attached := false
+			matched, attached := 0, 0
 			for _, target := range targets {
-				if target.GetDeletionTimestamp() != nil || target.GetNamespace() != id.Namespace || !match(target) || !sectionExists(target, ref) {
+				if target.GetDeletionTimestamp() != nil || target.GetNamespace() != id.Namespace || !match(target) {
+					continue
+				}
+				matched++
+				if !sectionExists(target, ref) {
 					continue
 				}
 				if kind == "Gateway" {
@@ -191,10 +195,12 @@ func (in budgetInputs) build() budgetIndex {
 					result.targets[key] = sets.New[types.NamespacedName]()
 				}
 				result.targets[key].Insert(id)
-				attached = true
+				attached++
 			}
-			if !attached {
+			if matched == 0 {
 				entry.problems = append(entry.problems, fmt.Sprintf("target %d: no attached %s in namespace %s", i, kind, id.Namespace))
+			} else if attached < matched {
+				entry.problems = append(entry.problems, fmt.Sprintf("target %d: %d of %d %s targets not attached", i, matched-attached, matched, kind))
 			}
 		}
 		if entry.gateways.Len() == 0 {
