@@ -37,8 +37,15 @@ func watchDimensions(cli apiclient.Client, inputs *Inputs) *dimensionSource {
 	})}
 }
 
-func (gp *GatewayParameters) WatchDimensions(handler cache.ResourceEventHandler) {
-	if g := gp.agwHelmValuesGenerator; g != nil && g.dimensions != nil {
+func (gp *GatewayParameters) WatchProxyDefaults(handler cache.ResourceEventHandler) {
+	g := gp.agwHelmValuesGenerator
+	if g == nil {
+		return
+	}
+	if g.database != nil && g.database.source != nil {
+		g.database.source.AddEventHandler(handler)
+	}
+	if g.dimensions != nil {
 		g.dimensions.client.AddEventHandler(handler)
 	}
 }

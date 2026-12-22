@@ -404,3 +404,33 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A
 ```sh
 go test -count=1 -v ./controller/pkg/enterprise -run '^TestTrafficRoleDelivery$'
 ```
+
+## 为受管 Gateway 配置共享 PostgreSQL 预算库
+
+使用包含此功能的控制器和代理镜像。这里配置的是上文的 `agw` 控制面 Helm Release，和管理界面的 Release 分开。[官方安装说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/)要求一个安装中的所有 Gateway 共用同一后端。切换后端不会迁移旧用量。下列步骤只验证数据库连接及建表，原生策略是否已执行还需要通过实际请求和计数验证。
+
+**先确认信任边界。** 控制器会向每个受管 Gateway 所在的命名空间复制数据库凭据。能够读取 Secret、创建 Pod 或修改代理工作负载的用户可能取得这份凭据。仅在信任所有目标空间的安装中启用。为预算单独创建数据库和受限用户，允许建表、迁移和读写预算表，限制网络来源。按代理 Pod 总数和滚动升级的额外副本规划连接数。默认每个代理 5 个连接，配置过大会增加内存和数据库负担。
+
+准备只读文件 `/secure/agw-budget-url`，内容为 PostgreSQL URL，用户名及密码中的特殊字符使用百分号编码。先创建 Secret，再给上文安装命令追加 [postgres.yaml](contracts/postgres.yaml)。已有安装可以使用以下命令，保留原有镜像及配置。
+
+```bash
+kubectl -n agw-system create secret generic agw-budget-postgres --from-file=url=/secure/agw-budget-url \
+  --dry-run=client -o yaml | kubectl apply --server-side -f -
+helm upgrade agw controller/install/helm/agentgateway -n agw-system --reuse-values \
+  -f deploy/enterprise/contracts/postgres.yaml --wait
+kubectl -n "$NS" get gateway
+# 设置为实际 Gateway 名称
+GW=ingress
+kubectl -n "$NS" get secret "$GW-agw-database" -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion
+kubectl -n "$NS" rollout status deployment/"$GW" --timeout=180s
+kubectl -n "$NS" logs deployment/"$GW" -c agentgateway | grep 'budget database schema is ready'
+```
+
+使用 DaemonSet 时将命令中的 `deployment` 换成 `daemonset`。控制器只复制 `database.url.secretKey` 指向的值到目标 Secret 的 `url` 键，通过必需的 `secretKeyRef` 注入代理。预算连接优先使用此 URL，本地配置、请求日志与旧版计量保持各自连接。源 Secret 或键缺失时新 Pod 会出现 `CreateContainerConfigError`。同名 Secret 归属不符时检查 Gateway 的 `Programmed` 状态，控制器不会接管该 Secret。
+
+轮换时更新源 Secret，等待所有目标版本变化、工作负载滚动完成并逐一验证新连接，最后再撤销旧凭据。不要把 URL 写入 Helm 参数、配置文件或工单。
+
+```bash
+kubectl -n agw-system create secret generic agw-budget-postgres --from-file=url=/secure/agw-budget-url \
+  --dry-run=client -o yaml | kubectl apply --server-side -f -
+```

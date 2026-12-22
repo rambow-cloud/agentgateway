@@ -44,6 +44,7 @@ var allowedRenderedGVKs = sets.New(
 )
 
 type ControlPlaneInfo struct {
+	Database         DatabaseSettings
 	XdsHost          string
 	AgwXdsPort       uint32
 	XdsTLS           bool
