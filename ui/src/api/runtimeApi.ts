@@ -127,3 +127,12 @@ export interface ModelHints {
 		azure: { credentials: boolean };
 	};
 }
+
+export function canCompose(ui?: RuntimeInfo['ui']) {
+	return (
+		ui?.gatewayMode === 'managed' &&
+		['traffic.gateway', 'traffic.route', 'traffic.policy', 'llm.provider'].every(k =>
+			ui.governance?.permissions[k]?.includes('list')
+		)
+	);
+}

@@ -1,0 +1,141 @@
+.compose-wizard {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 16px;
+	padding: 24px;
+	border: 1px solid var(--line-strong);
+	border-radius: 18px;
+	background: linear-gradient(
+		120deg,
+		color-mix(in srgb, var(--accent) 4%, var(--surface)),
+		var(--surface)
+	);
+}
+.compose-wizard h2,
+.compose-wizard h3,
+.compose-wizard p {
+	margin: 0;
+}
+.compose-wizard h2 {
+	font-size: 19px;
+	margin-bottom: 7px;
+}
+.compose-wizard h3 {
+	margin-top: 12px;
+}
+.compose-wizard p,
+.compose-wizard small {
+	color: var(--muted);
+}
+.compose-wizard .ant-segmented {
+	justify-self: start;
+}
+.compose-wizard .ant-steps {
+	margin: 10px 0;
+}
+.compose-wizard .ant-upload-drag {
+	padding: 18px;
+}
+.compose-wizard .ant-upload-drag svg {
+	display: block;
+	margin: 0 auto 12px;
+}
+.compose-wizard pre {
+	overflow: auto;
+	max-height: 420px;
+	background: var(--bg);
+	padding: 16px;
+	border-radius: 10px;
+}
+.compose-wizard summary {
+	cursor: pointer;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 10px;
+}
+.compose-wizard .ant-btn,
+.compose-wizard .ant-segmented,
+.compose-wizard .ant-segmented-item {
+	border-radius: 22px;
+}
+.compose-valid {
+	color: var(--ok);
+}
+.compose-selection {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	gap: 20px;
+}
+.compose-selection > div {
+	overflow-wrap: anywhere;
+}
+.compose-selection > div + div {
+	border-left: 1px solid var(--line);
+	padding-left: 20px;
+}
+.compose-selection strong {
+	font-size: 13px;
+}
+.compose-selection .key-toolbar,
+.compose-selection .ant-checkbox-wrapper {
+	margin-bottom: 12px;
+}
+.compose-paths {
+	overflow: auto;
+	max-height: 360px;
+}
+.compose-paths > div {
+	display: flex;
+	align-items: start;
+	gap: 8px;
+	padding: 11px;
+	margin: 10px 0;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+}
+.compose-paths .active {
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+.compose-paths button {
+	background: none;
+	border: 0;
+	min-width: 0;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.compose-paths button strong,
+.compose-paths button small {
+	margin-top: 5px;
+	display: block;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.compose-config {
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	display: grid;
+	gap: 14px;
+	padding: 16px;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	align-items: center;
+}
+.compose-config .ant-select {
+	width: 100%;
+}
+@media (max-width: 800px) {
+	.compose-config,
+	.compose-selection {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.compose-wizard {
+		padding: 12px;
+	}
+	.compose-selection > div + div {
+		border-left: none;
+		padding-left: 0;
+	}
+}

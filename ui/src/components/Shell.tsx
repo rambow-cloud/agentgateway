@@ -30,6 +30,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { apiBase } from '@/api/base';
 import type { RuntimeInfo, RuntimeUser } from '@/api/runtimeApi';
+import { canCompose } from '@/api/runtimeApi';
 import logoDark from '@/assets/agw-dark.svg';
 import logoLight from '@/assets/agw-light.svg';
 import { buildVersionLabel } from '@/buildVersion';
@@ -314,6 +315,7 @@ function navigationGroups(
 		'',
 		{ to: '/', label: 'Dashboard', icon: Home },
 		!dumpMode && { to: '/llm/playground', label: 'Playground', icon: Play },
+		!dumpMode && canCompose(ui) && { to: '/composable-mcp', label: 'Composable MCP', icon: Cable },
 		!dumpMode &&
 			features?.logAccess?.logs === false &&
 			features.logAccess.analytics && {

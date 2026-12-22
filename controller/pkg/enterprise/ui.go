@@ -65,7 +65,14 @@ func NewUI(dist fs.FS, api API) (http.Handler, error) {
 	})
 	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
 	assets := http.StripPrefix("/ui", http.FileServerFS(dist))
-	mux.Handle("GET /ui/assets/", assets)
+	mux.HandleFunc("GET /ui/assets/", func(w http.ResponseWriter, r *http.Request) {
+		// The OpenAPI importer reads public CORS-enabled specs from the browser.
+		// Keep the authenticated page and other workers on their own policies.
+		if strings.HasPrefix(r.URL.Path, "/ui/assets/openapi.worker-") && strings.HasSuffix(r.URL.Path, ".js") {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self' https:")
+		}
+		assets.ServeHTTP(w, r)
+	})
 	mux.Handle("GET /ui/favicon.svg", assets)
 	mux.HandleFunc("GET /ui/", func(w http.ResponseWriter, r *http.Request) {
 		connect := ""
