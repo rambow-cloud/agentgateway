@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Button, Dropdown, Input, Table } from 'antd';
 import { Check, ChevronDown, EllipsisVertical, KeyRound, Plus, Search, Trash2 } from 'lucide-react';
-import { type FormEvent, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 
 import { ApiError, requestJson, requestText } from '@/api/base';
 import type { Session } from '@/api/governance';
@@ -27,6 +27,19 @@ type KeyList = {
 	fine: boolean;
 	items: KeyRow[];
 };
+type KeyRef = Pick<KeyRow, 'id' | 'namespace' | 'keySet'>;
+function editable(data: KeyList, key: KeyRef) {
+	return (
+		data.writable &&
+		data.items.some(
+			row =>
+				row.editable &&
+				row.namespace === key.namespace &&
+				row.keySet === key.keySet &&
+				row.id === key.id
+		)
+	);
+}
 type Issued = { id: string; key: string };
 const endpoint = '/api/config/virtual-keys';
 const headers = { 'X-Requested-With': 'agentgateway' };
@@ -68,7 +81,10 @@ export function KeySets({ session }: { session: Session }) {
 			key={query.data.cluster}
 			session={session}
 			data={query.data}
-			refresh={() => void query.refetch()}
+			refresh={async () => {
+				const result = await query.refetch();
+				return result.isSuccess ? result.data : undefined;
+			}}
 		/>
 	);
 }
@@ -80,15 +96,21 @@ function KeyListPage({
 }: {
 	session: Session;
 	data: KeyList;
-	refresh: () => void;
+	refresh: () => Promise<KeyList | undefined>;
 }) {
 	const [search, setSearch] = useState('');
 	const [page, setPage] = useState<'list' | 'create' | 'legacy'>('list');
-	const [issued, setIssued] = useState<Issued>();
+	const [issued, setIssued] = useState<Issued & KeyRef>();
 	const [remove, setRemove] = useState<KeyRow>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
 	const writable = data.writable && session.permissions.virtualKeys?.includes('create');
+	const canReveal = !!(writable && issued && editable(data, issued));
+	const canDelete = !!(writable && remove && editable(data, remove));
+	useEffect(() => {
+		if (!canReveal) setIssued(undefined);
+		if (!canDelete) setRemove(undefined);
+	}, [canReveal, canDelete]);
 	const target = { actor: session.user, cluster: data.cluster };
 	const legacy = data.items.filter(row => row.legacy).length;
 	const mayBind = !!session.permissions.roles;
@@ -100,14 +122,23 @@ function KeyListPage({
 	function dismiss() {
 		setIssued(undefined);
 	}
-	async function mutate(change: () => Promise<void>) {
+	async function mutate(change: () => Promise<(Issued & KeyRef) | undefined>) {
 		if (busy) return;
 		setBusy(true);
 		setError('');
 		try {
-			await change();
+			const result = await change();
+			const latest = await refresh();
 			back();
+			if (
+				result &&
+				latest?.user === session.user &&
+				latest.cluster === data.cluster &&
+				editable(latest, result)
+			)
+				setIssued(result);
 		} catch (e) {
+			void refresh();
 			const status = e instanceof ApiError ? e.status : 0;
 			setError(
 				status === 409
@@ -121,7 +152,6 @@ function KeyListPage({
 		} finally {
 			setBusy(false);
 			setRemove(undefined);
-			refresh();
 		}
 	}
 	if (page === 'legacy' && mayBind)
@@ -150,7 +180,7 @@ function KeyListPage({
 							body: JSON.stringify({ ...target, ...entry }),
 							cache: 'no-store'
 						});
-						setIssued(result);
+						return { ...result, namespace: entry.namespace, keySet: entry.keySet };
 					})
 				}
 			/>
@@ -262,7 +292,7 @@ function KeyListPage({
 						: [])
 				]}
 			/>
-			{issued && (
+			{canReveal && issued && (
 				<ConfirmDialog
 					title="Virtual API Key created"
 					confirmLabel="Done"
@@ -277,37 +307,30 @@ function KeyListPage({
 					</div>
 				</ConfirmDialog>
 			)}
-			{writable &&
-				remove &&
-				data.items.some(
-					row =>
-						row.editable &&
-						row.namespace === remove.namespace &&
-						row.keySet === remove.keySet &&
-						row.id === remove.id
-				) && (
-					<ConfirmDialog
-						title={`Delete ${remove.id}?`}
-						destructive
-						confirmLabel="Delete"
-						confirmDisabled={busy}
-						onCancel={() => {
-							if (!busy) setRemove(undefined);
-						}}
-						onConfirm={() =>
-							void mutate(async () => {
-								const { namespace, keySet, id, resourceVersion } = remove;
-								await requestText(endpoint, {
-									method: 'DELETE',
-									headers: { ...headers, 'If-Match': resourceVersion },
-									body: JSON.stringify({ ...target, namespace, keySet, id })
-								});
-							})
-						}
-					>
-						This revokes the key in {remove.namespace}/{remove.keySet}.
-					</ConfirmDialog>
-				)}
+			{canDelete && remove && (
+				<ConfirmDialog
+					title={`Delete ${remove.id}?`}
+					destructive
+					confirmLabel="Delete"
+					confirmDisabled={busy}
+					onCancel={() => {
+						if (!busy) setRemove(undefined);
+					}}
+					onConfirm={() =>
+						void mutate(async () => {
+							const { namespace, keySet, id, resourceVersion } = remove;
+							await requestText(endpoint, {
+								method: 'DELETE',
+								headers: { ...headers, 'If-Match': resourceVersion },
+								body: JSON.stringify({ ...target, namespace, keySet, id })
+							});
+							return undefined;
+						})
+					}
+				>
+					This revokes the key in {remove.namespace}/{remove.keySet}.
+				</ConfirmDialog>
+			)}
 		</div>
 	);
 }

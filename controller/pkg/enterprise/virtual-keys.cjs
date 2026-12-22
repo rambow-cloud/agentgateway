@@ -44,11 +44,11 @@ async function run() {
 			await expect(by("link", "Virtual Keys")).toBeVisible();
 			if (mode === "standalone") {
 				await expect(
-					page.getByText("alice", { exact: true }).first(),
+					page.getByRole("cell", { name: /user: carol@example\.com/ }),
 				).toBeVisible();
 				await snap("list");
 				await button("New key").click();
-				await field("Name").first().fill("carol");
+				await field("Name").first().fill("carol-2");
 				await snap("create", [
 					page.locator('input[name="agw-virtual-api-key"]'),
 				]);
@@ -96,7 +96,25 @@ async function run() {
 			const value = await dialog.locator("code").innerText();
 			if (value.length < 26) throw Error("missing issued key");
 			await snap("reveal", [dialog.locator(".key-once")]);
-			await button("Done").click();
+			if (mode === "kubernetes") {
+				const path = "**/api/config/virtual-keys";
+				await page.route(path, async (route) => {
+					const response = await route.fetch();
+					const json = await response.json();
+					for (const row of json.items)
+						if (row.id === "carol-2") row.editable = false;
+					await route.fulfill({ response, json });
+				});
+				await page.evaluate(() =>
+					document.dispatchEvent(new Event("visibilitychange")),
+				);
+				await expect(dialog).toHaveCount(0, { timeout: 13000 });
+				await expect(button("Delete carol-2")).toHaveCount(0);
+				await page.unroute(path);
+				await button("Key actions").click();
+				await page.getByText("Refresh", { exact: true }).click();
+				await expect(button("Delete carol-2")).toBeVisible();
+			} else await button("Done").click();
 			await expect(dialog).toHaveCount(0);
 			await page.reload();
 			const del =
