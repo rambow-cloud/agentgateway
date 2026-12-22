@@ -1,0 +1,110 @@
+package enterprise
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
+	"istio.io/istio/pkg/kube/krt"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/agentgateway/agentgateway/api"
+	"github.com/agentgateway/agentgateway/controller/pkg/agentgateway/plugins"
+	"github.com/agentgateway/agentgateway/controller/pkg/apiclient"
+	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
+	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk/krtutil"
+)
+
+func TestBudgetDelivery(t *testing.T) {
+	ctx := t.Context()
+	admin, cfg := contractServer(t)
+	client, err := apiclient.New(cfg, "test")
+	check(t, err)
+	c := &plugins.AgwCollections{Client: client, ControllerName: gatewayController, SystemNamespace: systemNS, KrtOpts: krtutil.NewKrtOptions(ctx.Done(), nil)}
+	c.GatewayClasses = krt.NewStaticCollection(nil, []*gwv1.GatewayClass{{Name: "agw", Spec: gwv1.GatewayClassSpec{ControllerName: gwv1.GatewayController(c.ControllerName)}}})
+	c.Gateways = krt.NewStaticCollection(nil, []*gwv1.Gateway{{Name: "ingress", Namespace: "team-a", Spec: gwv1.GatewaySpec{GatewayClassName: "agw"}}})
+	c.Namespaces = krt.NewInformer[*core.Namespace](client, c.KrtOpts.ToOptions("namespaces")...)
+	refs := plugins.BuildReferenceIndex(nil, nil, plugins.DefaultReferenceTypes(c))
+	plugin := plugins.NewBudgetPlugin(c)
+	_, col := plugin.ContributesPolicies[enterpriseBudgets.GroupVersion().WithKind("EnterpriseAgentgatewayBudget").GroupKind()].Build(plugins.PolicyPluginInput{References: refs})
+	go client.RunAndWait(ctx.Done())
+
+	maps := admin.Resource(configMaps).Namespace(systemNS)
+	cm, err := maps.Create(ctx, &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: "hierarchy: [{id: group, expression: apiKey.group}]"}}}, metav1.CreateOptions{})
+	check(t, err)
+	p := contractSample(t, "policy")
+	p.SetNamespace("team-a")
+	selection := fields{"from": "Selector", "selector": fields{"matchLabels": fields{"billing": "true"}}}
+	spec := fields{"targetRefs": []any{fields{"group": gatewayGroup, "kind": "Gateway", "name": "ingress"}},
+		"traffic": fields{"entBudgetEnforcement": fields{"onNoMatchingBudget": "Block", "discovery": fields{"namespaces": selection}}}}
+	p.Object["spec"] = spec
+	policies := admin.Resource(enterprisePolicies).Namespace("team-a")
+	p, err = policies.Create(ctx, p, metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
+
+	b := contractSample(t, "budget")
+	b.SetNamespace("team-b")
+	b.Object["spec"] = fields{"budgets": []any{fields{
+		"name": "team", "subject": fields{"group": "platform"}, "limit": fields{"unit": "Tokens", "amount": int64(100)},
+		"window": fields{"unit": "Month", "alignment": "Calendar", "timeZone": "America/Los_Angeles"}, "onBudgetExceeded": "Block",
+	}}}
+	resources := admin.Resource(enterpriseBudgets).Namespace("team-b")
+	b, err = resources.Create(ctx, b, metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	wait := func(count int, disabled bool) *api.Policy {
+		t.Helper()
+		var result *api.Policy
+		eventually(t, func() bool {
+			list := col.List()
+			if len(list) != 1 {
+				return false
+			}
+			require.Equal(t, "team-a", list[0].Gateway.Namespace)
+			result = list[0].Policy
+			s := result.GetTraffic().GetBudgetEnforcement()
+			return s != nil && len(s.Entries) == count && s.Disabled == disabled && s.BlockUnmatched != disabled
+		})
+		return result
+	}
+	wait(0, false)
+	ns, err := admin.Resource(namespaceResource).Get(ctx, "team-b", metav1.GetOptions{})
+	check(t, err)
+	label := func(value string) {
+		labels := ns.GetLabels()
+		labels["billing"] = value
+		ns.SetLabels(labels)
+		ns, err = admin.Resource(namespaceResource).Update(ctx, ns, metav1.UpdateOptions{})
+		check(t, err)
+	}
+	label("true")
+	before := wait(1, false)
+	entry := before.GetTraffic().GetBudgetEnforcement().Entries[0]
+	require.Equal(t, "team-b/team-budgets/team", entry.Name)
+	require.Equal(t, "America/Los_Angeles", entry.GetTimeZone())
+	require.Equal(t, int64(100), entry.Amount)
+	label("false")
+	after := wait(0, false)
+	label("true")
+	wait(1, false)
+	// One unresolved definition excludes every entry of this budget.
+	invalid := objects(b.Object["spec"].(fields), "budgets")[0]
+	b.Object["spec"].(fields)["budgets"] = []any{invalid, fields{"name": "other", "subject": fields{"dept": "sales"}, "limit": fields{"unit": "Tokens", "amount": int64(100)}, "window": fields{"unit": "Day"}, "onBudgetExceeded": "Audit"}}
+	_, err = resources.Update(ctx, b, metav1.UpdateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	wait(0, false)
+	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: group, expression: apiKey.group}, {id: dept, expression: apiKey.dept}]"}
+	_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	wait(2, false)
+	p.Object["spec"].(fields)["traffic"] = fields{"authorization": fields{"action": "Require", "roles": fields{"anyOf": []any{"member"}}}}
+	_, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	wait(0, true)
+
+	auth := &api.Policy{}
+	check(t, protojson.Unmarshal([]byte(`{"key":"auth","name":{"kind":"AgentgatewayPolicy","namespace":"red","name":"auth"},"traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[{"key":"test-virtual-key","metadata":{"group":"platform"}}]}}}`), auth))
+	t.Setenv("BUDGET_BACKEND", "postgres")
+	exerciseProxy(t, []*api.Policy{auth, before}, []*api.Policy{auth, after}, true)
+}

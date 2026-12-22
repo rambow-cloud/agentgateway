@@ -199,9 +199,6 @@ func TranslateAgentgatewayPolicy(
 	jwksLookup jwks.Lookup,
 	credentialResolver kubeutils.CredentialResolver,
 ) (*gwv1.PolicyStatus, []AgwPolicy) {
-	var agwPolicies []AgwPolicy
-	existingStatus := policy.Status.DeepCopy()
-
 	pctx := PolicyCtx{
 		Krt:                ctx,
 		Collections:        agw,
@@ -212,10 +209,15 @@ func TranslateAgentgatewayPolicy(
 		JWKSLookup:         jwksLookup,
 		CredentialResolver: credentialResolver,
 	}
+	translated, err := TranslatePolicyToAgw(pctx, policy)
+	return attachPolicy(ctx, policy, agw, references, translated, err)
+}
+
+func attachPolicy(ctx krt.HandlerContext, policy *agentgateway.AgentgatewayPolicy, agw *AgwCollections, references ReferenceIndex, baseTranslatedPolicies []*api.Policy, baseErr error) (*gwv1.PolicyStatus, []AgwPolicy) {
+	var agwPolicies []AgwPolicy
+	existingStatus := policy.Status.DeepCopy()
 	var ancestors []gwv1.PolicyAncestorStatus
 	var attachmentErrors []string
-	// TODO: add selectors
-	baseTranslatedPolicies, baseErr := TranslatePolicyToAgw(pctx, policy)
 	baseConds := PolicyConditionMap(baseErr, len(baseTranslatedPolicies) > 0)
 	controller := gwv1.GatewayController(agw.ControllerName)
 

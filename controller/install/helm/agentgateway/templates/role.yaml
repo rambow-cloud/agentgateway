@@ -38,6 +38,12 @@ rules:
   verbs: ["list", "watch"]
 {{- end }}
 
+{{- if eq ((.Values.budgets | default dict).backend | default "rls") "postgres" }}
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewaybudgets", "enterpriseagentgatewaypolicies"]
+  verbs: ["list", "watch"]
+{{- end }}
+
 # Watches agentgateway configuration resources.
 - apiGroups:
   - agentgateway.dev
