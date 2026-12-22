@@ -22,7 +22,7 @@ helm upgrade --install agw "$CHART/agentgateway" -n agw-system --wait \
   --set-string controller.image.repository=agentgateway-controller \
   --set-string proxy.image.repository=agentgateway
 kubectl wait --for=condition=Accepted gatewayclass/agentgateway --timeout=120s
-helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait \
+helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait --set budgetDimensions.enabled=false \
   --set-string image="$REGISTRY/agentgateway-enterprise:$TAG"
 kubectl -n "$NS" get deploy access-access
 ```
@@ -88,7 +88,7 @@ Standalone 和 Kubernetes 共用同一个 React 应用、主导航、登录页�
 ```bash
 kubectl -n "$NS" create secret generic ui-oidc \
   --from-file="clientSecret=${BACKEND_SECRET_FILE:?}"
-helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait \
+helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait --set budgetDimensions.enabled=false \
   --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
   --set ui.enabled=true --set-string tlsSecret=access-ui-tls \
   --set-string "ui.kubernetes.watchNamespaces[0]=$NS" \
@@ -246,3 +246,33 @@ kubectl -n "$NS" get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.
 4. 重启两个控制器，重新验证第二个入口能发起请求，检查两个入口各累计 330 tokens。撤销角色，等待原生策略的两个 Gateway 祖先均观察到拒绝规则的新版本，再确认两端均拒绝原凭据。Operator 的 MissingRoleBinding 只表示已作出撤权决定，断连重试期间仍有旧权限生效窗口。紧急撤权先隔离入口，直到各入口实测拒绝后再放流。
 
 生产部署还需跨故障域调度、支持重新挂载的独立卷和上游健康检查。使用客户集群的故障切换与存储恢复指标单独验收。单节点 kind 无法验证节点或可用区故障。
+
+## 预算维度与网关覆盖
+
+[官方维度](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/#dimensions)由控制面所在命名空间的 `agentgateway-enterprise-budget-dimensions` ConfigMap 提供。只把写权限授予可信管理员。默认层级为 group、user，附加属性为 virtualKey。model 和 provider 由代理提供。不要在控制面命名空间创建与这个 ConfigMap 同名的 Gateway。
+
+企业 Chart 和控制面同命名空间时，直接用 `budgetDimensions.config` 配置。上面的分离部署示例把控制面放在 agw-system，Operator 放在 red。其中 red 的 Helm 命令使用 `--set budgetDimensions.enabled=false`，另在控制面单独应用下面的清单。其他命名空间的同名对象不能修改系统默认值。
+
+```bash
+cat > dimensions-values.yaml <<'YAML'
+budgetDimensions:
+  config:
+    attributes:
+    - id: virtualKey
+      expression: apiKey.id
+      displayName: Virtual Key
+    - id: costCenter
+      expression: jwt.costCenter
+      displayName: Cost Center
+YAML
+helm template access "$CHART/agentgateway-enterprise" -n agw-system \
+  --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
+  --show-only templates/budget-dimensions-configmap.yaml \
+  -f dimensions-values.yaml | kubectl apply -f -
+kubectl -n agw-system get cm agentgateway-enterprise-budget-dimensions -o yaml
+kubectl -n "$NS" get cm ingress -o go-template='{{index .data "config.yaml"}}' | yq '.config.standardAttributes'
+```
+
+使用本仓库构建的控制器和代理。列表会整段替换，因此示例保留 virtualKey。控制器将表达式合入每个托管网关的 config.yaml。网关参数 `spec.rawConfig.config.standardAttributes.user: jwt.email` 仅覆盖 user。单独修改系统维度不改变 Pod 模板校验和，等待 kubelet 刷新挂载文件，代理会重新解析。同一 ConfigMap 更新时，语法错误会记录诊断并保留进程内上次有效的维度。冷启动或删除重建时，若存在维度配置但从未读取到有效版本，会暂停下发并报告 DeploymentFailed，修复后恢复。检查网关配置并验证实际流量后再启用依赖新字段的策略。分离安装时 Helm 不负责删除单独应用的清单。
+
+Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costCenter: jwt.costCenter`，详见[官方标准属性](https://docs.solo.io/agentgateway/standalone/latest/documentation/configuration/security/authorization/role-based/about/)。它有自己的默认身份解析顺序。

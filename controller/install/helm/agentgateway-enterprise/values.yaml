@@ -45,3 +45,21 @@ ui:
         readers: global.Reader
         writers: global.Writer
       defaultRoles: null
+
+budgetDimensions:
+  # -- Render the default dimensions ConfigMap read by the controller and rendered into Gateway config.standardAttributes. Explicit Gateway attributes override system defaults.
+  enabled: true
+  # -- Request dimension config. `model` and `provider` are built-in LLM
+  # dimensions and do not need custom expressions here.
+  config:
+    hierarchy:
+      - id: group
+        expression: 'coalesce(jwt.group, apiKey.group)'
+        displayName: Group
+      - id: user
+        expression: 'coalesce(apiKey.user, apiKey.name, apiKey.owner, jwt.sub, jwt.email, basicAuth.username, source.identity.namespace + "/" + source.identity.serviceAccount, source.subjectCn)'
+        displayName: User
+    attributes:
+      - id: virtualKey
+        expression: apiKey.id
+        displayName: Virtual Key

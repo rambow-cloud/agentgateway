@@ -208,6 +208,13 @@ func NewGatewayReconciler(
 	r.configMapClient.AddEventHandler(parentHandler)
 	r.secretClient.AddEventHandler(parentHandler)
 
+	// Re-render all managed Gateways when system defaults change, including deletion.
+	gwParams.WatchDimensions(controllers.ObjectHandler(func(_ controllers.Object) {
+		for _, gw := range cfg.AgwCollections.GatewaysForDeployer.List() {
+			r.queue.Add(types.NamespacedName{Namespace: gw.Namespace, Name: gw.Name})
+		}
+	}))
+
 	// add handler to reconcile the parent Gateway when the GatewayForDeployer changes
 	// this is necessary for two reasons:
 	// 1. we don't Fetch() the GatewayForDeployer, so we must reconcile to prevent a stale reference

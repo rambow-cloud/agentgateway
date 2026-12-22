@@ -36,6 +36,10 @@ metadata:
 {{- end }}
 {{- /* Merge: typed config takes precedence over rawConfig */ -}}
 {{- $finalConfig := mergeOverwrite (deepCopy $baseConfig) $typedConfig }}
+{{- with .Values.budgetDimensions }}
+{{- $defaults := dict "config" (dict "standardAttributes" .) }}
+{{- $finalConfig = mustMergeOverwrite $defaults $finalConfig }}
+{{- end }}
 {{- $configYaml := "config: {}" }}
 {{- if $finalConfig }}
 {{- $configYaml = toYaml $finalConfig }}
