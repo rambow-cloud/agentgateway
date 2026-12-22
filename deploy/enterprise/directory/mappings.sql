@@ -74,7 +74,10 @@ BEGIN
         SELECT * INTO prior FROM agw_directory_mappings
             WHERE cluster=cluster_id AND uid=item ORDER BY version DESC LIMIT 1;
         IF prior.dimension IS NOT NULL AND
-           (prior.directory_uid,prior.organization,prior.workspace) <> (directory.uid,org,space) THEN
+           ((prior.directory_uid,prior.organization,prior.workspace) <> (directory.uid,org,space)
+            OR NOT EXISTS (SELECT FROM agw_directory_history h
+                WHERE (h.uid,h.revision)=(prior.directory_uid,prior.directory_revision)
+                  AND h.document->>'issuer'=directory.issuer)) THEN
             conflict := true;
             changes := changes || jsonb_build_object('uid',item,'conflict',true);
             CONTINUE;
@@ -108,12 +111,14 @@ BEGIN
         RAISE EXCEPTION 'Mapping conflict or stale preview' USING ERRCODE='40001';
     END IF;
     INSERT INTO agw_directory_mappings
-        (cluster,uid,version,directory_uid,directory_revision,organization,workspace,resource,dimension,subject,valid_until,valid_from)
+        (cluster,uid,version,directory_uid,directory_revision,organization,workspace,resource,dimension,subject,valid_until,valid_from,confirmed_by)
         SELECT cluster_id, change#>>'{resource,uid}', (change->>'version')::bigint,
-               directory.uid,directory.revision,org,space,change->'resource',dim,person,until_epoch,effective
+               directory.uid,directory.revision,org,space,change->'resource',dim,person,until_epoch,effective,
+               coalesce(nullif(current_setting('agw_directory.actor', true),''),session_user)
           FROM jsonb_array_elements(changes) change;
     RETURN preview;
 END $$;
 REVOKE EXECUTE ON FUNCTION agw_directory_map FROM PUBLIC;
 \ir resolution.sql
+\ir mapping_page.sql
 COMMIT;

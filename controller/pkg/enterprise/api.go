@@ -193,6 +193,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.virtualKeyRequest(ctx, w, r)
 		return
 	}
+	if r.URL.Path == "/api/config/access/mappings" {
+		a.mappings(ctx, w, r, allowed)
+		return
+	}
 	if r.URL.Path == "/api/config/dimensions" {
 		a.dimensionConfig(ctx, w, r)
 		return

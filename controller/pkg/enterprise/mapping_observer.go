@@ -15,7 +15,7 @@ import (
 // This optional inventory is independent of the caller's list permissions.
 // Only publish complete snapshots. The database expires failed scans.
 func (a API) StartMappingObserver(ctx context.Context) error {
-	if a.Identity == nil || a.Identity.cluster == "" || len(a.Identity.namespaces) == 0 || !a.CostManagement || a.Directory == nil {
+	if a.Identity == nil || a.Identity.cluster == "" || len(a.Identity.namespaces) == 0 || !a.CostManagement || (a.Directory == nil && a.Identity.directory == nil) {
 		return errors.New("mapping observation requires OIDC, a local cluster, cost management and a shared directory")
 	}
 	go func() {
