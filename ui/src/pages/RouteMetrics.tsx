@@ -29,7 +29,12 @@ export function useRouteStats(
 	gateway?: string
 ) {
 	const runtime = useRuntimeInfo().data;
-	const enabled = !!runtime?.ui.features?.telemetry && names.length > 0 && names.length <= 200;
+	const telemetry = runtime?.ui.features?.telemetry;
+	const limitReason =
+		telemetry && names.length > 200
+			? 'Statistics unavailable for more than 200 active routes.'
+			: null;
+	const enabled = !!telemetry && names.length > 0 && !limitReason;
 	const stats = useQuery({
 		queryKey: [
 			'routeStats',
@@ -59,7 +64,7 @@ export function useRouteStats(
 		}
 	});
 	const metrics = enabled && stats.isSuccess ? stats.data : undefined;
-	return { enabled, stats, metrics, gateway, names };
+	return { enabled, stats, metrics, gateway, names, limitReason };
 }
 
 const charts = [
@@ -78,7 +83,7 @@ export function RouteMetrics({
 	setRange: (range: Range) => void;
 }) {
 	const { enabled, stats, metrics, gateway, names } = query;
-	if (!enabled) return null;
+	if (!enabled) return query.limitReason && <small>{query.limitReason}</small>;
 	const data = metrics?.data[gateway ? 'total' : names[0]];
 	const { from = 0, to = 0 } = metrics ?? {};
 	// Preserve the query window and leave gaps between nonadjacent samples.

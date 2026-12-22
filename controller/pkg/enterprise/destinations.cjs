@@ -108,6 +108,23 @@ async function run() {
 		await expect(page.getByRole("dialog")).toContainText("agentgateway-system");
 		await snap("gateway-json");
 		await page.keyboard.press("Escape");
+		if (process.env.AGW_TEST_CLICKHOUSE === "1") {
+			const url = "**/api/config/resources/traffic.route";
+			await page.route(url, async (r) => {
+				const response = await r.fetch();
+				const json = await response.json();
+				const sample = json.resources.find((r) => r.namespace === "agentgateway-system");
+				json.resources = Array.from({ length: 201 }, (_, i) => ({
+					...sample, id: "route-" + i, uid: String(i),
+				}));
+				await r.fulfill({ response, json });
+			});
+			await page.reload();
+			await expect(page.getByText(/more than 200 active routes/)).toBeVisible();
+			await expect(page.locator(".route-metrics")).toHaveCount(0);
+			await snap("gateway-limit");
+			await page.unroute(url);
+		}
 		await page.goto(process.argv[2] + "/ui/inventory/routes");
 		const row = (ns) =>
 			page.getByRole("row").filter({ has: cell(ns) }).filter({ has: button("chat-route") });

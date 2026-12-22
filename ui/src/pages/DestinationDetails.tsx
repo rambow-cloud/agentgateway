@@ -30,7 +30,7 @@ export function DestinationDetails({
 	const links = destinationRoutes(row, routes, true);
 	const active = destinationRoutes(row, routes);
 	const names = active.map(routeKey).sort();
-	const { enabled, stats, metrics } = useRouteStats(
+	const { enabled, stats, metrics, limitReason } = useRouteStats(
 		row.cluster,
 		unavailable || row.source !== 'managed' ? [] : names,
 		range
@@ -97,7 +97,7 @@ export function DestinationDetails({
 							? `Traced HTTP requests on ${reported.length} of ${names.length} active routes. Includes all destinations and earlier routes with the same namespace and name. Errors include 4xx and 5xx.`
 							: stats.isFetching
 								? 'Loading route statistics…'
-								: 'No route statistics available.'}
+								: (limitReason ?? 'No route statistics available.')}
 			</small>
 			<Panel>
 				<h3>Overview</h3>

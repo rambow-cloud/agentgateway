@@ -289,7 +289,7 @@ function Resources({
 		!query.forbidden
 			? rows.filter(r => r.info?.status === 'Active')
 			: [];
-	const { metrics, stats, enabled } = useRouteStats(
+	const { metrics, stats, enabled, limitReason } = useRouteStats(
 		active[0]?.cluster,
 		active.map(routeKey).sort()
 	);
@@ -402,6 +402,7 @@ function Resources({
 					</Space>
 				)}
 			</div>
+			{limitReason && <small>{limitReason} Narrow your search to see p95.</small>}
 			<Table<(typeof rows)[number]>
 				rowKey={resourceKey}
 				scroll={{ x: 640 }}
