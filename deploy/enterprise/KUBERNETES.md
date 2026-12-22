@@ -570,9 +570,22 @@ ui:
 - 默认关闭。namespace 默认使用 UI release 所在空间，serviceName 填控制器 Service 名，后端追加 `-identity`。启用前必须按[官方 NetworkPolicy](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/identity-service/setup/#network-policy)限制集群内明文 HTTP 7778 只允许受信代理和 UI Pod 访问。按实际标签调整策略并验证隔离，跨节点传输使用加密网络。禁止向公网开放该端口，避免上游凭据暴露。
 - 确保 Identity Service 的 `trust.issuers` 接受 UI 的发行方和访问令牌受众。连接器 Bearer 请求由 Identity Service 按其独立信任配置验证。不要将连接器专用受众加入管理 API 的白名单。浏览器登录仍校验 UI 受众，配置 IdP 使前端访问令牌同时包含 UI 和连接器受众。开启此功能后，UI 单副本进程在有界会话缓存中额外保留已验证的用户访问令牌，仅在会话有效时用于向 Identity Service 发起查询。注销会移除缓存条目，过期条目在下次访问或被淘汰时释放。连接器和共享目录写入入口都关闭时不会缓存此令牌。
 - 按[个人授权 API](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/#revoke)使用本人短时 Bearer 令牌。访问 `GET /api/connectors/v1/me` 核对主体，`GET /api/connectors/v1/targets` 查看目标，`GET /api/connectors/v1/grants` 取得本人记录，`GET /api/connectors/v1/status?audience=...` 中 audience 使用 URL 编码。确认 ID 和目标后用 Bearer 调用 `DELETE /api/connectors/v1/grants/<id>`，预期返回 204。仅凭浏览器会话不能撤销。刷新后重查，新会话访问上游可能受最多五分钟的代理缓存影响。不要记录 Authorization、Cookie、授权码或带凭据的请求。
-- 此处仅接入上述五种请求。上游 OAuth 发起、回调和管理端批量操作未在本节开放。身份服务不可用时查询失败，不能根据错误响应推断已授权。
+- 身份服务不可用时查询失败，不能根据错误响应推断已授权。上游 OAuth 发起和回调尚未接入。
 
 按[官方使用指南](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/)打开 `/connectors`，该入口跳转到同一前端的 `/ui/connectors`。查询参数 `audience` 仅用于定位行，授权状态由服务响应决定。没有配置此功能时，Standalone 和 K8s 都隐藏导航。当前可查看授权、上次使用、目标详情和移除记录。Connect 与 Reconnect 暂不可用，不能从此页面开始 OAuth。服务不可用时检查服务地址、网络策略、令牌受众和 Identity Service 就绪状态。
+
+### 连接器管理员 API
+
+使用[官方管理 API](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/#admin)。沿用上述开关和 Identity Service，不增加管理员页面。必须显式携带短期 Bearer 令牌，不能使用浏览器 Cookie。先调用 `GET /api/connectors/v1/me` 确认 `admin` 为 true。实际权限由 Identity Service 按 EnterpriseIdentityConfig 的 `spec.trust.admins` 验证，带有 `act` 声明的委托令牌不能用于管理员操作。UI 全局角色不会自动授予此权限。
+
+| 路径（相对 `/api/connectors/v1/admin/`） | 用法 |
+|---|---|
+| `GET targets` | 按目标汇总授权 |
+| `GET grants` | 可按 `issuer`、`subject`、`audience`、`status` 过滤。只用 subject 查询会匹配不同 issuer 下的同名主体 |
+| `GET audit` | `limit` 为 1 到 500。下一页将响应的 `next_after` 作为 `after` 传回 |
+| `POST revoke` | 发送 JSON，最大 64 KiB。只允许选择一个范围，成功返回 204 |
+
+批量撤销前先过滤 grants 并核实范围。按目标使用 `{"audience":"solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/ai-platform/wiki-mcp/search"}`，按用户使用 `{"subject":{"issuer":"https://id.example","claim":"sub","value":"alice"}}`。省略 claim 会匹配任意主体声明。**`{"all":true}` 会撤销整个安装实例的全部授权**。操作后检查 grants 和 audit，另按需在上游供应商处撤销令牌。
 
 ### Tracing 的读取权限
 
