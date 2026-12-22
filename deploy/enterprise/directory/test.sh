@@ -42,6 +42,7 @@ original=$(source_row)
 [[ -z "$(sql <check.sql)" ]]
 sql <up.sql
 sql <up.sql
+sql <page_test.sql
 [[ "$original" == "$(source_row)" ]]
 sql <<<"CREATE SCHEMA second"
 for script in check.sql up.sql down.sql; do

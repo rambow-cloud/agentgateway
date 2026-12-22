@@ -177,6 +177,10 @@ spec:
         {{- end }}
         - name: AGENTGATEWAY_COST_WRITES_ENABLED
           value: {{ $features.costManagementWrites | quote }}
+        {{- range $name, $item := $ui.backend.extraEnvs }}
+        - name: {{ $name | quote }}
+          {{- $item | toYaml | nindent 10 }}
+        {{- end }}
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:

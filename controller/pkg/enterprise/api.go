@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -27,6 +28,8 @@ var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "poli
 type API struct {
 	Operator
 	Identity            *Identity
+	Directory           *sql.DB
+	actor               directoryActor
 	browserSession      bool
 	partialGrants       bool
 	routeGrants         func() (grants, error)
@@ -175,6 +178,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && (r.URL.Path == "/api/playground/chat" || r.URL.Path == "/api/playground/connect") {
 		a.playground(ctx, w, r, allowed)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/api/config/access/directory" {
+		a.directory(ctx, w, r)
 		return
 	}
 	if r.Method == "GET" && a.console(ctx, w, r, user, allowed) {

@@ -133,3 +133,11 @@ class OIDC(unittest.TestCase):
                           pod["containers"][0]["env"])
         with self.assertRaises(subprocess.CalledProcessError):
             render("--set-string", "ui.features.costManagementWrites=false")
+
+    def test_backend_extra_env(self):
+        secret = {"valueFrom": {"secretKeyRef": {"name": "directory", "key": "url"}}}
+        docs = render("-f", HERE / "oidc.yaml", "--set-json",
+                      "ui.backend.extraEnvs.AGW_DIRECTORY_URL=" + json.dumps(secret))
+        pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+        self.assertIn({"name": "AGW_DIRECTORY_URL", **secret}, pod["containers"][0]["env"])
+        self.assertNotIn("AGW_DIRECTORY_URL", str(resource(docs, "Deployment", "test-access")))

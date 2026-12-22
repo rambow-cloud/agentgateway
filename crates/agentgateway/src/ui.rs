@@ -127,6 +127,7 @@ pub fn router(
 				.patch(access::scim::serve)
 				.delete(access::scim::serve),
 		)
+		.route("/api/config/access/directory", get(access::directory))
 		.route("/api/config/access/activity", get(access::activity))
 		.route("/api/config/access", get(access::list).put(access::update))
 		.route("/api/config", get(get_config).post(write_config))
@@ -443,7 +444,10 @@ async fn authorize_route(
 		let principal = access::authenticate(rbac, &request)?;
 		// File-granted audit permissions and existing sessions must also honor
 		// suspensions, including before a serving replica has reloaded.
-		if let Some(subject) = &principal.subject {
+		// Directory reads check suspension in the same SQL snapshot as the page.
+		if let Some(subject) = &principal.subject
+			&& request.uri().path() != "/api/config/access/directory"
+		{
 			let snapshot = app
 				.config_resource_store()?
 				.snapshot(Some(ConfigResourceKind::AccessDirectory))
@@ -2209,6 +2213,63 @@ policies:
 					.is_some_and(|key| !key.is_empty())
 			);
 		}
+	}
+
+	#[tokio::test]
+	async fn scoped_directory_page() {
+		let mut app = test_app(false);
+		let state = Arc::get_mut(&mut app.state).unwrap();
+		state.storage.mode = ConfigStoreMode::Hybrid;
+		state.rbac =
+			Some(serde_json::from_value(serde_json::json!({"issuer":"https://idp.example"})).unwrap());
+		let pg = std::env::var("AGW_TEST_DIRECTORY_URL").ok();
+		let store = crate::config_store::setup(&crate::database::DatabaseConfig {
+			url: pg.clone().unwrap_or_else(|| "sqlite::memory:".into()),
+			max_connections: Some(2),
+		})
+		.await
+		.unwrap();
+		let router = router(
+			app.state,
+			app.model_catalog,
+			Some(store),
+			app.resource_manager,
+			&EMPTY_ASSETS_DIR,
+		);
+		let send = |sub: &str, params: &str| {
+			let claims =
+				serde_json::json!({"iss":"https://idp.example","sub":sub,"preferred_username":"u"});
+			let req = axum::extract::Request::get(format!("/api/config/access/directory?{params}"))
+				.extension(crate::http::jwt::Claims {
+					inner: claims.as_object().unwrap().clone(),
+					jwt: "fixture".into(),
+				})
+				.body(axum::body::Body::empty())
+				.unwrap();
+			router.clone().oneshot(req)
+		};
+		let result = send("u", "kind=members&organization=a&limit=1&offset=1")
+			.await
+			.unwrap();
+		if pg.is_none() {
+			assert_eq!(result.status(), StatusCode::NOT_FOUND);
+			return;
+		}
+		assert_eq!(result.status(), StatusCode::OK);
+		let bytes = axum::body::to_bytes(result.into_body(), 4096)
+			.await
+			.unwrap();
+		let page: Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(page["total"], 2);
+		assert_eq!(page["items"][0]["id"], "v");
+		assert_eq!(
+			send("v", "kind=members").await.unwrap().status(),
+			StatusCode::FORBIDDEN
+		);
+		assert_eq!(
+			send("u", "kind=workspaces&limit=0").await.unwrap().status(),
+			StatusCode::BAD_REQUEST
+		);
 	}
 
 	#[tokio::test]

@@ -38,3 +38,36 @@ psql -X -v ON_ERROR_STOP=1 -c "SELECT uid, revision, deleted_at FROM agw_config_
 ```
 
 回滚会移除同步触发器、函数和当前关系表，保留源记录及历史表。再次执行 up.sql 会按最新源记录恢复。停用期间的中间版本不会补录。用 `./test.sh` 在无外部网络的临时 PostgreSQL 17 容器中重放旧结构、失败回滚、更新和删除，不使用当前连接。
+
+## 让两种部署读取同一目录
+
+Standalone 使用配置了 `config.rbac.issuer` 的混合存储，应用上面的 up.sql。K8s UI 后端使用同一个 OIDC issuer 和数据库 schema。只把查询权限给可信的后端服务账号，不能将账号或函数直接提供给用户。函数以所有者权限查询，调用方负责验证 OIDC 身份。使用非超级用户作为所有者，禁止不受信任的角色在该 schema 创建对象。示例假设已创建独立登录角色 directory_reader 并将其 search_path 限定到目标 schema。将 public 替换为实际 schema。
+
+```sql
+GRANT USAGE ON SCHEMA public TO directory_reader;
+GRANT EXECUTE ON FUNCTION public.agw_directory_page TO directory_reader;
+```
+
+用 Secret 管理器提供包含 PostgreSQL URL 的 `directory-reader` Secret，生产连接应验证服务器证书及主机名。不要复用拥有写权限的网关数据库凭据。按[官方 UI 后端扩展环境变量](https://docs.solo.io/agentgateway/kubernetes/latest/reference/helm/agentgateway/)的格式合入已有 Helm values。AGW_DIRECTORY_URL 为本项目可选目录扩展的环境变量。
+
+```yaml
+ui:
+  backend:
+    extraEnvs:
+      AGW_DIRECTORY_URL:
+        valueFrom:
+          secretKeyRef:
+            name: directory-reader
+            key: url
+```
+
+用已登录浏览器调用 `GET /api/config/access/directory?kind=members&organization=a&limit=25&offset=0`。kind 可选 organizations、workspaces、members。organization 和 id 按原始 ID 精确筛选，q 在 ID 和名称中匹配字面子串。分页从零开始，每页默认 25，最多 100。响应的 items 和 total 都按当前可见范围计算。未启用返回 404，数据库不可用返回 503。未验证、暂停、身份来源不同或未登记的用户不能查询目录。
+
+组织管理员可查看本组织所有成员及空间。其他成员只能查看自己的成员记录和仍有直接或组授权的空间。平台管理角色本身不授予跨组织目录访问权。当前版本只接受同一 issuer 下与原目录 ID 一致的 sub，不自动匹配邮箱、用户名或同名外部账号。
+
+在一次性测试库用 Standalone 初始化混合存储，加载 `fixture.sql` 并运行 `up.sql`。从仓库根目录设置 AGW_TEST_DIRECTORY_URL 指向这个测试库后运行：
+
+```sh
+cargo test --locked -p agentgateway --lib -- scoped_directory_page
+go test ./controller/pkg/enterprise -run TestScopedDirectory
+```
