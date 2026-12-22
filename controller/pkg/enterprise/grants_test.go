@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 )
@@ -80,6 +81,12 @@ func TestPolicyConjunction(t *testing.T) {
 
 func contractCluster(t *testing.T) dynamic.Interface {
 	t.Helper()
+	client, _ := contractServer(t)
+	return client
+}
+
+func contractServer(t *testing.T) (dynamic.Interface, *rest.Config) {
+	t.Helper()
 	root := os.Getenv("AGW_CONTRACTS")
 	if root == "" || os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("provide the verified CRDs and envtest binaries")
@@ -101,7 +108,7 @@ func contractCluster(t *testing.T) dynamic.Interface {
 		_, err := kube.CoreV1().Namespaces().Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
 		check(t, err)
 	}
-	return client
+	return client, cfg
 }
 func TestPolicyStatusAndRevocation(t *testing.T) {
 	ctx := t.Context()

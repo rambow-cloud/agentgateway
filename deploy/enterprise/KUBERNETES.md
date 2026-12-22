@@ -346,3 +346,24 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A -o 
 - Writer 或 Admin 将修改后的完整 `value` 对象作为 JSON 请求体，发送 `PUT /api/config/dimensions?dryRun=All` 预检。请求头包含 `If-Match`（读取时的 resourceVersion）及 `X-Requested-With: agentgateway`。确认后去掉查询参数再次发送。内容与 [budgetDimensions.config](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/#custom-dimensions) 相同。
 - 遇到 412 应重新加载并核对差异。删除维度前检查集群内预算、流量角色绑定和管理授权中的引用，引用存在返回 409。限制 watchNamespaces 时无法完整检查引用，API 拒绝删除。引用检查和 ConfigMap 提交是两次不同的操作，避免同时变更依赖资源。
 - 预检覆盖字段、标识符、CEL 语法和 API Server 接纳。保存返回的版本属于 ConfigMap。请另外核对代理日志和实际请求结果，当前接口无法证明代理已经采用该版本。Helm 升级前须将更改同步到 values 文件。
+
+## 集群流量角色的状态检查
+
+[流量角色](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/authorization/role-based/about/#status)使用集群级 EnterpriseAgentgatewayRoleBinding。新装 Chart 已包含定义，已有集群按[契约检查](contracts/README.md)核对并补装缺少的 CRD。确认集群上没有其他控制器在维护同一资源的 Accepted 状态。将下面的 NS 设为维度 ConfigMap 所在的控制面 Namespace。
+
+```sh
+NS=agw-system
+kubectl wait --for=condition=Established crd/enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io --timeout=60s
+kubectl -n "$NS" get configmap agentgateway-enterprise-budget-dimensions
+sed -e "s|agentgateway-enterprise:local|$REGISTRY/agentgateway-enterprise:$TAG|" -e "s/namespace: agw-system/namespace: $NS/g" deploy/enterprise/role-controller.yaml | kubectl apply -f -
+kubectl -n "$NS" rollout status deployment/agw-role-controller
+kubectl get enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io -o json | jq '.items[] | {name:.metadata.name, generation:.metadata.generation, conditions:.status.conditions}'
+```
+
+每个集群只安装一份[角色控制器](role-controller.yaml)。它监听流量角色和指定的维度 ConfigMap，仅能写入流量角色的 status，无 Secret 权限。比较 Accepted 的 observedGeneration 和资源 generation。Valid 表示全部主体有效，PartiallyValid 时检查 message 中的主体下标。UnknownDimension 表示没有可用主体，请核对维度名。InvalidSubject 表示主体缺少维度或值列表。DimensionsConfigInvalid 时检查 dimensions.yaml 和 CEL 语法。修复后会自动重新检查。
+
+此检查覆盖主体与维度配置的引用关系。代理授权还需验证角色下发、调用方身份和绑定的策略。卸载检查器可运行以下命令。保留的状态将停止刷新。
+
+```sh
+sed "s/namespace: agw-system/namespace: $NS/g" deploy/enterprise/role-controller.yaml | kubectl delete -f -
+```

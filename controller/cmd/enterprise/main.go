@@ -28,15 +28,16 @@ func main() {
 	costs := flag.Bool("cost-management", false, "enable budgets and virtual keys in the UI")
 	playground := flag.String("playground-origin", "", "public HTTPS gateway origin for Playground requests")
 	budgets := flag.Bool("budget-controller", false, "watch native budget attachments across namespaces")
+	roles := flag.Bool("role-controller", false, "validate cluster traffic roles against the control plane dimensions")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *ns, *audience, *tls, *ui, *playground, *costs, *budgets); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *ns, *audience, *tls, *ui, *playground, *costs, *budgets, *roles); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("enterprise operator stopped", "error", err)
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, budgets bool) error {
+func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, budgets, roles bool) error {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return err
@@ -51,6 +52,12 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, b
 		return err
 	}
 	operator := enterprise.Operator{Client: client, Namespace: ns}
+	if roles {
+		if ui != "" || budgets {
+			return errors.New("traffic role controller requires its own service account")
+		}
+		return operator.RunRoleController(ctx)
+	}
 	if budgets {
 		if ui != "" {
 			return errors.New("budget controller requires its own service account")
