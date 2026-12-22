@@ -486,7 +486,7 @@ func convertAgentgatewayModel(ctx RouteContext, model *agentgateway.Agentgateway
 	}
 	route.AiPolicy = aiPolicy
 	if model.Spec.Policies != nil && model.Spec.Policies.Authorization != nil {
-		authorization, err := plugins.TranslateAuthorization(model.Spec.Policies.Authorization)
+		authorization, err := ctx.Collections.ModelAuthorization(ctx.Krt, model)
 		if err != nil {
 			return nil, err
 		}
@@ -730,7 +730,7 @@ func translateFailoverTarget(
 		return nil, nil, err
 	}
 	if refModel.Spec.Policies != nil && refModel.Spec.Policies.Authorization != nil {
-		authorization, err := plugins.TranslateAuthorization(refModel.Spec.Policies.Authorization)
+		authorization, err := ctx.Collections.ModelAuthorization(ctx.Krt, refModel)
 		if err != nil {
 			return nil, nil, err
 		}

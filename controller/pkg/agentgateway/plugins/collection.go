@@ -35,6 +35,7 @@ import (
 )
 
 type AgwCollections struct {
+	trafficRoles         roleLookup
 	EnterpriseModels     krt.Collection[*nativeObject]
 	EnterpriseParameters kclient.Informer[*nativeObject]
 	BudgetRLS            *BudgetRLS

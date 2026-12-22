@@ -173,7 +173,22 @@ kubectl -n red patch enterpriseagentgatewaypolicies.enterprise.agentgateway.dev 
 
 契约测试会比对 Helm 安装对象的全部字段，并通过 API Server 试提交示例以及两份无效配置。此测试只验证准入。模型是否能解析、预算超限后选择哪个目标，需要另行验证运行时请求。
 
-先安装上述 CRD，再安装或升级控制器。Helm 在 API 发现中检测到该类型后才授予控制器权限并启用监听。先升级代理以支持 Auto，再发布模型。检查 `kubectl -n agentgateway-system get enterpriseagentgatewaymodel adaptive -o yaml`，确认受管监听器的 `ResolvedRefs` 为 True 且代数与资源一致。模型中暂不支持的企业策略及依赖角色绑定的 `ent.has_role` 表达式会阻止路由。角色绑定检查目前接在流量策略上。
+先安装上述 CRD，再安装或升级控制器。Helm 在 API 发现中检测到该类型后才授予控制器权限并启用监听。先升级代理以支持 Auto，再发布模型。检查 `kubectl -n agentgateway-system get enterpriseagentgatewaymodel adaptive -o yaml`，确认受管监听器的 `ResolvedRefs` 为 True 且代数与资源一致。模型中暂不支持的企业策略会阻止路由。
+
+按[官方模型授权](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/models/about/#enterprise-model-policies)在 `EnterpriseAgentgatewayModel.spec.policies.authorization` 下配置角色。先[开启流量角色](../KUBERNETES.md)并部署绑定及维度。以下片段可与现有模型的 `policies.auth` 并列使用。
+
+```yaml
+spec:
+  policies:
+    authorization:
+      action: Require
+      roles:
+        anyOf: [ai-user]
+      policy:
+        matchExpressions: ["request.method == 'POST'"]
+```
+
+直连路由与故障切换目标分别携带该模型自己的绑定。角色监听未启用时，引用角色的模型无法发布为可调用路由或可用的故障切换目标。授权表达式中的 `ent.has_role` 同样依赖角色监听。绑定删除后，无其他绑定授予该角色的请求将无法通过以上 Require。
 
 从仓库根目录执行以下命令验证控制器翻译及真实代理。后一个测试使用独立的空 PostgreSQL 库、测试 xDS 服务和本地模拟推理端点，环境变量 `AGW_TEST_TENANT_DATABASE_URL` 必须指向可丢弃的库。
 

@@ -3,15 +3,19 @@ package plugins
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 
 	"github.com/google/cel-go/common/ast"
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/kubetypes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 
+	"github.com/agentgateway/agentgateway/api"
 	"github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 )
 
@@ -43,7 +47,26 @@ func ProjectModel(raw *nativeObject) (*agentgateway.AgentgatewayModel, *AutoRout
 			Auto *AutoRouting `json:"auto"`
 		} `json:"virtualModel"`
 	}
-	data, err := json.Marshal(raw.Object["spec"])
+	source, _, err := unstructured.NestedMap(raw.Object, "spec")
+	if err != nil {
+		return m, nil, false
+	}
+	if auth, ok, err := unstructured.NestedMap(source, "policies", "authorization"); err != nil {
+		return m, nil, false
+	} else if ok {
+		if roles, found, err := unstructured.NestedMap(auth, "roles"); err != nil {
+			return m, nil, false
+		} else if found {
+			names, _, err := unstructured.NestedStringSlice(roles, "anyOf")
+			if err != nil || len(roles) != 1 || len(names) == 0 {
+				return m, nil, false
+			}
+			refs := roleReferences{names: sets.New[string]()}
+			refs.project(auth)
+			_ = unstructured.SetNestedMap(source, auth, "policies", "authorization")
+		}
+	}
+	data, err := json.Marshal(source)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err != nil || dec.Decode(&spec) != nil {
@@ -51,21 +74,6 @@ func ProjectModel(raw *nativeObject) (*agentgateway.AgentgatewayModel, *AutoRout
 		return m, nil, false
 	}
 	m.Spec = spec.AgentgatewayModelSpec
-	// Only traffic-policy authorization receives a role-binding snapshot.
-	// A model Deny expression evaluated without one could silently allow.
-	if policies := m.Spec.Policies; policies != nil && policies.Authorization != nil {
-		for _, expr := range policies.Authorization.Policy.MatchExpressions {
-			parsed, issues := celEnv.Parse(string(expr))
-			if issues.Err() != nil {
-				return m, nil, false
-			}
-			needsRoles := false
-			ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(func(node ast.Expr) { needsRoles = needsRoles || roleCall(node) }))
-			if needsRoles {
-				return m, nil, false
-			}
-		}
-	}
 	if spec.Virtual == nil {
 		return m, nil, m.Spec.Provider != nil
 	}
@@ -93,4 +101,29 @@ func (c *AgwCollections) watchEnterpriseModels(filter kclient.Filter) {
 		return &model
 	}, opts.ToOptions("models/EnterpriseAgentgatewayModels")...)
 	c.ModelSources = map[schema.GroupKind]ModelSource{EnterpriseModelGVK.GroupKind(): {GVK: EnterpriseModelGVK, Models: projected}}
+}
+
+// Resolve roles in the translating collection, so changes to bindings or dimensions
+// regenerate both direct model routes and embedded failover providers.
+func (c *AgwCollections) ModelAuthorization(ctx krt.HandlerContext, m *agentgateway.AgentgatewayModel) (*api.TrafficPolicySpec_RBAC, error) {
+	auth := m.Spec.Policies.Authorization
+	out, err := TranslateAuthorization(auth)
+	if err != nil || m.GroupVersionKind() != EnterpriseModelGVK {
+		return out, err
+	}
+	refs := roleReferences{names: sets.New[string]()}
+	for _, expr := range auth.Policy.MatchExpressions {
+		parsed, issues := celEnv.Parse(string(expr))
+		if issues.Err() != nil {
+			return nil, issues.Err()
+		}
+		ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(refs.inspect))
+	}
+	if refs.dynamic || len(refs.names) > 0 {
+		if c == nil || c.trafficRoles == nil {
+			return nil, fmt.Errorf("enterprise model authorization requires traffic roles")
+		}
+		out.RoleBindings = c.trafficRoles(ctx, refs)
+	}
+	return out, nil
 }
