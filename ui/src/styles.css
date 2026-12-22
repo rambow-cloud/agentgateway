@@ -7606,6 +7606,13 @@ textarea {
 	transform: rotate(45deg);
 }
 
+.ant-btn.inventory-name {
+	color: var(--text);
+	font-weight: 600;
+	height: auto;
+	padding: 0;
+}
+
 .inventory-counts,
 .traffic-totals {
 	display: grid;

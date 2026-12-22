@@ -174,11 +174,12 @@ func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namesp
 				continue
 			}
 			row := projectInventory(kind, obj)
+			row["namespace"], row["cluster"] = obj.GetNamespace(), "mgmt-cluster"
 			if a.Identity != nil {
-				row["namespace"], row["cluster"] = obj.GetNamespace(), a.Identity.cluster
-				row["apiVersion"], row["resourceKind"] = obj.GetAPIVersion(), obj.GetKind()
-				row["uid"] = string(obj.GetUID())
+				row["cluster"] = a.Identity.cluster
 			}
+			row["apiVersion"], row["resourceKind"] = obj.GetAPIVersion(), obj.GetKind()
+			row["uid"] = string(obj.GetUID())
 			rows = append(rows, row)
 		}
 	}

@@ -84,6 +84,18 @@ async function run() {
 			if (folder === "kubernetes" && label === "Models")
 				await expect(row("internal-mini")).toBeVisible();
 			await snap(folder + "/" + label.toLowerCase());
+			if (label === "Routes") {
+				await expect(
+					page.getByRole("combobox", { name: "Namespace", exact: true }),
+				).toHaveCount(folder === "standalone" ? 0 : 1);
+				await by("button", "chat").click();
+				await expect(page).toHaveURL(/resource=/);
+				await page.reload();
+				await expect(by("heading", "chat")).toBeVisible();
+				await snap(folder + "/route-details");
+				await click("Back to list");
+				await expect(by("button", "chat")).toBeVisible();
+			}
 		}
 		for (const [label, title] of [
 			["Policies", "Policies"],

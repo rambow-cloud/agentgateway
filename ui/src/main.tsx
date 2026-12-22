@@ -101,6 +101,14 @@ const dumpPoliciesRoute = createRoute({
 const inventoryRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/inventory/$collection',
+	validateSearch: (
+		params: Record<string, unknown>
+	): Partial<Record<'cluster' | 'namespace' | 'resource' | 'q', string>> =>
+		Object.fromEntries(
+			Object.entries(params).filter(
+				([k, v]) => ['cluster', 'namespace', 'resource', 'q'].includes(k) && typeof v === 'string'
+			)
+		),
 	component: InventoryPage
 });
 

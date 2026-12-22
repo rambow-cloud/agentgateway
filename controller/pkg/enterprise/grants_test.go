@@ -250,6 +250,18 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	if rows := query("team-b", 200); len(rows) != 1 || rows[0]["uid"] != ids["team-b"] {
 		t.Fatal(rows)
 	}
+	if os.Getenv("AGW_TEST_BROWSER") == "1" {
+		issuer, id := testIdentity(t)
+		id.fine, id.cluster, id.namespaces = true, api.Identity.cluster, api.Identity.namespaces
+		copy := api
+		copy.Identity = id
+		site := func(group string) string {
+			return bearerUI(t, copy, issuer.sign(fields{"preferred_username": "alice", "Groups": []string{group, "admins"}}))
+		}
+		if output, err := exec.CommandContext(ctx, "node", "route-access.cjs", site("team-a"), site("team-b")).CombinedOutput(); err != nil {
+			t.Fatalf("route filters: %v %s", err, output)
+		}
+	}
 	stop()
 	api.Identity.namespaces = []string{op.Namespace, "team-a"}
 	query("team-b", 403)
