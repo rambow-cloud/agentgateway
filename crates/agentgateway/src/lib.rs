@@ -904,6 +904,8 @@ type ReloadWaiters = Vec<tokio::sync::oneshot::Sender<Result<(), String>>>;
 /// config writes waiting for the next local reload to complete.
 #[derive(Debug, Default)]
 pub struct ConfigReloadStatus {
+	// Shared by admin and UI listeners. Hold from file read through validation and persistence.
+	file_write: tokio::sync::Mutex<()>,
 	waiters: tokio::sync::Mutex<ReloadWaiters>,
 	state: std::sync::RwLock<ConfigReloadState>,
 }
