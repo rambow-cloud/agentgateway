@@ -142,6 +142,23 @@ class OIDC(unittest.TestCase):
         self.assertIn({"name": "AGW_DIRECTORY_URL", **secret}, pod["containers"][0]["env"])
         self.assertNotIn("AGW_DIRECTORY_URL", str(resource(docs, "Deployment", "test-access")))
 
+    def test_dimension_permissions(self):
+        base = ["-f", HERE / "oidc.yaml", "--namespace", "console", "--set", "ui.controller.namespace=ctrl"]
+        for writes in ("true", "false"):
+            docs = render(*base, "--set", "ui.features.costManagement=true,ui.features.costManagementWrites="+writes)
+            role = resource(docs, "Role", "console-test-dimensions")
+            self.assertEqual(role["metadata"]["namespace"], "ctrl")
+            self.assertEqual(role["rules"], [{"apiGroups": [""], "resources": ["configmaps"],
+                "resourceNames": ["agentgateway-enterprise-budget-dimensions"],
+                "verbs": ["get","update"] if writes=="true" else ["get"]}])
+            binding = resource(docs, "RoleBinding", "console-test-dimensions")
+            self.assertEqual(binding["subjects"], [{"kind":"ServiceAccount", "name":"test-ui", "namespace":"console"}])
+            env = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]["containers"][0]["env"]
+            self.assertIn({"name":"AGENTGATEWAY_NAMESPACE","value":"ctrl"},env)
+            self.assertIn({"name":"RELEASE_NAMESPACE","value":"console"},env)
+        docs = render(*base, "--set", "ui.features.costManagement=false")
+        self.assertFalse(any(d["metadata"]["name"] == "console-test-dimensions" for d in docs))
+
     def test_budget_discovery_permissions(self):
         for enabled, writes in ((False, True), (True, False), (True, True)):
             docs = render("-f", HERE / "oidc.yaml", "--set",

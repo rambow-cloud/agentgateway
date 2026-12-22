@@ -1,0 +1,29 @@
+{{- $ui := .Values.ui -}}
+{{- if and $ui.enabled $ui.oidc.issuer ($ui.features).costManagement -}}
+{{- $name := printf "%s-%s-dimensions" .Release.Namespace .Release.Name -}}
+{{- $ns := default .Release.Namespace ($ui.controller | default dict).namespace -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["agentgateway-enterprise-budget-dimensions"]
+  verbs: ["get"{{ if $ui.features.costManagementWrites }},"update"{{ end }}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ .Release.Name }}-ui
+  namespace: {{ .Release.Namespace }}
+{{- end }}

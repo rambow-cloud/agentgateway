@@ -54,6 +54,11 @@ rules:
   verbs: ["list"]
   {{- end }}
 {{- end }}
+{{- if and ($ui.features).costManagement $ui.features.costManagementWrites (not $scope) }}
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewayrolebindings"{{ if ne $ui.rbac.mode "fine-grained" }},"enterpriseagentgatewayrbacpolicies"{{ end }}]
+  verbs: ["list"]
+{{- end }}
 {{- if eq $ui.rbac.mode "fine-grained" }}
 - apiGroups: ["enterpriseagentgateway.solo.io"]
   resources: ["enterpriseagentgatewayrbacpolicies"]

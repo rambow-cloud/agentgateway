@@ -180,6 +180,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.playground(ctx, w, r, allowed)
 		return
 	}
+	if r.URL.Path == "/api/config/dimensions" {
+		a.dimensionConfig(ctx, w, r)
+		return
+	}
 	if name, found := strings.CutPrefix(r.URL.Path, "/api/config/resources/llm.budget/"); found {
 		a.writeBudget(ctx, w, r, name)
 		return
