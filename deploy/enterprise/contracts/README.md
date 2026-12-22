@@ -10,7 +10,7 @@ python3 -m unittest discover -s deploy/enterprise/contracts
 go test -v -count=1 ./deploy/enterprise/contracts
 ```
 
-如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或十二种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
+如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或17 种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
 
 - 原始 values.yaml 按 Chart 路径保存，包含 UI 子 Chart。仅渲染测试文件里的占位值，无真实凭据。主 Chart 各场景都引用外部授权 Secret，未启动商业版或安装控制器。
 - kubernetes 和 standalone 保存默认清单。kubernetes-oidc 使用[双客户端](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/generic-oidc/)及 [Postgres 预算配置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/)并开启成本管理。standalone-oidc 挂载[独立 UI 配置](https://docs.solo.io/agentgateway/standalone/latest/documentation/setup/ui/secure-ui/)。JSON 保留挂载、环境变量和配置内容，Secret 的 data、stringData 仅保留键。禁止将生产输入放进样例。
@@ -20,10 +20,36 @@ go test -v -count=1 ./deploy/enterprise/contracts
 
 默认运行只验证上游基线。对照本地候选时，在生成新目录的命令后追加以下参数，首个差异路径会显示在错误消息中。
 
-- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。十一种默认资源必须齐全且唯一。可选的 EnterpriseIdentityConfig 一旦出现就校验完整 spec。启用连接器时追加 `--identity` 要求第十二种也齐全。旧的 enterprise.agentgateway.dev 组会失败。
+- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。16 种默认资源必须齐全且唯一，额外 CRD 会报错。可选的 EnterpriseIdentityConfig 一旦出现就校验完整 spec。启用连接器时追加 `--identity` 要求第 17 种也齐全。旧的 enterprise.agentgateway.dev 组会失败。
 - `--render kubernetes-oidc candidate.yaml` 输入等价的完整 Helm 清单。使用相同 release enterprise-agentgateway、Namespace agentgateway-system 与样例覆盖，顺序也参与对照。Secret 值不参与比较。
 
 验证器不写入现有集群，不会迁移或接管已安装的资源。删除本次创建的本地基准目录即可清理。
+
+### 在新集群安装官方 CRD
+
+下列流程仅用于尚未安装这些 CRD 的新集群。需要集群管理员权限。先完成上方的校验，再从相同的缓存读取锁定的上游包。默认模式渲染 16 种资源，包括 EnterpriseAgentgatewayBackend、EnterpriseAgentgatewayRBACPolicy、EnterpriseAgentgatewayExternalSecret、AgentgatewayParameters、AuthConfig、WAFPolicy 和 EnterpriseListenerSet。按[官方身份服务文档](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/identity-service/setup/)启用 Identity Service 时，把下方 `identity` 改为 `true`，增加 EnterpriseIdentityConfig。
+
+```bash
+set -euo pipefail
+identity=false
+cache="$HOME/.cache/agw-contracts"
+chart="$cache/enterprise-agentgateway-crds-v2026.12.2.tgz"
+work=$(mktemp -d)
+kubectl config current-context
+helm template agw-crds "$chart" -n agw-system --set installIdentityConfigCRD="$identity" >"$work/crds.yaml"
+verify_args=()
+if [[ "$identity" == true ]]; then verify_args+=(--identity); fi
+python3 deploy/enterprise/contracts/verify.py "$work/reference" --cache "$cache" \
+  --compare "$work/crds.yaml" "${verify_args[@]}"
+kubectl create --dry-run=server -f "$work/crds.yaml" >/dev/null
+helm install agw-crds "$chart" -n agw-system --create-namespace \
+  --set installIdentityConfigCRD="$identity" --wait
+kubectl wait --for=condition=Established --timeout=120s -f "$work/crds.yaml"
+```
+
+这是[集群部署](../KUBERNETES.md)中 `helm upgrade --install agw-crds` 的替换步骤。不要叠加安装本地同名 Chart。本地开源 Chart 和上游 Chart 共用部分 GVK，即使只有字段说明变化，完整 spec 对照也会报告差异。后面的本仓控制器与管理服务仍按部署文档安装。为兼容旧版，管理服务 Chart 还包含 `enterprise.agentgateway.dev` 资源，这些额外的项目资源不计入官方集合。不要将 Gateway API、旧版或其他 Chart 的 CRD 拼到对照文件。
+
+上游定义一致只能证明 API Server 可以识别相同结构。各资源的运行支持、外部服务与开关仍须分别核实。未部署对应控制器时，创建成功不代表策略已执行。升级前导出已安装的 CRD 与实例，核对存储版本、转换和所有权。在隔离环境重放旧数据。验证失败应停止升级并保留旧控制器和原资源，不要通过删除 CRD 或强制接管来回滚。
 
 ## 验证集群级流量角色
 

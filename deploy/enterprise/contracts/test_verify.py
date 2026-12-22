@@ -23,6 +23,17 @@ class Contracts(unittest.TestCase):
                          and d["metadata"]["name"] == expected["metadata"]["name"]]
             self.assertIsNone(first_diff([expected], installed, kind))
 
+    def test_full_chart(self):
+        self.assertEqual(17, len(self.crds))
+        for kind in ("EnterpriseAgentgatewayExternalSecret", "AgentgatewayParameters",
+                     "AuthConfig", "WAFPolicy", "EnterpriseListenerSet"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "Missing CRDs.*" + kind):
+                compare(obj for name, obj in self.crds.items() if name != kind)
+        extra = {"kind": "CustomResourceDefinition", "metadata": {"name": "extras.example.org"},
+                 "spec": {"names": {"kind": "Extra"}}}
+        with self.assertRaisesRegex(ValueError, "Unexpected CRD: Extra"):
+            compare([*self.crds.values(), extra])
+
     def test_identity(self):
         required = dict(self.crds)
         obj = required.pop("EnterpriseIdentityConfig")
