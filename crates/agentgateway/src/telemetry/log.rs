@@ -1725,9 +1725,14 @@ impl Drop for DropOnLog {
 			if let Some(llm_response) = llm_response.as_mut() {
 				llm_response.set_token_timing(log.start.as_instant(), end_time.as_instant());
 			}
+			let mut charges = Vec::new();
 			if let Some(llm_response) = llm_response.as_ref() {
-				for settlement in std::mem::take(&mut log.budget_settlements) {
-					settlement.settle(llm_response);
+				for settlement in log.budget_settlements.drain(..) {
+					if log.otel_logger.is_some() {
+						charges.extend(settlement.record(llm_response));
+					} else {
+						settlement.settle(llm_response);
+					}
 				}
 			}
 
@@ -2476,6 +2481,14 @@ impl Drop for DropOnLog {
 					.collect_vec();
 				semconv::apply_otel_attributes(otel_names, &mut additions);
 				otlp_kv.extend(additions);
+				// Never allow custom CEL fields to masquerade as settlement records.
+				const CHARGES: &str = "agw.ai.budgets.charges";
+				otlp_kv.retain(|(k, _)| *k != CHARGES);
+				let encoded;
+				if !charges.is_empty() && !cel_exec.otlp_fields.has_otel(CHARGES) {
+					encoded = serde_json::to_string(&charges).expect("serializable budget charges");
+					otlp_kv.push((CHARGES, Some(encoded.as_str().into())));
+				}
 				otel.emit(level, "request", &otlp_kv);
 			}
 
