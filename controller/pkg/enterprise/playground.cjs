@@ -89,6 +89,22 @@ async function run() {
 				await expect(page.getByText("Request cancelled.")).toBeVisible();
 				await expect(page.getByText("First", { exact: true })).toHaveCount(0);
 				await snap("cancel");
+				if (mode === "kubernetes") {
+					await page.route("**/api/runtime", async (route) => {
+						const original = await route.fetch();
+						const json = await original.json();
+						json.ui.clientSetup.llm.baseUrl = "https://replacement.invalid";
+						await route.fulfill({ json });
+					});
+					await page.evaluate(() =>
+						document.dispatchEvent(new Event("visibilitychange")),
+					);
+					await expect(
+						page.getByPlaceholder("Optional Bearer token"),
+					).toHaveValue("", { timeout: 13000 });
+					await expect(endpoint).toHaveValue("https://replacement.invalid");
+					await expect(page.getByText("Request cancelled.")).toHaveCount(0);
+				}
 			} catch (err) {
 				console.error(mode, await page.locator("body").innerText());
 				throw err;

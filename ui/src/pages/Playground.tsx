@@ -131,7 +131,11 @@ export function PlaygroundPage() {
 				</StatusBanner>
 			</div>
 		);
-	return <PlaygroundContent key={runtime.data?.user?.subject} />;
+	return (
+		<PlaygroundContent
+			key={JSON.stringify([llmGatewayOrigin(runtime.data), mcpGatewayUrl(runtime.data)])}
+		/>
+	);
 }
 function PlaygroundContent() {
 	const {
@@ -346,18 +350,21 @@ function PlaygroundContent() {
 		if (mcpServerCount === 0 && mcpEnabled) setMcpEnabled(false);
 	}, [mcpEnabled, mcpServerCount]);
 
-	async function loadMcpTools() {
+	async function loadMcpTools(signal: AbortSignal) {
 		let sessionId = await initializeMcpSession(
 			derivedMcpBaseUrl,
 			'agentgateway-ui-llm-playground',
 			mcpSessionId,
-			mcpAuth
+			mcpAuth,
+			signal
 		);
+		signal.throwIfAborted();
 		setMcpSessionId(sessionId);
 		const response = await sendMcpJsonRpc({
 			baseUrl: derivedMcpBaseUrl,
 			sessionId,
 			auth: mcpAuth,
+			signal,
 			body: {
 				jsonrpc: '2.0',
 				id: nextRpcId(),
@@ -365,6 +372,7 @@ function PlaygroundContent() {
 				params: {}
 			}
 		});
+		signal.throwIfAborted();
 		if (response.sessionId) {
 			sessionId = response.sessionId;
 			setMcpSessionId(response.sessionId);
@@ -394,7 +402,10 @@ function PlaygroundContent() {
 		displayRequestModel,
 		selectedKeyValue,
 		usingSession,
-		runtime.data?.user?.subject
+		derivedMcpBaseUrl,
+		mcpToken,
+		usingMcpSession,
+		mcpEnabled
 	]);
 	async function send() {
 		const userMessage = prompt.trim();
@@ -431,7 +442,7 @@ function PlaygroundContent() {
 					{ label: 'Sending chat completion', state: 'pending' },
 					{ label: 'Waiting for model response', state: 'pending' }
 				]);
-				const loaded = await loadMcpTools();
+				const loaded = await loadMcpTools(signal);
 				signal.throwIfAborted();
 				availableMcpTools = loaded.tools;
 				activeMcpSessionId = loaded.sessionId;
@@ -521,7 +532,8 @@ function PlaygroundContent() {
 					derivedMcpBaseUrl,
 					activeMcpSessionId,
 					mcpAuth,
-					setMcpSessionId
+					setMcpSessionId,
+					signal
 				);
 				signal.throwIfAborted();
 				activeMcpSessionId = executionResult.sessionId;
@@ -864,9 +876,7 @@ function PlaygroundContent() {
 						>
 							Send request
 						</Button>
-						{loading && !mcpEnabled && (
-							<Button onClick={() => request.current?.abort()}>Cancel</Button>
-						)}
+						{loading && <Button onClick={() => request.current?.abort()}>Cancel</Button>}
 						<Button
 							disabled={loading || messages.length === 0}
 							onClick={() => {
@@ -1184,12 +1194,20 @@ async function executeToolCalls(
 	baseUrl: string,
 	sessionId: string,
 	mcpAuth: McpAuth,
-	setSessionId: (value: string) => void
+	setSessionId: (value: string) => void,
+	signal: AbortSignal
 ) {
 	const executions: ToolExecution[] = [];
 	let activeSessionId =
 		sessionId ||
-		(await initializeMcpSession(baseUrl, 'agentgateway-ui-llm-playground', sessionId, mcpAuth));
+		(await initializeMcpSession(
+			baseUrl,
+			'agentgateway-ui-llm-playground',
+			sessionId,
+			mcpAuth,
+			signal
+		));
+	signal.throwIfAborted();
 	setSessionId(activeSessionId);
 	for (const call of calls) {
 		const functionName = call.function?.name ?? '';
@@ -1201,6 +1219,7 @@ async function executeToolCalls(
 			baseUrl,
 			sessionId: activeSessionId,
 			auth: mcpAuth,
+			signal,
 			body: {
 				jsonrpc: '2.0',
 				id: nextRpcId(),
@@ -1211,6 +1230,7 @@ async function executeToolCalls(
 				}
 			}
 		});
+		signal.throwIfAborted();
 		if (response.sessionId) {
 			activeSessionId = response.sessionId;
 			setSessionId(response.sessionId);

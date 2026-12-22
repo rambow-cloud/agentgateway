@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { sendChatCompletion } from '#api/playgroundApi.ts';
+import { sendChatCompletion, sendMcpJsonRpc } from '#api/playgroundApi.ts';
 
 const options = {
 	baseUrl: 'https://gateway.example.test/',
@@ -70,4 +70,28 @@ test('non-streaming providers remain usable and cancellation propagates', async 
 		const signal = AbortSignal.abort(new DOMException('stopped', name));
 		await assert.rejects(sendChatCompletion({ ...options, signal }), { name });
 	}
+});
+
+test('aborting an MCP call stops the fetch and prevents follow-up calls', async t => {
+	const controller = new AbortController();
+	let count = 0;
+	t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+		count++;
+		assert.equal(init.signal, controller.signal);
+		return new Promise((_, reject) =>
+			controller.signal.addEventListener('abort', () => reject(controller.signal.reason))
+		);
+	});
+	const send = () =>
+		sendMcpJsonRpc({
+			baseUrl: options.baseUrl,
+			auth: 'none',
+			signal: controller.signal,
+			body: { method: 'tools/list' }
+		});
+	const pending = send();
+	controller.abort();
+	await assert.rejects(pending, { name: 'AbortError' });
+	await assert.rejects(send(), { name: 'AbortError' });
+	assert.equal(count, 1);
 });

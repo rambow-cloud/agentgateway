@@ -108,6 +108,7 @@ export async function sendMcpJsonRpc(args: {
 	baseUrl: string;
 	sessionId?: string;
 	auth: McpAuth;
+	signal?: AbortSignal;
 	body: unknown;
 }) {
 	const headers: Record<string, string> = {
@@ -119,13 +120,17 @@ export async function sendMcpJsonRpc(args: {
 		headers.Authorization = `Bearer ${args.auth.bearerToken.trim()}`;
 	let response: Response;
 	try {
+		args.signal?.throwIfAborted();
 		response = await fetch(args.baseUrl, {
+			signal: args.signal,
+			redirect: 'error',
 			method: 'POST',
 			credentials: args.auth === 'session' ? 'same-origin' : 'omit',
 			headers,
 			body: JSON.stringify(args.body)
 		});
 	} catch (err) {
+		args.signal?.throwIfAborted();
 		throw new Error(playgroundFetchErrorMessage(args.baseUrl, err));
 	}
 	const text = await response.text();
