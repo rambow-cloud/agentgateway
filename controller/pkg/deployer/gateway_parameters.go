@@ -91,10 +91,6 @@ func (gp *GatewayParameters) GetAgentgatewayParametersClient() kclient.Client[*a
 	return nil
 }
 
-func (gp *GatewayParameters) ControlPlaneNamespace() string {
-	return gp.inputs.ControlPlane.ControlPlaneNs
-}
-
 func (gp *GatewayParameters) GetValues(ctx context.Context, obj common.KubeObject) (map[string]any, error) {
 	generator, err := gp.getHelmValuesGenerator(obj)
 	if err != nil {

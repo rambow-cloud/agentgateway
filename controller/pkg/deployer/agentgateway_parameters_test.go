@@ -3,7 +3,9 @@ package deployer
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -549,7 +551,7 @@ func TestAgentgatewayParametersApplier_ApplyOverlaysToObjects_NilParams(t *testi
 
 // TestGetObjsToDeploy_MergesSupportResourceOverlays verifies GatewayClass and Gateway overlays are
 // merged into one support resource per kind, with Gateway overlays taking precedence.
-func testGatewayDeployer(t *testing.T, cms krt.Collection[*corev1.ConfigMap], objects ...common.KubeObject) *Deployer {
+func testGatewayDeployer(t *testing.T, objects ...common.KubeObject) (*Deployer, *dimensionSource) {
 	t.Helper()
 	fakeClient := fake.NewClient(t, objects...)
 	inputs := &Inputs{
@@ -568,7 +570,7 @@ func testGatewayDeployer(t *testing.T, cms krt.Collection[*corev1.ConfigMap], ob
 		AgentgatewayClassName:      wellknown.DefaultAgwClassName,
 		AgentgatewayControllerName: wellknown.DefaultAgwControllerName,
 		AgwCollections: &agwplugins.AgwCollections{
-			ConfigMaps:          cms,
+
 			ControllerName:      wellknown.DefaultAgwControllerName,
 			GatewaysForDeployer: krt.NewStaticCollection[collections.GatewayForDeployer](nil, nil),
 		},
@@ -587,7 +589,7 @@ func testGatewayDeployer(t *testing.T, cms krt.Collection[*corev1.ConfigMap], ob
 	)
 	require.NoError(t, err)
 
-	return deployer
+	return deployer, gp.agwHelmValuesGenerator.dimensions
 }
 
 func TestBudgetDimensions(t *testing.T) {
@@ -602,14 +604,25 @@ func TestBudgetDimensions(t *testing.T) {
 	gwc := &gwv1.GatewayClass{Name: wellknown.DefaultAgwClassName, Spec: gwv1.GatewayClassSpec{ControllerName: gwv1.GatewayController(wellknown.DefaultAgwControllerName)}}
 	params := &agentgateway.AgentgatewayParameters{Name: "override", Namespace: gw.Namespace}
 	params.Spec.RawConfig = &apiextensionsv1.JSON{Raw: []byte(`{"config":{"standardAttributes":{"user":"jwt.email","team":"jwt.team"}}}`)}
-	cms := krt.NewMutableCollection[*corev1.ConfigMap](nil, nil, krt.WithStop(test.NewStop(t)))
-	d := testGatewayDeployer(t, cms.AsCollection(), gw, gwc, params)
-	put := func(namespace, expr string) {
+	other := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: dimensions.Name, Namespace: gw.Namespace},
+		Data:       map[string]string{dimensions.Key: "hierarchy: [{id: user, expression: jwt.other}]"},
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: dimensions.Name, Namespace: ns},
+		Data:       map[string]string{"config.yaml": "config: {}"},
+	}
+	d, source := testGatewayDeployer(t, gw, gwc, params, other, cm)
+	put := func(expr string) {
+		cm = cm.DeepCopy()
 		data := fmt.Sprintf("hierarchy: [{id: user, expression: jwt.sub}]\nattributes: [{id: costCenter, expression: %q}]", expr)
-		cms.UpdateObject(&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: dimensions.Name, Namespace: namespace},
-			Data:       map[string]string{dimensions.Key: data},
-		})
+		cm.Data = map[string]string{dimensions.Key: data}
+		_, err := source.client.Update(cm)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			seen := source.client.Get(dimensions.Name, ns)
+			return seen != nil && seen.Data[dimensions.Key] == data
+		}, time.Second, 10*time.Millisecond)
 	}
 	render := func(want string) string {
 		t.Helper()
@@ -639,16 +652,23 @@ func TestBudgetDimensions(t *testing.T) {
 		require.Equal(t, expected, attrs)
 		return checksum
 	}
-	put(gw.Namespace, "jwt.untrusted")
 	initial := render("")
-	for _, expr := range []string{"jwt.costCenter", `coalesce(jwt.costCenter, request.headers["x-cost-center"])`} {
-		put(ns, expr)
-		require.Equal(t, initial, render(expr))
-	}
-	put(ns, "(")
+	put("(")
 	_, err := d.GetObjsToDeploy(t.Context(), gw)
-	require.ErrorContains(t, err, "invalid CEL")
-	cms.DeleteObject(ns + "/" + dimensions.Name)
+	require.ErrorIs(t, err, ErrResourceUnavailable)
+	put("jwt.costCenter")
+	require.Equal(t, initial, render("jwt.costCenter"))
+	put("(")
+	require.Equal(t, initial, render("jwt.costCenter"))
+	defaults, err := source.current()
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"user": "jwt.sub", "costCenter": "jwt.costCenter"}, defaults)
+	for _, expr := range []string{`coalesce(jwt.costCenter, request.headers["x-cost-center"])`, `"$POD_NAMESPACE"`} {
+		put(expr)
+		require.Equal(t, initial, render(strings.ReplaceAll(expr, "$", "$$")))
+	}
+	require.NoError(t, source.client.Delete(dimensions.Name, ns))
+	require.Eventually(t, func() bool { return source.client.Get(dimensions.Name, ns) == nil }, time.Second, 10*time.Millisecond)
 	require.Equal(t, initial, render(""))
 }
 
@@ -737,7 +757,7 @@ func TestGetObjsToDeploy_MergesSupportResourceOverlays(t *testing.T) {
 		},
 	}
 
-	deployer := testGatewayDeployer(t, nil, gw, gwc, classParams, gwParams)
+	deployer, _ := testGatewayDeployer(t, gw, gwc, classParams, gwParams)
 	objs, err := deployer.GetObjsToDeploy(context.Background(), gw)
 	require.NoError(t, err)
 

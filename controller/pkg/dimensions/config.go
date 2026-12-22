@@ -56,18 +56,21 @@ func (c Config) Expressions() (map[string]any, error) {
 	out := make(map[string]any)
 	for _, d := range slices.Concat(c.Hierarchy, c.Attributes) {
 		id := d.ID
+		key := strings.ReplaceAll(id, "$", "$$")
 		switch {
 		case id == "" || len(id) > 256 || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0:
 			return nil, fmt.Errorf("invalid budget dimension id %q", id)
 		case id == "model" || id == "provider":
 			return nil, fmt.Errorf("built-in budget dimension %s", id)
-		case out[id] != nil:
+		case out[key] != nil:
 			return nil, fmt.Errorf("duplicate budget dimension %s", id)
 		}
 		if _, issues := env.Parse(d.Expression); issues.Err() != nil {
 			return nil, fmt.Errorf("invalid CEL expression for budget dimension %s", id)
 		}
-		out[id] = d.Expression
+		// The proxy expands environment references before parsing YAML.
+		// Escape only the system defaults, never the Gateway's own config.
+		out[key] = strings.ReplaceAll(d.Expression, "$", "$$")
 	}
 	return out, nil
 }

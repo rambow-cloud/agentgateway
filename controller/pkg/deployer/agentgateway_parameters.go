@@ -260,6 +260,7 @@ func (a *AgentgatewayParametersApplier) ApplyOverlaysToObjects(objs []common.Kub
 }
 
 type agentgatewayParametersHelmValuesGenerator struct {
+	dimensions     *dimensionSource
 	agwParamClient kclient.Client[*agentgateway.AgentgatewayParameters]
 	gwClassClient  kclient.Client[*gwv1.GatewayClass]
 	secretClient   kclient.Client[*corev1.Secret]
@@ -275,6 +276,7 @@ func newAgentgatewayParametersHelmValuesGenerator(cli apiclient.Client, inputs *
 		ObjectFilter:  cli.ObjectFilter(),
 	})
 	return &agentgatewayParametersHelmValuesGenerator{
+		dimensions:     watchDimensions(cli, inputs),
 		agwParamClient: kclient.NewFilteredDelayed[*agentgateway.AgentgatewayParameters](cli, wellknown.AgentgatewayParametersGVR, filter),
 		gwClassClient:  kclient.NewFilteredDelayed[*gwv1.GatewayClass](cli, wellknown.GatewayClassGVR, filter),
 		secretClient:   secretClient,
@@ -352,21 +354,17 @@ func (g *agentgatewayParametersHelmValuesGenerator) GetValues(ctx context.Contex
 	if err := JsonConvert(vals, &jsonVals); err != nil {
 		return nil, err
 	}
-	if cms := g.inputs.AgwCollections.ConfigMaps; cms != nil {
-		ns := g.inputs.ControlPlane.ControlPlaneNs
-		if gw.Namespace == ns && gw.Name == dimensions.Name {
+	if g.dimensions != nil {
+		if gw.Namespace == g.dimensions.namespace && gw.Name == dimensions.Name {
 			return nil, fmt.Errorf("gateway conflicts with the budget dimensions ConfigMap")
 		}
-		if cm := cms.GetKey(ns + "/" + dimensions.Name); cm != nil {
-			cfg, err := dimensions.Parse((*cm).Data[dimensions.Key])
-			if err != nil {
-				return nil, err
-			}
-			defaults, err := cfg.Expressions()
-			if err != nil {
-				return nil, err
-			}
-			jsonVals["budgetDimensions"] = defaults
+		defaults, err := g.dimensions.current()
+		if err != nil {
+			return nil, err
+		}
+		if len(defaults) > 0 {
+			// The template merges Gateway overrides into the destination map.
+			jsonVals["budgetDimensions"] = maps.Clone(defaults)
 		}
 	}
 	return jsonVals, nil
@@ -540,8 +538,8 @@ func applyManagedOIDCCookieKeyDefaults(gtw *AgentgatewayHelmGateway, gatewayName
 
 func (g *agentgatewayParametersHelmValuesGenerator) GetCacheSyncHandlers() []cache.InformerSynced {
 	handlers := []cache.InformerSynced{g.agwParamClient.HasSynced, g.gwClassClient.HasSynced, g.secretClient.HasSynced}
-	if g.inputs != nil && g.inputs.AgwCollections != nil && g.inputs.AgwCollections.ConfigMaps != nil {
-		handlers = append(handlers, g.inputs.AgwCollections.ConfigMaps.HasSynced)
+	if g.dimensions != nil {
+		handlers = append(handlers, g.dimensions.client.HasSynced)
 	}
 	if g.inputs != nil && g.inputs.AgwCollections != nil && g.inputs.AgwCollections.MeshConfig != nil {
 		handlers = append(handlers, g.inputs.AgwCollections.MeshConfig.AsCollection().HasSynced)
