@@ -142,3 +142,25 @@ go test -count=1 ./controller/pkg/enterprise -run '^Test(DirectoryGateway|Shared
 重新启用后，目录只接受签发时间 iat 晚于恢复时刻的已验证 JWT。时间按 Unix 整秒计算，恢复同一秒签发的令牌也会被拒绝。请同步 IdP、数据库和网关的时钟，并确认 ID Token 和访问令牌均含整数 iat。旧令牌或缺失 iat 的受影响会话返回 403，用户需重新登录获取新令牌。删除并重新创建相同 sub 也会保留撤销记录。Standalone 浏览器以加密会话中的首次登录签发时间为准，静默续期不会延长该时间。无首次登录时间的旧会话在恢复后需要退出再登录。Bearer 请求以当前令牌的签发时间为准，网关无法撤销 IdP 的刷新令牌。
 
 升级前暂停目录写入并备份。先对已启用 SQL 分页的库重跑 up.sql，按上文授予读取角色新函数权限，再升级全部管理服务和网关，最后恢复写入。旧分页函数无法传递签发时间，对恢复过的用户拒绝读取。旧二进制无法读取已保存 revokedThrough 的目录，回退前需恢复相容的备份并在 IdP 处使旧会话失效。
+
+### IdP 分页对账
+
+对账属于可选目录扩展。IdP 连接器使用已分配给组织的 SCIM 服务身份，直接访问网关的 JWT 管理监听器。连接器自行保管凭据，按不可变的 userName（OIDC sub）提交人员快照。浏览器无需接触 IdP 令牌。首次写入前升级所有实例，旧版本不能读取保存了 sync 的目录。
+
+1. 从身份源获取稳定快照和可信总人数。用服务身份 GET /api/config/access，记录 generation。响应中的 sync 仅向此服务显示所属组织的批次进度。
+2. 使用相同 Bearer 身份 PUT /api/config/access?waitForReload=true，设置 Content-Type 为 application/json、X-Requested-With 为 agentgateway、If-Match 为刚读取的 generation。下面是一批两人的第一页。
+
+```json
+{
+  "action": "stageSync",
+  "value": {
+    "organization":"north", "batch":101, "full":true,
+    "offset":0, "total":2, "complete":false,
+    "users":[{"userName":"u10", "displayName":"Jordan Lee", "active":true}]
+  }
+}
+```
+
+3. 按响应的新 generation 继续提交。第二页使用 offset 1，只有来源确认成功结束且累计人数与 total 相符时才发送 complete 为 true。超时、权限不足、部分返回或快照失效时停止提交，禁止用已读数量改写 total。重试先 GET 当前进度，从 received 续传。相同页可以重发，版本冲突返回 412。人数、快照或模式改变时从 offset 0 开始新批次，batch 为递增正整数。每页 1 至 200 人，单批最多 10000 人。拒绝空扫描。
+4. 平台管理员在 Organizations & access → IdP sync 查看来源、计划变更和冲突。解决冲突后点击 Retry preview，核对撤销范围再确认 Apply batch。批次按版本整体生效。操作期间直接 SCIM 用户写入会令未完成的批次失效，需重新扫描。清除或变更组织的 SCIM 服务身份会清除其批次进度。
+5. full 为 true 时，仅对该组织受管且本次缺失的人员停用组织成员关系。full 为 false 时，仅处理显式提交的状态。普通本地身份不会被接管。该接口不修改邮件、外部标识、组或授权定义。人员停用会移除该组织中的组成员关系和工作空间授权，并撤销关联的数据库密钥。外部 IdP 会话和集群凭据应单独处理。数据库历史包含已提交的人员信息，需要按目录数据控制访问和备份。

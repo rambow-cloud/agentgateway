@@ -483,6 +483,51 @@ ui:
         }
         request(port, user_url, "DELETE", status=204, **service)
         request(port, group_url, "DELETE", status=204, **service)
+        # A failed page never grants or withdraws access. Resume with the
+        # original offset, total and batch number on a fresh directory revision.
+        def page(batch, offset, total, subject, full=True):
+            return dict(
+                organization="a", batch=batch, full=full, total=total, offset=offset,
+                complete=offset + 1 == total,
+                users=[dict(userName=subject, displayName=subject, active=True)],
+            )
+
+        def stage(data, status=200, actor="sync-a"):
+            return write("stageSync", user=actor, value=data, status=status)
+
+        first_page = page(10, 0, 3, "sync-one")
+        stage(first_page, 403, "owner")
+        stage(dict(first_page, organization="b"), 403)
+        started = stage(first_page)
+        assert stage(first_page) == started
+        stage(page(10, 1, 3, "sync-one"), 422)
+        stage(page(10, 2, 3, "sync-three"), 422)
+        write("applySync", organization="a", batch=10, status=422)
+        assert get("sync-a")["sync"][0]["received"] == 1
+        assert get("sync-a")["sync"][0]["changes"] == []
+        assert get("owner")["sync"] == []
+        assert request(port, scim + "Users", **service)["totalResults"] == 0
+        stage(page(10, 1, 3, "sync-two"))
+        stage(page(10, 2, 3, "sync-three"))
+        write("applySync", organization="a", batch=10, user="sync-a", status=403)
+        write("applySync", organization="a", batch=10, user="owner", status=403)
+        write("applySync", organization="a", batch=10)
+        assert get()["sync"][0]["last"]["changed"] == 3
+        stage(first_page, 422)
+        stage(page(11, 0, 1, "sync-two", full=False))
+        write("applySync", organization="a", batch=11)
+        stage(page(12, 0, 2, "sync-two"))
+        stage(dict(page(12, 1, 2, "sync-three"), complete=False), 422)
+        write("applySync", organization="a", batch=12, status=422)
+        people = request(port, scim+"Users", **service)["Resources"]
+        assert {u["userName"] for u in people if u["active"]} == {"sync-one", "sync-two", "sync-three"}
+        stage(page(12, 1, 2, "sync-three"))
+        write("applySync", organization="a", batch=12)
+        people = request(port, scim+"Users", **service)["Resources"]
+        assert {u["userName"] for u in people if u["active"]} == {"sync-two", "sync-three"}
+        for u in people:
+            request(port, scim+"Users/"+u["id"], "DELETE", status=204, **service)
+        print("Three-page SCIM checkpoint, replay, incremental and full reconciliation verified")
         write("saveOrganization", value=original)
         assert not get()["provisioned"]
         print("Scoped SCIM provisioning, role preservation, retries and deactivation verified")

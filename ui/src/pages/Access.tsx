@@ -473,6 +473,118 @@ function DirectoryPage({
 									}
 								]
 							: []),
+						...(platform && data.sync?.length
+							? [
+									{
+										key: 'sync',
+										label: 'IdP sync',
+										children: data.sync
+											.filter(b => matches(b.organization))
+											.map(b => {
+												const applied = b.last?.batch === b.batch;
+												const conflicts = b.changes.some(c => c.reason);
+												const ready = !b.stale && b.received === b.total;
+												const source = data.organizations.find(
+													o => o.id === b.organization
+												)?.provisioner;
+												const removals = b.changes.filter(c => c.action === 'Deactivate').length;
+												return (
+													<section key={b.organization}>
+														<Space wrap>
+															<Typography.Title level={5}>
+																{b.organization} · Batch {b.batch}
+															</Typography.Title>
+															<Tag>SCIM · {source}</Tag>
+															<Tag>{b.full ? 'Full scan' : 'Incremental'}</Tag>
+															<Tag
+																color={applied ? 'green' : b.stale || conflicts ? 'orange' : 'blue'}
+															>
+																{applied
+																	? 'Applied'
+																	: b.stale
+																		? 'Outdated'
+																		: !ready
+																			? `${b.received} / ${b.total} received`
+																			: conflicts
+																				? 'Needs attention'
+																				: 'Ready for review'}
+															</Tag>
+														</Space>
+														<Typography.Paragraph type="secondary">
+															{b.last
+																? `Last applied · Batch ${b.last.batch} · ${b.last.changed} changes · ${new Date(b.last.completedAt * 1000).toLocaleString()}`
+																: 'No batches applied yet.'}
+														</Typography.Paragraph>
+														{!applied &&
+															(!ready ? (
+																<Alert
+																	type="info"
+																	message={
+																		b.stale
+																			? 'The directory changed. Start a new scan.'
+																			: `Waiting for the source to resume at offset ${b.received}. No changes applied.`
+																	}
+																/>
+															) : (
+																<>
+																	<Space wrap>
+																		<Typography.Text>
+																			Source fields are read only. Local roles are managed under
+																			Memberships.
+																		</Typography.Text>
+																		{conflicts ? (
+																			<Button
+																				loading={query.isFetching}
+																				onClick={() => query.refetch()}
+																			>
+																				Retry preview
+																			</Button>
+																		) : (
+																			confirm(
+																				'Apply batch',
+																				`${b.organization} · ${b.batch} · ${b.changes.length} changes · ${removals} deactivations`,
+																				{
+																					action: 'applySync',
+																					organization: b.organization,
+																					batch: b.batch
+																				}
+																			)
+																		)}
+																	</Space>
+																	<Table
+																		rowKey="userName"
+																		dataSource={b.changes}
+																		locale={{ emptyText: 'No changes' }}
+																		columns={[
+																			{ title: 'Identity subject', dataIndex: 'userName' },
+																			{ title: 'Source name', dataIndex: 'displayName' },
+																			{
+																				title: 'Change',
+																				render: (_, c) => (
+																					<Tag
+																						color={
+																							c.reason
+																								? 'red'
+																								: c.action === 'Deactivate'
+																									? 'orange'
+																									: 'blue'
+																						}
+																					>
+																						{c.action}
+																					</Tag>
+																				)
+																			},
+																			{ title: 'Conflict', render: (_, c) => c.reason ?? '—' }
+																		]}
+																	/>
+																</>
+															))}
+													</section>
+												);
+											})
+									}
+								]
+							: []),
 						{
 							key: 'users',
 							label: 'Users',
@@ -1325,6 +1437,8 @@ function AccessEditor({
 				{e.kind === 'confirm' && (
 					<p>
 						{title} <strong>{e.label}</strong>?
+						{e.change.action === 'applySync' &&
+							' Deactivation removes workspace roles and revokes managed keys in this organization.'}
 						{isArchive(e.change) &&
 							' This removes the item from active use. Its ID stays reserved for historical records. This cannot be undone.'}
 					</p>
