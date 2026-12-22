@@ -39,7 +39,6 @@ type Identity struct {
 	userClaim, groupsClaim string
 	mapping                roleMapping
 	mapper                 cel.Program
-	writes                 bool
 }
 
 func newIdentity(userClaim, groupsClaim string, mapping roleMapping) (*Identity, error) {
@@ -104,7 +103,6 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 	if err != nil {
 		return nil, err
 	}
-	id.writes = os.Getenv("AGENTGATEWAY_COST_WRITES_ENABLED") == "true"
 	id.audiences = []string{uiID, backendID}
 	if extra := os.Getenv("KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE"); extra != "" {
 		id.audiences = append(id.audiences, extra)

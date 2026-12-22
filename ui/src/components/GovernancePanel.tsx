@@ -11,7 +11,7 @@ import {
 	Tag
 } from 'antd';
 import { Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { ApiError, requestJson } from '@/api/base';
 import {
@@ -30,8 +30,8 @@ import { useRuntimeInfo } from '@/hooks';
 const labels = { policies: 'policy', roles: 'binding', budgets: 'budget', access: 'grant' };
 const descriptions = {
 	policies: 'Review route protection and check whether each policy has been applied.',
-	roles: 'Bind virtual keys to traffic roles. Keys with the same user ID share a personal budget.',
-	budgets: 'Monthly budgets apply across routes. Create a new budget to change a limit.',
+	roles: 'Virtual keys with the same user ID share a personal budget.',
+	budgets: 'Monthly budgets apply across routes.',
 	access: 'Management grants are read-only. Traffic roles are assigned separately.'
 };
 
@@ -115,7 +115,8 @@ function columns(kind: Kind): TableColumnsType<Resource> {
 }
 
 export function GovernancePanel({ kind }: { kind: Kind }) {
-	const session = useRuntimeInfo().data?.ui.governance;
+	const ui = useRuntimeInfo().data?.ui;
+	const session = ui?.governance;
 	if (!session) return null;
 	if (!session.permissions[kind])
 		return (
@@ -123,11 +124,35 @@ export function GovernancePanel({ kind }: { kind: Kind }) {
 				This feature is disabled or your account lacks permission.
 			</StatusBanner>
 		);
-	return <ResourcePanel key={JSON.stringify(session)} kind={kind} session={session} />;
+	const readOnly =
+		(kind === 'budgets' || kind === 'roles') && ui.features?.costManagementWrites === false;
+	return (
+		<>
+			{readOnly && (
+				<StatusBanner state="info" title="Read-only mode">
+					Cost management writes are disabled.
+				</StatusBanner>
+			)}
+			<ResourcePanel
+				key={JSON.stringify([session, readOnly])}
+				kind={kind}
+				session={session}
+				readOnly={readOnly}
+			/>
+		</>
+	);
 }
-function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
+function ResourcePanel({
+	kind,
+	session,
+	readOnly
+}: {
+	kind: Kind;
+	session: Session;
+	readOnly: boolean;
+}) {
 	const { namespace, user } = session;
-	const verbs = session.permissions[kind] ?? [];
+	const canCreate = !readOnly && session.permissions[kind]?.includes('create');
 	const query = useQuery({
 		queryKey: ['governance', namespace, user, kind],
 		queryFn: () => listResources(kind),
@@ -151,7 +176,7 @@ function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
 					>
 						Refresh
 					</Button>
-					{verbs.includes('create') && !query.isError && (
+					{canCreate && !query.isError && (
 						<Button type="primary" icon={<Plus size={16} />} onClick={() => setEditing(null)}>
 							Create {labels[kind]}
 						</Button>
@@ -211,7 +236,8 @@ function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
 			{editing !== undefined && !query.isError && (
 				<ResourceEditor
 					kind={kind}
-					verbs={verbs}
+					readOnly={readOnly}
+					session={session}
 					row={editing}
 					close={() => setEditing(undefined)}
 					reload={() => query.refetch()}
@@ -238,27 +264,37 @@ const defaults: Budget = {
 function ResourceEditor({
 	kind,
 	row,
-	verbs,
+	readOnly,
+	session,
 	close,
 	reload
 }: {
 	kind: Kind;
 	row: Resource | null;
-	verbs: string[];
+	readOnly: boolean;
+	session: Session;
 	close: () => void;
 	reload: () => void;
 }) {
 	const [form] = Form.useForm();
 	const [confirm, setConfirm] = useState(false);
 	const rights = useQuery({
-		queryKey: ['permissions', kind, row?.name],
-		enabled: !!row && !row.managed,
+		queryKey: ['permissions', session.namespace, session.user, kind, row?.name],
+		enabled: !readOnly && !!row && !row.managed,
+		refetchInterval: 10000,
 		queryFn: () =>
 			requestJson<{ update: boolean; delete: boolean }>(`/api/${kind}/${row?.name}?permissions`),
 		gcTime: 0,
 		retry: false
 	});
-	const writable = row ? !row.managed && rights.data?.update === true : verbs.includes('create');
+	const rightsKnown = !readOnly && !rights.isError && !row?.managed;
+	const canDelete = rightsKnown && rights.data?.delete === true;
+	useEffect(() => {
+		if (!canDelete) setConfirm(false);
+	}, [canDelete]);
+	const writable =
+		rightsKnown &&
+		(row ? rights.data?.update === true : session.permissions[kind]?.includes('create') === true);
 	const save = useMutation({
 		mutationFn: ({ name, spec }: { name: string; spec?: Spec }) =>
 			saveResource(kind, name, row?.resourceVersion, spec),
@@ -281,7 +317,7 @@ function ResourceEditor({
 			}
 			footer={
 				<>
-					{row && !row.managed && rights.data?.delete && (
+					{row && canDelete && (
 						<Button danger disabled={save.isPending} onClick={() => setConfirm(true)}>
 							Delete
 						</Button>
@@ -356,7 +392,7 @@ function ResourceEditor({
 					)}
 				</Form>
 			)}
-			{confirm && row && (
+			{confirm && row && canDelete && (
 				<ConfirmDialog
 					title={`Delete ${row.name}?`}
 					destructive
