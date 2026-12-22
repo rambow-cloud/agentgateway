@@ -388,7 +388,8 @@ function navigationGroups(
 					label,
 					icon,
 					heading: true,
-					configure: ui && ui.configStoreMode !== 'readOnly' ? configure : undefined
+					configure:
+						ui && !ui.configReadOnly && ui.configStoreMode !== 'readOnly' ? configure : undefined
 				}))),
 		{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck }
 	);
