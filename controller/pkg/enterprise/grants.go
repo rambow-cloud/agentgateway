@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -157,12 +158,13 @@ func (id *Identity) StartPolicyWatches(ctx context.Context, o Operator) error {
 	if id == nil || !id.fine {
 		return nil
 	}
+	lists, _ := o.scopedLists(ctx, managementPolicies, id.namespaces, metav1.ListOptions{Limit: 1})
+	if len(lists) == 0 {
+		return errors.New("no readable policy namespace")
+	}
 	for _, ns := range id.namespaces {
 		scope := o
 		scope.Namespace = ns
-		if _, err := scope.namespaced(managementPolicies).List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
-			return err
-		}
 		go scope.watch(ctx, scope.reconcileGrants, managementPolicies)
 	}
 	return nil
@@ -219,17 +221,19 @@ func matchAny(entries []conjunction, facts map[string][]string) bool {
 
 type grants []grant
 
-func (a API) grantsFor(ctx context.Context, s subject) (grants, error) {
+func (a *API) grantsFor(ctx context.Context, s subject) (grants, error) {
 	if len(a.Identity.namespaces) == 0 || s.user == "" {
 		return nil, errors.New("missing policy namespace or identity")
 	}
 	facts := map[string][]string{"user": {s.user}, "groups": s.groups}
 	var matched grants
-	for _, ns := range a.Identity.namespaces {
-		list, err := a.Client.Resource(managementPolicies).Namespace(ns).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return nil, err
-		}
+	// Policies can only grant. Unreachable namespaces contribute nothing.
+	lists, partial := a.scopedLists(ctx, managementPolicies, a.Identity.namespaces, metav1.ListOptions{})
+	a.partialGrants = partial
+	if len(lists) == 0 || ctx.Err() != nil {
+		return nil, errors.New("policy list unavailable")
+	}
+	for _, list := range lists {
 		for i := range list.Items {
 			p := &list.Items[i]
 			status, err := statusOf(p)
@@ -263,15 +267,15 @@ func (gs grants) permits(resource, access string, facts map[string][]string) boo
 
 // Fine-grained resources never fall back to global.Admin. In particular,
 // legacy traffic role bindings cannot stand in for subject-owned virtual keys.
-func (a API) managementAccess(ctx context.Context, s subject) permissionCheck {
+func (a *API) managementAccess(ctx context.Context, s subject) permissionCheck {
 	coarse := s.coarse(a.CostManagement, !a.DisableCostWrites)
 	if !a.Identity.fine {
 		return coarse
 	}
-	gs, err := a.grantsFor(ctx, s)
-	if err != nil {
-		return nil
-	}
+	// The API is copied per request. Only a resource requiring grants
+	// should issue policy reads, and all rows share one decision snapshot.
+	load := sync.OnceValues(func() (grants, error) { return a.grantsFor(ctx, s) })
+	a.routeGrants = load
 	return func(kind, verb, name string) bool {
 		switch kind {
 		case "traffic.route":
@@ -279,7 +283,8 @@ func (a API) managementAccess(ctx context.Context, s subject) permissionCheck {
 				return true
 			} // object checks follow before projection
 			ns, route, ok := strings.Cut(name, "/")
-			return ok && verb == "get" && gs.permits(httpRoutes, "view", map[string][]string{
+			gs, err := load()
+			return err == nil && ok && verb == "get" && gs.permits(httpRoutes, "view", map[string][]string{
 				"cluster": {a.Identity.cluster}, "namespace": {ns}, "name": {route},
 			})
 		case "budgets", "roles":

@@ -49,7 +49,9 @@ function InventoryCount({ item }: { item: Collection }) {
 					? 'Restricted'
 					: query.error
 						? 'Unavailable'
-						: (query.data?.resources.length ?? '…')}
+						: query.data?.partial
+							? 'Partial'
+							: (query.data?.resources.length ?? '…')}
 			</strong>
 			<ChevronRight size={15} />
 		</Link>
@@ -294,11 +296,25 @@ function Resources({
 				.toLowerCase()
 				.includes(search.toLowerCase().trim())
 		);
+	const warning = query.data?.partial && (
+		<StatusBanner state="warn" title="Partial results">
+			Some namespaces could not be read. Only verified resources are shown.
+		</StatusBanner>
+	);
 	if (state && filters?.resource && !query.isLoading) {
 		const selected = rows.find(row => identity(row) === filters.resource);
-		if (selected) return <ResourceDetails row={selected} state={state} />;
+		if (selected)
+			return (
+				<>
+					{warning}
+					<ResourceDetails row={selected} state={state} />
+				</>
+			);
 		return (
-			<StatusBanner state="warn" title="Resource unavailable">
+			<StatusBanner
+				state="warn"
+				title={query.data?.partial ? 'Could not verify this resource' : 'Resource unavailable'}
+			>
 				This resource is outside your current view or no longer available.
 				<Button
 					onClick={() =>
@@ -316,7 +332,8 @@ function Resources({
 
 	return (
 		<Panel>
-			<div className="key-toolbar">
+			{warning}
+			<div className="key-toolbar" style={warning ? { marginTop: 12 } : undefined}>
 				<Space>
 					<strong>{title}</strong>
 					<Tag>{rows.length}</Tag>
