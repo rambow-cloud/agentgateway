@@ -6,6 +6,8 @@ Kubernetes 模式以命名空间为隔离边界。Operator 权限包括读取该
 
 ## 安装控制面
 
+如需与官方企业版 CRD 完整匹配，先阅读[在新集群安装官方 CRD](contracts/README.md#在新集群安装官方-crd)，替换下例中的 agw-crds 安装命令。下例默认使用本地开源 CRD。
+
 先确认当前上下文和集群已有的控制器。已有 Gateway API 或其他团队共用 CRD 时，和集群管理员核对兼容性后再更新。下例对应 go.mod 中的 Gateway API v1.7.0。
 
 ```bash
@@ -238,7 +240,7 @@ kubectl -n "$NS" get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.
 3. 选择 Gateway，下载包含 HTTPRoute 和 AgentgatewayPolicy 的文件。上线前收窄 CORS 允许的来源、方法、请求头。跨命名空间的引用还需要目标空间授权。审核后用同样方式应用文件。
 4. 路由获得 Accepted 和 ResolvedRefs 后选择 Continue，进入现有 Playground。使用独立的路由令牌连接。只有单条规则、单个明确路径、无额外过滤器且仅指向一个企业 MCP 后端的路由可调用。资源版本变化后重新选择路由。
 
-[GitHub 交互授权示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/)使用 `spec.mcp` 和单独的企业策略。与 Composable MCP 的 `spec.entMcp` 共用 Playground。使用前按[官方说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/setup/)准备带有 STS 的控制面、支持交互授权的企业 UI、GitHub OAuth 应用及跨空间 Gateway 监听器。本仓只验证清单准入和首次授权提示，尚未提供 STS 的待办、授权回调及删除页面。请把 OAuth 回调和 CALLBACK_URL 指向实际提供 Elicitations 页的可信 UI。
+[GitHub 交互授权示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/)使用 `spec.mcp` 和单独的企业策略。与 Composable MCP 的 `spec.entMcp` 共用 Playground。官方已[弃用交互模式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/overview/)，新接入时请先核对 Connectors 的适用条件和实现进度。使用前按[官方说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/setup/)准备带有 STS 的控制面、支持交互授权的企业 UI、GitHub OAuth 应用及跨空间 Gateway 监听器。本仓只验证清单准入和首次授权提示，尚未提供 STS 的待办、授权回调及删除页面。请把 OAuth 回调和 CALLBACK_URL 指向实际提供 Elicitations 页的可信 UI。
 
 在仓库根目录执行以下准入检查。预先创建 `interactive-elicitation` 命名空间及其中的 `github-oauth-client` Secret，密钥字段为 `client_secret`。示例使用官方本地回调地址，部署前替换为已登记的地址。
 

@@ -44,7 +44,7 @@ def compare(objects, reference=None, *, identity=False):
         if expected and kind != expected:
             raise ValueError(f"{expected}.spec.names.kind: got {kind}")
         if kind not in specs:
-            continue
+            raise ValueError(f"Unexpected CRD: {kind}")
         if obj.get("apiVersion") != "apiextensions.k8s.io/v1":
             raise ValueError(f"{kind}.apiVersion must be apiextensions.k8s.io/v1")
         if kind in found or obj["metadata"]["name"] != spec["names"]["plural"] + "." + spec["group"]:
