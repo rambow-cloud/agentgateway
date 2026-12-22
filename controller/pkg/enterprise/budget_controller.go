@@ -32,11 +32,12 @@ func (o Operator) RunBudgetController(ctx context.Context) error {
 // discovery for budgets is independent of the filter applied to policy targets.
 type BudgetStatusController struct {
 	Operator
-	ControllerName string
-	Filter         func(any) bool
-	RLS            bool
-	RateLimitAPI   bool
-	limits         cache.Store
+	ControllerName    string
+	Filter            func(any) bool
+	RLS               bool
+	RateLimitAPI      bool
+	RateLimitDelivery bool
+	limits            cache.Store
 }
 
 func (o BudgetStatusController) Start(ctx context.Context) error { return o.watch(ctx, true) }

@@ -100,7 +100,7 @@ func (o BudgetStatusController) syncRateLimit(ctx context.Context, b *object, ex
 		return errors.New(rateLimitFailure(err))
 	}
 	if config != nil && c.Reason == "RateLimitConfigNotApplied" {
-		rateLimitState(config, c)
+		o.rateLimitState(config, c)
 	}
 	return nil
 }
@@ -162,7 +162,7 @@ func ownedRateLimit(config, b *object) bool {
 		config.GetNamespace() == b.GetNamespace() && config.GetName() == rateLimitName(b) && config.GetDeletionTimestamp() == nil
 }
 
-func rateLimitState(config *object, c *metav1.Condition) {
+func (o BudgetStatusController) rateLimitState(config *object, c *metav1.Condition) {
 	c.Status = metav1.ConditionFalse
 	c.Reason = "RateLimitConfigPending"
 	c.Message = "Waiting for the rate limit service to accept the current RateLimitConfig."
@@ -175,6 +175,12 @@ func rateLimitState(config *object, c *metav1.Condition) {
 		c.Reason = "RateLimitConfigRejected"
 		c.Message = conditionText("The rate limit service rejected the configuration. " + value(status, "message"))
 	case "ACCEPTED":
+		if o.RateLimitDelivery {
+			c.Status = metav1.ConditionTrue
+			c.Reason = "Enforced"
+			c.Message = "The rate limit service accepted the current RateLimitConfig."
+			return
+		}
 		c.Reason = "EnforcementUnavailable"
 		c.Message = "RateLimitConfig accepted. Budget delivery to the rate limit service is unavailable."
 	}
