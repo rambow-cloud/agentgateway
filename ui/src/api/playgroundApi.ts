@@ -155,6 +155,18 @@ export async function sendMcpJsonRpc(args: {
 		args.signal?.throwIfAborted();
 		throw new Error(playgroundFetchErrorMessage(args.baseUrl, err));
 	}
+	if (query && response.status === 400) {
+		const error = await response.json().catch(() => null);
+		if (
+			error &&
+			typeof error === 'object' &&
+			'error' in error &&
+			error.error === 'elicitation_required'
+		)
+			throw new Error(
+				'Authorization required. Open Elicitations in the enterprise UI as the same user as your route token. Authorize the pending resource, then retry this request.'
+			);
+	}
 	if (query && !response.ok)
 		throw new Error(
 			response.status === 409

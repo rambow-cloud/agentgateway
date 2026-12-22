@@ -174,8 +174,8 @@ func (a API) mcpTarget(ctx context.Context, route *object, scope visibility, uid
 	if backend.GetName() != value(ref, "name") || uid == "" || string(backend.GetUID()) != uid || revision == "" || backend.GetResourceVersion() != revision || backend.GetDeletionTimestamp() != nil {
 		return false
 	}
-	_, found, _ := unstructured.NestedMap(backend.Object, "spec", "entMcp")
-	return found
+	target, _ := backend.Object["spec"].(fields)
+	return target["entMcp"] != nil || target["mcp"] != nil
 }
 
 type toolRPC struct {
@@ -287,6 +287,13 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Inference access denied", 403)
 		return
 	}
+	if mcp && (resp.StatusCode == 400 || resp.StatusCode == 500) && elicitationChallenge(resp.Body) {
+		// The gateway can supply an arbitrary URL. Never follow or reflect it.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"elicitation_required"}`)
+		return
+	}
 	if resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 422 {
 		http.Error(w, "Model or request unavailable", 422)
 		return
@@ -319,4 +326,18 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+}
+
+// Interactive elicitation is a gateway HTTP challenge, not a JSON-RPC tool
+// call. A credential can be granted out of band. Never replay the request.
+func elicitationChallenge(body io.Reader) bool {
+	var challenge struct {
+		URL string `json:"url"`
+	}
+	data, err := io.ReadAll(io.LimitReader(body, 4097))
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, &challenge) != nil {
+		return false
+	}
+	u, err := url.Parse(challenge.URL)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil && u.Path == "/elicitations" && u.RawPath == "" && u.RawQuery == "" && u.Fragment == ""
 }

@@ -229,6 +229,28 @@ kubectl -n "$NS" get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.
 
 打开 Playground，选择已接纳并解析引用的 HTTPRoute。当前支持无附加头和查询匹配的 POST 字面路径，PathPrefix 如 `/openai` 会请求 `/openai/v1/chat/completions`，Exact 必须为完整聊天路径。输入独立推理令牌后点击 Connect。该步骤仅复验路由授权和版本，Send request 才会访问监听器。请求上限 1 MiB，时限 90 秒。切换路由或入口后重新连接。浏览器无需向推理网关跨域请求。旧代理模式仍使用上表的公开入口方式。
 
+### Composable MCP 和交互授权
+
+在 Kubernetes 模式使用 [Composable MCP](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/composable/#ui) 时，先确认集群已安装兼容版本的企业 CRD 和支持组合工具的代理。向导不会安装控制器或写入集群。
+
+1. 用 HTTPS 或 localhost 访问控制台，选择 Composable MCP，导入 [Petstore 示例](../../ui/tests/composable/petstore.json)，勾选操作，下载两份 Backend 所在的 YAML 文件。
+2. 审核上游和工具范围，先运行 `kubectl apply --dry-run=server -f petstore.yaml`，确认后再运行 `kubectl apply -f petstore.yaml`。向导检测两个 Backend 的完整 spec，准入控制器改写 spec 可能影响匹配。
+3. 选择 Gateway，下载包含 HTTPRoute 和 AgentgatewayPolicy 的文件。上线前收窄 CORS 允许的来源、方法、请求头。跨命名空间的引用还需要目标空间授权。审核后用同样方式应用文件。
+4. 路由获得 Accepted 和 ResolvedRefs 后选择 Continue，进入现有 Playground。使用独立的路由令牌连接。只有单条规则、单个明确路径、无额外过滤器且仅指向一个企业 MCP 后端的路由可调用。资源版本变化后重新选择路由。
+
+[GitHub 交互授权示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/)使用 `spec.mcp` 和单独的企业策略。与 Composable MCP 的 `spec.entMcp` 共用 Playground。使用前按[官方说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/setup/)准备带有 STS 的控制面、支持交互授权的企业 UI、GitHub OAuth 应用及跨空间 Gateway 监听器。本仓只验证清单准入和首次授权提示，尚未提供 STS 的待办、授权回调及删除页面。请把 OAuth 回调和 CALLBACK_URL 指向实际提供 Elicitations 页的可信 UI。
+
+在仓库根目录执行以下准入检查。预先创建 `interactive-elicitation` 命名空间及其中的 `github-oauth-client` Secret，密钥字段为 `client_secret`。示例使用官方本地回调地址，部署前替换为已登记的地址。
+
+```sh
+: "${GITHUB_CLIENT_ID:?set the public GitHub OAuth client ID}"
+export GITHUB_CLIENT_ID
+envsubst '${GITHUB_CLIENT_ID}' < deploy/enterprise/interactive-elicitation.yaml |
+  kubectl apply --dry-run=server -f -
+```
+
+在兼容的集群应用清单后，从 Playground 选择 github-interactive。首次连接收到授权提示时，用与路由令牌相同的身份打开受信 UI 的 Elicitations，确认资源是 `interactive-elicitation/github-mcp`。等待授权完成后手动重试。不要把路由令牌、回调参数或上游密钥贴到 Issue。
+
 ### 界面截图
 
 [M12 菜单差异、双模式截图与复现步骤](UI-AUDIT.md)
