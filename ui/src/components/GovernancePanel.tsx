@@ -11,7 +11,7 @@ import {
 	Tag
 } from 'antd';
 import { Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { ApiError, requestJson } from '@/api/base';
 import {
@@ -288,6 +288,10 @@ function ResourceEditor({
 		retry: false
 	});
 	const rightsKnown = !readOnly && !rights.isError && !row?.managed;
+	const canDelete = rightsKnown && rights.data?.delete === true;
+	useEffect(() => {
+		if (!canDelete) setConfirm(false);
+	}, [canDelete]);
 	const writable =
 		rightsKnown &&
 		(row ? rights.data?.update === true : session.permissions[kind]?.includes('create') === true);
@@ -313,7 +317,7 @@ function ResourceEditor({
 			}
 			footer={
 				<>
-					{row && rightsKnown && rights.data?.delete && (
+					{row && canDelete && (
 						<Button danger disabled={save.isPending} onClick={() => setConfirm(true)}>
 							Delete
 						</Button>
@@ -388,7 +392,7 @@ function ResourceEditor({
 					)}
 				</Form>
 			)}
-			{confirm && row && (
+			{confirm && row && canDelete && (
 				<ConfirmDialog
 					title={`Delete ${row.name}?`}
 					destructive

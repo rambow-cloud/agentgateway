@@ -74,6 +74,16 @@ async function run() {
 		const del = page.getByRole("button", { name: "Delete" });
 		await details.click();
 		await expect(del).toBeVisible();
+		await del.click();
+		const prompt = page.getByText("Delete design-budgets?");
+		await expect(prompt).toBeVisible();
+		await page.route("**/api/budgets/design-budgets?permissions", (route) =>
+			route.fulfill({ json: { delete: false, update: false } }),
+		);
+		await expect(prompt).toHaveCount(0, { timeout: 13000 });
+		await expect(del).toHaveCount(0);
+		await page.unroute("**/api/budgets/design-budgets?permissions");
+		await expect(del).toBeVisible({ timeout: 13000 });
 		readOnly = true;
 		await page.evaluate(() =>
 			document.dispatchEvent(new Event("visibilitychange")),
