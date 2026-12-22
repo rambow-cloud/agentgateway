@@ -47,6 +47,36 @@ sql <profiles_test.sql
 sql <mappings.sql
 sql <mappings.sql
 sql <mappings_test.sql
+# Hold the last row until the first row's lease expires during confirmation.
+sql <<'SQL'
+INSERT INTO agw_directory_resources(cluster,uid,api_version,kind,namespace,name,dimensions,observed_until)
+SELECT 'east',id,'v1','Namespace','',id,'{costCenter}',now()+interval '1 hour'
+FROM unnest(ARRAY['first','last']) id;
+SQL
+args="'public','a','one','east','{first,last}','costCenter',NULL,NULL"
+draft=$(sql <<<"SELECT agw_directory_map($args)")
+sql >/dev/null <<'SQL' &
+BEGIN;
+SELECT uid FROM agw_directory_resources WHERE uid='last' FOR UPDATE;
+SET application_name='mapping-hold';
+SELECT pg_sleep(4);
+COMMIT;
+SQL
+locker=$!
+for _ in {1..30}; do
+    holding=$(sql <<<"SELECT count(*) FROM pg_stat_activity WHERE application_name='mapping-hold' AND wait_event='PgSleep'")
+    [[ "$holding" == 1 ]] && break
+    sleep 0.05
+done
+[[ "$holding" == 1 ]]
+if result=$(sql 2>&1 <<SQL
+UPDATE agw_directory_resources SET observed_until=clock_timestamp()+interval '1 second' WHERE uid='first';
+SELECT agw_directory_map($args, '$draft');
+SQL
+); then exit 1; fi
+wait "$locker"
+[[ "$result" == *'Resource or dimension unavailable'* ]]
+[[ "$(sql <<<"SELECT count(*) FROM agw_directory_mappings")" == 0 ]]
 [[ "$original" == "$(source_row)" ]]
 sql <<<"CREATE SCHEMA second"
 for script in check.sql up.sql down.sql; do

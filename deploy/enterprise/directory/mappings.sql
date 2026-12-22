@@ -47,11 +47,15 @@ DECLARE
     prior agw_directory_mappings%ROWTYPE;
     item text;
     identity_data jsonb;
+    lease timestamptz;
+    earliest timestamptz;
+    effective timestamptz;
     preview jsonb;
     changes jsonb := '[]';
     conflict boolean := false;
 BEGIN
-    IF store IS DISTINCT FROM current_schema() OR coalesce(cardinality(ids),0) NOT BETWEEN 1 AND 100
+    IF store IS DISTINCT FROM current_schema() OR org IS NULL OR space IS NULL
+        OR cluster_id IS NULL OR coalesce(cardinality(ids),0) NOT BETWEEN 1 AND 100
         OR cardinality(ids) <> (SELECT count(DISTINCT v) FROM unnest(ids) v)
         OR (dim IS NULL AND (person IS NOT NULL OR until_epoch IS NOT NULL)) THEN
         RAISE EXCEPTION 'Invalid mapping request';
@@ -59,7 +63,8 @@ BEGIN
     -- Serialize competing confirmations with directory changes. Each item
     -- carries the version the operator reviewed, even after a release.
     SELECT * INTO STRICT directory FROM agw_directory_current FOR UPDATE;
-    IF NOT EXISTS (SELECT FROM agw_directory_workspaces WHERE organization=org AND id=space)
+    -- A retired workspace can release its own mappings but cannot create new ones.
+    IF (dim IS NOT NULL AND NOT EXISTS (SELECT FROM agw_directory_workspaces WHERE organization=org AND id=space))
         OR (person IS NOT NULL AND NOT EXISTS (
             SELECT FROM agw_directory_members m JOIN agw_directory_users u ON u.id=m.subject
             WHERE m.organization=org AND m.subject=person AND NOT u.suspended)) THEN
@@ -78,17 +83,21 @@ BEGIN
             IF prior.dimension IS NULL THEN RAISE EXCEPTION 'No mapping to release'; END IF;
             identity_data := prior.resource;
         ELSE
-            SELECT to_jsonb(r)-'observed_until'-'dimensions' INTO identity_data
+            SELECT to_jsonb(r)-'observed_until'-'dimensions', observed_until INTO identity_data, lease
               FROM agw_directory_resources r WHERE cluster=cluster_id AND uid=item
               AND observed_until>clock_timestamp() AND dim=ANY(dimensions) FOR SHARE;
             IF NOT FOUND THEN RAISE EXCEPTION 'Resource or dimension unavailable'; END IF;
+            earliest := least(earliest,lease);
         END IF;
         changes := changes || jsonb_build_object(
             'resource',identity_data,'version',coalesce(prior.version,0)+1,
             'before',CASE WHEN prior.dimension IS NOT NULL THEN jsonb_build_object(
                 'dimension',prior.dimension,'subject',prior.subject,'until',prior.valid_until) END);
     END LOOP;
-    IF until_epoch IS NOT NULL AND until_epoch <= extract(epoch FROM clock_timestamp()) THEN
+    -- A later item may have blocked on a refresh past an earlier item's lease.
+    effective := clock_timestamp();
+    IF earliest <= effective THEN RAISE EXCEPTION 'Resource or dimension unavailable'; END IF;
+    IF until_epoch IS NOT NULL AND until_epoch <= extract(epoch FROM effective) THEN
         RAISE EXCEPTION 'Mapping already expired';
     END IF;
     preview := jsonb_build_object('directory',directory.uid,'revision',directory.revision,
@@ -99,9 +108,9 @@ BEGIN
         RAISE EXCEPTION 'Mapping conflict or stale preview' USING ERRCODE='40001';
     END IF;
     INSERT INTO agw_directory_mappings
-        (cluster,uid,version,directory_uid,directory_revision,organization,workspace,resource,dimension,subject,valid_until)
+        (cluster,uid,version,directory_uid,directory_revision,organization,workspace,resource,dimension,subject,valid_until,valid_from)
         SELECT cluster_id, change#>>'{resource,uid}', (change->>'version')::bigint,
-               directory.uid,directory.revision,org,space,change->'resource',dim,person,until_epoch
+               directory.uid,directory.revision,org,space,change->'resource',dim,person,until_epoch,effective
           FROM jsonb_array_elements(changes) change;
     RETURN preview;
 END $$;

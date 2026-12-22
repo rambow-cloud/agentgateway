@@ -62,4 +62,34 @@ BEGIN
     ASSERT (SELECT subject='u' FROM agw_directory_mappings WHERE uid='1' AND version=1);
     ASSERT (SELECT dimension IS NULL FROM agw_directory_mappings WHERE uid='1' AND version=2);
 END $$;
+-- Archive a workspace after a mapping has been confirmed. Only the
+-- original identity can release it, and it cannot obtain a new assignment.
+DELETE FROM agw_directory_bindings WHERE organization='a';
+DELETE FROM agw_directory_workspaces WHERE organization='a';
+SET LOCAL ROLE mapping_operator;
+DO $$
+DECLARE
+    draft jsonb;
+BEGIN
+    draft := agw_directory_map('public','b','one','east','{2}',NULL,NULL,NULL);
+    ASSERT draft->>'conflict'='true';
+    BEGIN
+        PERFORM agw_directory_map('public',NULL,'one','east','{2}',NULL,NULL,NULL);
+        RAISE EXCEPTION 'Missing owner accepted';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'Invalid mapping request' THEN RAISE; END IF;
+    END;
+    draft := agw_directory_map('public','a','one','east','{2}',NULL,NULL,NULL);
+    ASSERT draft#>>'{changes,0,version}'='2';
+    PERFORM agw_directory_map('public','a','one','east','{2}',NULL,NULL,NULL,draft);
+    BEGIN
+        PERFORM agw_directory_map('public','a','one','east','{2}','costCenter',NULL,NULL);
+        RAISE EXCEPTION 'Retired workspace accepted';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'Inactive directory target' THEN RAISE; END IF;
+    END;
+    draft := agw_directory_map('public','b','one','east','{2}','costCenter',NULL,NULL);
+    ASSERT draft#>>'{changes,0,version}'='3' AND draft->>'conflict'='false';
+    PERFORM agw_directory_map('public','b','one','east','{2}','costCenter',NULL,NULL,draft);
+END $$;
 ROLLBACK;
