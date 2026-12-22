@@ -198,6 +198,9 @@ func NewGatewayReconciler(
 	if r.agwParamClient != nil {
 		r.agwParamClient.AddEventHandler(agwParamEventHandler)
 	}
+	if enterprise := cfg.AgwCollections.EnterpriseParameters; enterprise != nil {
+		enterprise.AddEventHandler(agwParamEventHandler)
+	}
 
 	// Add a handler to reconcile the parent Gateway when child objects (Deployment, DaemonSet, Service, etc.)
 	parentHandler := controllers.ObjectHandler(controllers.EnqueueForParentHandler(r.queue, gvk.KubernetesGateway))

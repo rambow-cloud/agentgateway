@@ -473,8 +473,16 @@ func (g *agentgatewayParametersHelmValuesGenerator) resolveParameters(gw *gwv1.G
 	if gwc != nil && gwc.Spec.ParametersRef != nil {
 		ref := gwc.Spec.ParametersRef
 
-		// Check for AgentgatewayParameters on GatewayClass
-		if ref.Group == agentgateway.GroupName && string(ref.Kind) == wellknown.AgentgatewayParametersGVK.Kind {
+		if enterpriseReference(ref.Group, ref.Kind) {
+			if ref.Namespace == nil {
+				return nil, fmt.Errorf("GatewayClass %s requires a parameters namespace", gwc.Name)
+			}
+			params, err := g.enterpriseParameters(ref.Name, string(*ref.Namespace), true)
+			if err != nil {
+				return nil, err
+			}
+			result.gatewayClassAGWP = params
+		} else if ref.Group == agentgateway.GroupName && string(ref.Kind) == wellknown.AgentgatewayParametersGVK.Kind {
 			agwpNamespace := ""
 			if ref.Namespace != nil {
 				agwpNamespace = string(*ref.Namespace)
@@ -495,6 +503,14 @@ func (g *agentgatewayParametersHelmValuesGenerator) resolveParameters(gw *gwv1.G
 	if gw.Spec.Infrastructure != nil && gw.Spec.Infrastructure.ParametersRef != nil {
 		ref := gw.Spec.Infrastructure.ParametersRef
 
+		if enterpriseReference(ref.Group, ref.Kind) {
+			params, err := g.enterpriseParameters(ref.Name, gw.Namespace, false)
+			if err != nil {
+				return nil, err
+			}
+			result.gatewayAGWP = params
+			return result, nil
+		}
 		if ref.Group == agentgateway.GroupName && ref.Kind == gwv1.Kind(wellknown.AgentgatewayParametersGVK.Kind) {
 			agwp := g.agwParamClient.Get(ref.Name, gw.GetNamespace())
 			if agwp == nil {
@@ -545,6 +561,9 @@ func (g *agentgatewayParametersHelmValuesGenerator) GetCacheSyncHandlers() []cac
 	}
 	if g.dimensions != nil {
 		handlers = append(handlers, g.dimensions.client.HasSynced)
+	}
+	if g.inputs != nil && g.inputs.AgwCollections != nil && g.inputs.AgwCollections.EnterpriseParameters != nil {
+		handlers = append(handlers, g.inputs.AgwCollections.EnterpriseParameters.HasSynced)
 	}
 	if g.inputs != nil && g.inputs.AgwCollections != nil && g.inputs.AgwCollections.MeshConfig != nil {
 		handlers = append(handlers, g.inputs.AgwCollections.MeshConfig.AsCollection().HasSynced)

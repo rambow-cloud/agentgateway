@@ -109,3 +109,17 @@ class BudgetDimensions(unittest.TestCase):
                    for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])
                    if e["name"] == "AGW_RATE_LIMIT_API"]
             self.assertEqual(env, ["true"] if enabled else [])
+
+    def test_parameters_discovery(self):
+        api = "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayParameters"
+        for args in ([], ["--api-versions", api]):
+            docs = render(CHART.parent / "agentgateway", *args)
+            rules = [r for d in docs if d["kind"] == "ClusterRole" for r in d.get("rules", [])
+                     if "enterpriseagentgatewayparameters" in r.get("resources", [])]
+            self.assertEqual(rules, [{"apiGroups": ["enterpriseagentgateway.solo.io"],
+                                      "resources": ["enterpriseagentgatewayparameters"],
+                                      "verbs": ["list", "watch"]}] if args else [])
+            env = [e["value"] for d in docs if d["kind"] == "Deployment"
+                   for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])
+                   if e["name"] == "AGW_ENABLE_ENTERPRISE_PARAMETERS"]
+            self.assertEqual(env, ["true"] if args else [])
