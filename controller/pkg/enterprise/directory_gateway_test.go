@@ -86,7 +86,8 @@ func TestDirectoryGateway(t *testing.T) {
 }
 
 // Run both copies of the shared UI against one real JWT-protected directory.
-func TestSharedDirectoryBrowser(t *testing.T) {
+func sharedDirectory(t *testing.T) (*testIssuer, *Identity, string, string) {
+	t.Helper()
 	db, binary := os.Getenv("AGW_TEST_DIRECTORY_WRITE_URL"), os.Getenv("AGENTGATEWAY_BIN")
 	if db == "" || binary == "" || os.Getenv("AGW_TEST_BROWSER") != "1" {
 		t.Skip("requires disposable PostgreSQL, gateway and Playwright")
@@ -149,11 +150,55 @@ ui:
 		_, _ = io.Copy(io.Discard, res.Body)
 		return res.StatusCode == 200
 	}, 15*time.Second, 200*time.Millisecond)
+	return p, id, direct.URL, token
+}
+
+func TestSharedDirectoryBrowser(t *testing.T) {
+	p, id, direct, token := sharedDirectory(t)
 	api := API{Identity: id, Operator: Operator{Namespace: "red"}}
 	managed := bearerUI(t, api, token)
 	member := bearerUI(t, api, p.sign(fields{"sub": "dev", "exp": time.Now().Add(3 * time.Minute).Unix()}))
 	provisioner := bearerUI(t, api, p.sign(fields{"sub": "sync-north", "exp": time.Now().Add(3 * time.Minute).Unix()}))
-	if out, err := exec.CommandContext(t.Context(), "node", "directory.cjs", direct.URL, managed, member, provisioner).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), "node", "directory.cjs", direct, managed, member, provisioner).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestMappingBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_MAPPING_BROWSER") != "1" {
+		t.Skip("requires a fresh disposable directory database")
+	}
+	p, id, direct, token := sharedDirectory(t)
+	ctx := t.Context()
+	db, err := OpenDirectory(ctx, os.Getenv("AGW_TEST_DIRECTORY_WRITE_URL"))
+	check(t, err)
+	defer db.Close()
+	script := func(name string) string {
+		body, err := os.ReadFile(filepath.Join("../../../deploy/enterprise/directory", name+".sql"))
+		check(t, err)
+		return string(body)
+	}
+	for _, name := range []string{"up", "mappings"} {
+		body := script(name)
+		for _, include := range []string{"scope", "profiles", "page", "resolution", "mapping_page"} {
+			body = strings.ReplaceAll(body, `\ir `+include+".sql", script(include))
+		}
+		_, err = db.Exec(ctx, body)
+		check(t, err)
+	}
+	id.cluster = "mgmt-cluster"
+	id.namespaces = []string{"platform", "research"}
+	api := API{Identity: id, Operator: Operator{Namespace: "platform"}, CostManagement: true}
+	disabled := bearerUI(t, api, token)
+	api.Mappings = db
+	_, err = db.Exec(ctx, `SELECT agw_directory_observe(current_schema(),'mgmt-cluster',agw_directory_scan(current_schema(),'mgmt-cluster'),
+		'[{"uid":"12b71cab-a522-4666-8ba8-dfb6ef3534ad","kind":"HTTPRoute","api_version":"gateway.networking.k8s.io/v1","namespace":"platform","name":"assistant"},
+		{"uid":"c201bd99-301b-4b48-a167-cbc4b8a38284","kind":"HTTPRoute","api_version":"gateway.networking.k8s.io/v1","namespace":"research","name":"chat"},
+		{"uid":"10b648c3-c613-4409-8e5a-b6e46b2da284","kind":"HTTPRoute","api_version":"gateway.networking.k8s.io/v1","namespace":"research","name":"embeddings"}]','{costCenter}')`)
+	check(t, err)
+	admin := bearerUI(t, api, p.sign(fields{"sub": "alice", "Groups": []string{"admins"}}))
+	reader := bearerUI(t, api, token)
+	if out, err := exec.CommandContext(ctx, "node", "mappings.cjs", direct, disabled, admin, reader).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 }
