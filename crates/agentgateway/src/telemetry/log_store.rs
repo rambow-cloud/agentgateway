@@ -441,6 +441,9 @@ pub struct TimeRange {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LogFilters {
+	/// Mandatory visibility constraint. Never read this from user-supplied filters.
+	#[serde(skip)]
+	pub(crate) owner: Option<String>,
 	/// HTTP response status codes to match. Empty matches any status.
 	#[serde(default)]
 	pub http_status: Vec<i64>,
@@ -463,6 +466,16 @@ pub struct LogFilters {
 	/// an array of them to match any one. Other values match nothing.
 	#[serde(default)]
 	pub attributes: BTreeMap<String, Value>,
+}
+
+impl LogFilters {
+	// Suggestions ignore chart selections but must use the same owner as the chart.
+	fn visibility(&self) -> Self {
+		Self {
+			owner: self.owner.clone(),
+			..Default::default()
+		}
+	}
 }
 
 /// A search of the request log, newest entries first.
@@ -501,9 +514,6 @@ pub struct GetRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnalyticsSummaryRequest {
-	/// Mandatory visibility filters also applied to suggestions, independent of chart selections.
-	#[serde(skip)]
-	pub(crate) scope: LogFilters,
 	/// The range to summarize. `to` defaults to now, and `from` to 24 hours before `to`.
 	#[serde(default)]
 	pub time_range: Option<TimeRange>,

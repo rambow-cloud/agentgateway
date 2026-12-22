@@ -359,9 +359,8 @@ impl AuthorizationContext {
 			if !p.allows(resource, management::Access::View, None, Some(user)) {
 				return Err(access::denied());
 			}
-			filters
-				.attributes
-				.insert("agentgateway.user".into(), Value::String(user.into()));
+			filters.attributes.remove("agentgateway.user");
+			filters.owner = Some(user.to_owned());
 		}
 		Ok(())
 	}
@@ -2216,11 +2215,7 @@ async fn analytics_summary(
 	Extension(auth): Extension<AuthorizationContext>,
 	Json(mut request): Json<crate::telemetry::log_store::AnalyticsSummaryRequest>,
 ) -> Result<Json<crate::telemetry::log_store::AnalyticsSummaryResponse>, ErrorResponse> {
-	auth.limit_logs("analytics", &mut request.scope)?;
-	request
-		.filters
-		.attributes
-		.extend(request.scope.attributes.clone());
+	auth.limit_logs("analytics", &mut request.filters)?;
 	crate::telemetry::log_store::analytics_summary(request)
 		.await
 		.map(Json)

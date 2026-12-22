@@ -123,7 +123,7 @@ impl PostgresLogStore {
 			.collect::<Result<Vec<_>, _>>()?;
 		let groups = groups_from_buckets(&buckets);
 		let filter_options = self
-			.analytics_filter_options(&time_range, &request.scope)
+			.analytics_filter_options(&time_range, &request.filters.visibility())
 			.await?;
 		Ok(AnalyticsSummaryResponse {
 			time_range,
@@ -170,6 +170,11 @@ impl PostgresLogStore {
 		self
 			.push_distinct_attribute_options(&mut options, "agw.api_key.name", time_range, scope)
 			.await?;
+		if let Some(user) = &scope.owner
+			&& !options["agentgateway.user"].is_empty()
+		{
+			options.insert("agentgateway.user".into(), vec![user.clone()]);
+		}
 		for values in options.values_mut() {
 			values.sort();
 		}
@@ -471,6 +476,14 @@ fn push_filters(
 	time_range: Option<&TimeRange>,
 	filters: &LogFilters,
 ) {
+	if let Some(owner) = &filters.owner {
+		// Older writers trimmed the indexed column. Only the original JSON string
+		// can establish ownership for distinct subjects such as "a" and " a ".
+		qb.push(" AND agentgateway_user = ").push_bind(owner.trim());
+		qb.push(" AND attributes_json -> 'agentgateway.user' = to_jsonb(")
+			.push_bind(owner)
+			.push("::text)");
+	}
 	if let Some(from) = time_range.and_then(|r| r.from) {
 		qb.push(" AND completed_at >= ");
 		qb.push_bind(from);

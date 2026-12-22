@@ -184,7 +184,7 @@ impl SqliteLogStore {
 			.collect::<Result<Vec<_>, _>>()?;
 		let groups = groups_from_buckets(&buckets);
 		let filter_options = self
-			.analytics_filter_options(&time_range, &request.scope)
+			.analytics_filter_options(&time_range, &request.filters.visibility())
 			.await?;
 		Ok(AnalyticsSummaryResponse {
 			time_range,
@@ -231,6 +231,11 @@ impl SqliteLogStore {
 		self
 			.push_distinct_attribute_options(&mut options, "agw.api_key.name", time_range, scope)
 			.await?;
+		if let Some(user) = &scope.owner
+			&& !options["agentgateway.user"].is_empty()
+		{
+			options.insert("agentgateway.user".into(), vec![user.clone()]);
+		}
 		for values in options.values_mut() {
 			values.sort();
 		}
@@ -365,6 +370,12 @@ fn push_filters(
 	time_range: Option<&TimeRange>,
 	filters: &LogFilters,
 ) {
+	if let Some(owner) = &filters.owner {
+		// Older writers trimmed the indexed column. Only the original JSON string
+		// can establish ownership for distinct subjects such as "a" and " a ".
+		qb.push(" AND agentgateway_user = ").push_bind(owner.trim());
+		qb.push(r#" AND json_type(attributes_json, '$."agentgateway.user"') = 'text' AND json_extract(attributes_json, '$."agentgateway.user"') = "#).push_bind(owner);
+	}
 	if let Some(from) = time_range.and_then(|r| r.from) {
 		qb.push(" AND completed_at >= ");
 		qb.push_bind(from);
@@ -403,7 +414,11 @@ fn push_filters(
 		qb.push(" AS TEXT) IN (");
 		let mut separated = qb.separated(", ");
 		for value in values {
-			separated.push_bind(sqlite_attr_value(value));
+			separated.push_bind(if key == "agw.api_key.name" {
+				value
+			} else {
+				sqlite_attr_value(value)
+			});
 		}
 		separated.push_unseparated(")");
 	}
@@ -670,17 +685,20 @@ INSERT INTO request_logs VALUES (
 		}))?;
 		// Chart selections must not hide other available options, but owner
 		// restrictions always apply to distinct values.
-		sqlx::query("UPDATE request_logs SET agentgateway_user=id, agentgateway_group=id, user_agent_name=id, gen_ai_provider_name=id")
+		sqlx::query(r#"UPDATE request_logs SET agentgateway_user='new', agentgateway_group=id, user_agent_name=id, gen_ai_provider_name=id,
+			attributes_json=json_set(attributes_json,'$."agentgateway.user"',CASE id WHEN 'old' THEN ' new ' ELSE 'new' END,
+			'$."agw.api_key.name"',CASE id WHEN 'old' THEN '1' ELSE 'true' END)"#)
 			.execute(&store.pool).await?;
 		let mut scoped = request.clone();
-		scoped
-			.scope
-			.attributes
-			.insert("agentgateway.user".into(), json!("new"));
-		scoped
+		scoped.filters.owner = Some("new".into());
+		let mut key = request.clone();
+		key
 			.filters
 			.attributes
-			.clone_from(&scoped.scope.attributes);
+			.insert("agw.api_key.name".into(), json!("true"));
+		let matching = store.analytics_summary(key).await?;
+		assert_eq!(matching.buckets.len(), 1);
+		assert_eq!(matching.buckets[0].totals.total_tokens, 150);
 		scoped.filters.provider.push("old".into());
 		let own = store.analytics_summary(scoped).await?;
 		assert!(own.buckets.is_empty());
@@ -692,7 +710,8 @@ INSERT INTO request_logs VALUES (
 		] {
 			assert_eq!(own.filter_options[key], ["new"]);
 		}
-		assert!(serde_json::from_value::<AnalyticsSummaryRequest>(json!({"scope":{}})).is_err());
+		assert_eq!(own.filter_options["agw.api_key.name"], ["true"]);
+		assert!(serde_json::from_value::<LogFilters>(json!({"owner":"other"})).is_err());
 		let summary = store.analytics_summary(request.clone()).await?;
 		assert_eq!(summary.buckets.len(), 2);
 		assert_eq!(
