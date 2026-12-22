@@ -356,7 +356,7 @@ func TestNamespaceController(t *testing.T) {
 	if len(matches) != 1 || matches[0] != "false" {
 		t.Fatal("failed to revoke immutable credentials")
 	}
-	exerciseProxy(t, snapshots[0], snapshots[1])
+	exerciseProxy(t, snapshots[0], snapshots[1], true)
 }
 
 func TestSharedUI(t *testing.T) {

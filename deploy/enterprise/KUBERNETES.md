@@ -367,3 +367,27 @@ kubectl get enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io -o
 ```sh
 sed "s/namespace: agw-system/namespace: $NS/g" deploy/enterprise/role-controller.yaml | kubectl delete -f -
 ```
+
+## 下发流量角色到代理
+
+先安装上文的集群级角色和策略 CRD、控制面共享维度 ConfigMap，并升级所有代理到包含 TrafficRoleBindings 的同版镜像。旧代理会忽略 xDS 扩展字段。混合版本期间不要开放依赖角色授权的路由，尤其是 Deny 策略。使用[官方流量角色配置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/authorization/role-based/about/)，为目标路由另行配置严格身份验证。
+
+在本仓库的基础控制面 Chart 启用以下开关。它只控制原生授权监听和对应的 list/watch 权限，不改变官方策略、绑定或维度 YAML。下例沿用前面的 release 名和控制面 Namespace。自管 RBAC 时需给该控制器补充对 enterpriseagentgateway.solo.io 组下 enterpriseagentgatewayrolebindings 和 enterpriseagentgatewaypolicies 的 list、watch 权限。
+
+```bash
+helm upgrade agw controller/install/helm/agentgateway -n agw-system --reuse-values --wait \
+  --set-string controller.extraEnv.AGW_ENABLE_TRAFFIC_ROLES=true
+kubectl -n agw-system get configmap agentgateway-enterprise-budget-dimensions
+kubectl get enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io
+kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A
+```
+
+控制面复用现有目标解析与策略下发路径。仅处理 traffic.authorization、backend.authorization 和 backend.mcp.authorization。支持现有控制面可解析的 Gateway、Route 和后端目标。独立的 EnterpriseAgentgatewayBackend 目标解析、原生认证策略和 AuthorizationValid 回写仍需单独验证。静态 roles.anyOf 仅下发引用的角色。CEL 直接调用 ent.has_role 时参数可在运行时计算，代理会收到全部有效的角色映射。绑定中的主体信息仅应提供给受信任的代理。
+
+在隔离测试环境中，先对受保护路由验证未认证、已认证但角色不匹配、已认证且角色匹配三种请求。删除测试绑定后，确认相同凭据无法继续访问，再允许业务流量。不要通过关闭插件来撤权，关闭插件会移除对应的授权策略。
+
+以下联测会创建临时 API Server，使用上文契约测试的 AGW_CONTRACTS 与 KUBEBUILDER_ASSETS。要运行真实代理请求，还需将 AGENTGATEWAY_BIN 指向本次构建的可执行文件，并把 AGW_TEST_TENANT_DATABASE_URL 指向一次性 PostgreSQL 数据库。测试包含数据库初始化，请勿使用生产库。
+
+```sh
+go test -count=1 -v ./controller/pkg/enterprise -run '^TestTrafficRoleDelivery$'
+```
