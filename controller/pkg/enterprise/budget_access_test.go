@@ -224,6 +224,12 @@ func budgetBrowser(t *testing.T, live bool) {
 	if live {
 		reader := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"readers"}})
 		args = append(args, bearerUI(t, api, reader))
+	} else {
+		_, err := api.namespaced(managementPolicies).Create(t.Context(), contractSample(t, "admins"), metav1.CreateOptions{FieldValidation: "Strict"})
+		check(t, err)
+		check(t, api.reconcileGrants(t.Context()))
+		admin := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"admins", "platform-admins"}})
+		args = append(args, "", bearerUI(t, limited, admin))
 	}
 	out, err := exec.CommandContext(t.Context(), "node", args...).CombinedOutput()
 	if err != nil {

@@ -101,7 +101,7 @@ kubectl -n "$NS" rollout status deploy/access-ui
 
 - 打开 `/ui/inventory/routes`，经 SSO 返回原页面。浏览器登录校验 ID token 的 nonce、客户端和主体，按 ID token 声明映射身份。访问令牌必须是同一主体的签名 JWT，受众包含任一客户端 ID 或 `ui.oidc.audience`。管理 API 直接接受 Bearer JWT，按该令牌自身的声明授权。需要更多 scope 时使用 `ui.oidc.additionalScopes` 列表。
 - 默认用户字段为 `preferred_username`，组字段为 `Groups`。请在 ID token 及直接调用 API 的令牌中提供对应声明。[官方角色映射](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#role-mapping)直接读取声明，默认表达式需要组列表。若 IdP 发送单个组字符串，改用适配字符串的 CEL 表达式。变更用户字段前先迁移策略、虚拟密钥及预算的归属。coarse 模式没有匹配角色且未设置默认角色时返回 403。
-- 外部 IdP 默认使用 coarse 模式。原有管理授权和 TokenReview 不再参与此模式，切换前请核对 IdP 中的 admins、writers 和 readers。预算和密钥仍使用旧版 CRD，依照版本限制开放操作。UI 会话仅保存在单副本内存里，最长持续到任一令牌过期。使用外部 Secret 轮换、手动更新 ConfigMap 后执行 `kubectl -n "$NS" rollout restart deploy/access-ui`，用户需要重新登录。后端检查挂载的凭据，签名校验走 JWKS，公开客户端的授权码交换不携带机密。
+- 外部 IdP 默认使用 coarse 模式。原有管理授权和 TokenReview 不再参与此模式，切换前请核对 IdP 中的 admins、writers 和 readers。原生预算与旧版密钥绑定分别授权。UI 会话仅保存在单副本内存里，最长持续到任一令牌过期。使用外部 Secret 轮换、手动更新 ConfigMap 后执行 `kubectl -n "$NS" rollout restart deploy/access-ui`，用户需要重新登录。后端检查挂载的凭据，签名校验走 JWKS，公开客户端的授权码交换不携带机密。
 - **空 issuer 差异**。原版会启动仅供演示的 [autoAuth](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/)。此版本保留旧代理路径，避免现有集群升级时改变认证方式。回退前先恢复代理、TokenReview 及原有授权，确认入口不会绕过代理。
 - Standalone 保持 [ui.policies.oidc](contracts/standalone.yaml)，使用独立的回调配置和管理 API 身份验证，不需要集群 Secret。
 
@@ -130,31 +130,51 @@ kubectl auth can-i list secrets -n team-a --as="$SA"                            
 
 使用有 impersonate 权限的管理员运行检查。管理端 `GET /api/config/resources/traffic.route?namespace=team-a` 可收窄查询，越界返回 403。清单中保留 cluster、namespace、apiVersion、resourceKind 和 uid。授权决策直接读取当前范围内的策略，监听只用于驱动状态回写。此范围不控制预算发现。
 
-### 按策略过滤 HTTPRoute
+### 预检管理员权限、切换与恢复
 
-[官方细粒度规则](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#how-policies-work)要求管理员也有显式授权。本阶段按策略过滤监听范围内的 HTTPRoute 查询，其他清单仍走全局角色。旧预算和绑定没有对应的主体信息，细粒度模式下暂时关闭这两项。请在隔离测试集群验证，暂勿切换现有生产环境。
+按[官方管理员示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#examples)，先创建管理员策略，再启用 `fine-grained`。全局角色仍控制其他页面。细粒度模式下 HTTPRoute 和原生预算使用单独授权，`global.Admin` 不能绕过它。旧版绑定不具备个人密钥的归属信息，细粒度模式下关闭旧版绑定管理。此流程不会启用尚未接入的 Trace 载荷或自助密钥功能。
 
-1. 按[合约验证](contracts/README.md)生成 `AGW_CONTRACTS`。先确认集群没有其他控制器管理同一组策略。只在尚未安装该 CRD 时执行下列创建操作。如已有同名 CRD，先对照完整 spec 和所有权，不要直接覆盖。
-2. 核对 [admins](contracts/samples/admins.yaml) 中的组为受信的 IdP 管理组。将示例中的 `platform-admins` 替换为实际管理组。只允许受信平台管理员创建或编辑策略，包括在可监听的其他空间中。示例假定已按上节配置外部 OIDC，保留管理集群的 kubectl 权限。
+1. 保持另一个可信的 kubectl 管理员会话，确认当前 context 和安装空间。登录外部 IdP，核对管理员实际组声明、大小写、`ui.rbac.roleMapping` 和回退后所需的全局角色。以下示例使用安装空间中的[官方示例策略](contracts/samples/admins.yaml)，将 ADMIN_GROUP 设置为已核实的单个组。只给可信管理员授予所有监听空间中的策略写权限。
+2. 已安装 CRD 时核对完整 spec 和所有权，避免覆盖。缺少时按[合约验证](contracts/README.md)生成 `AGW_CONTRACTS`，并运行 `kubectl create -f "$AGW_CONTRACTS/crds/EnterpriseAgentgatewayRBACPolicy.json"`。确认没有其他控制器写同一组状态。
+3. 在仓库根目录使用 Bash、jq 和用于契约验证的 Python 3、PyYAML。沿用前文的 NS、CHART 和 Helm release。新建策略时使用 create，遇到同名对象就停止并核对，已有策略仅执行检查。预检严格检查此示例的组和无限制管理授权，不能代替 IdP 登录验证，也不用于判断自定义策略是否合法。
 
 ```bash
-kubectl create -f "$AGW_CONTRACTS/crds/EnterpriseAgentgatewayRBACPolicy.json"
+set -euo pipefail
+export NS="${NS:?}" ADMIN_GROUP="${ADMIN_GROUP:?}"
 POLICY=enterpriseagentgatewayrbacpolicies.enterpriseagentgateway.solo.io
 kubectl wait --for=condition=Established "crd/$POLICY"
-sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contracts/samples/admins.yaml |
-  kubectl -n "$NS" create -f -
+create_admins() {
+  python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))' \
+    <deploy/enterprise/contracts/samples/admins.yaml |
+    jq --arg ns "$NS" --arg group "$ADMIN_GROUP" \
+      '.metadata.namespace = $ns | .spec.principals[0].all[0].values = [$group]' |
+    kubectl -n "$NS" create -f -
+}
+check_admins() {
+  kubectl -n "$NS" get "$POLICY/admins" -o json |
+    jq -e --arg ns "$NS" --arg group "$ADMIN_GROUP" --arg stage "$1" \
+      -f deploy/enterprise/contracts/admin.jq
+}
+# 首次安装时执行。已有策略请从 check_admins before 开始检查。
+create_admins
+check_admins before
 helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reset-then-reuse-values --wait \
   --set ui.rbac.mode=fine-grained
-kubectl -n "$NS" wait --for=condition=Accepted "$POLICY/admins"
-kubectl -n "$NS" get "$POLICY/admins" -o json | jq -e '.status.observedGeneration == .metadata.generation'
+kubectl -n "$NS" wait --for=condition=Accepted "$POLICY/admins" --timeout=90s
+check_admins ready
 ```
 
-3. 重新登录并访问 `/ui/inventory/routes`。按 [team-a-routes](contracts/samples/rbac.yaml) 调整资源空间和用户组，验证不同组的列表。集群约束匹配 `ui.cluster`，默认 `mgmt-cluster`。策略出现错误、被删除或状态代次落后时不提供该授权。组声明随令牌变化，测试移出组需重新登录。
-4. 若无法进入，先从 kubectl 恢复管理员策略并等待当前代次通过。确需回退时先限制入口，复核全局角色后用相同命令改回 `ui.rbac.mode=coarse`。切换时 UI 会重建并清除登录会话。不要删除 CRD，否则该组中的全部策略都会丢失。
+4. 确认策略状态及 Accepted 条件都已观察到当前代。若旧条件仍然存在，检查 UI 日志并等待调谐完成，再重新执行 `check_admins ready`。重新登录，核对管理员和无授权用户的路由列表。已开启 `ui.features.costManagement=true` 时，一并核对预算列表。按 [team-a-routes](contracts/samples/rbac.yaml) 验证空间约束，集群约束匹配 `ui.cluster`。策略被删除、状态过期或被拒绝时不授予权限。修改组后重新登录。
+5. 管理员策略误删时，使用保留的 kubectl 会话执行 `create_admins`，重新等待 Accepted 并运行 `check_admins ready`。策略仍在时从受审计的配置修复，保留其他团队策略。必须回退时先限制入口并检查全局角色，避免扩大已有权限。执行以下操作后重新登录，验证无映射的用户不能依靠残留策略继续管理预算。保留 CRD 和策略便于核对及恢复。
+
+```bash
+helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reset-then-reuse-values --wait \
+  --set ui.rbac.mode=coarse
+```
 
 ### 成本功能与权限
 
-在 [UI 功能开关](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/setup/) 中，`ui.features.costManagement` 默认关闭。开启后，Reader 可以查看预算，Writer 可以新建或删除 UI 管理的预算，Admin 还可查看、新建或删除虚拟密钥绑定。旧版 Budget 的校验要求 spec 不可变，更新与维度管理仍待官方 CRD 迁移。设置 `ui.features.costManagementWrites=false` 后，预算和密钥保持可读，服务端拒绝所有相关写入。该开关同样约束旧代理下的用户，不能扩大已有权限。
+在 [UI 功能开关](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/setup/) 中，`ui.features.costManagement` 默认关闭。开启后，Reader 可以查看预算，Writer 可以新建、更新或删除 UI 管理的原生预算，Admin 还可查看、新建或删除虚拟密钥绑定。旧版 Budget 的 spec 仍不可变。设置 `ui.features.costManagementWrites=false` 后，预算和密钥保持可读，服务端拒绝所有相关写入。该开关同样约束旧代理下的用户，不能扩大已有权限。
 
 ### 保留旧版身份代理
 

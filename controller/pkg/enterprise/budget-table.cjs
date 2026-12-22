@@ -7,10 +7,11 @@ const path = require("node:path");
 async function run() {
 	const browser = await chromium.launch();
 	try {
-		const [admin, restricted, reader] = process.argv.slice(2);
+		const [admin, restricted, reader, policy] = process.argv.slice(2);
 		for (const [mode, base] of [
 			["kubernetes", admin + "/ui/"],
 			["restricted", restricted + "/ui/"],
+			["policy", policy && policy + "/ui/"],
 			["standalone", process.env.AGW_STANDALONE_URL],
 			["reader", reader && reader + "/ui/"],
 		]) {
@@ -108,7 +109,7 @@ async function run() {
 				await expect(page.getByRole("progressbar")).toHaveCount(2);
 			else
 				await expect(page.getByText("Usage unavailable").first()).toBeVisible();
-			if (mode === "kubernetes") {
+			if (mode === "kubernetes" || mode === "policy") {
 				await expect(row("global")).toContainText("PartiallyValid");
 				await expect(row("per-key-budgets")).toContainText("Not enforced");
 				await row("global").click();
@@ -124,7 +125,7 @@ async function run() {
 			await expect(row("global")).toHaveCount(0);
 			await row("per-key-budgets").click();
 			await expect(page.getByText("user = alice")).toBeVisible();
-			if (mode === "kubernetes")
+			if (mode === "kubernetes" || mode === "policy")
 				await expect(
 					page.getByText("Unknown dimension: department"),
 				).toBeVisible();

@@ -78,19 +78,53 @@ func TestBudgetWrites(t *testing.T) {
 	api.DisableCostWrites = true
 	write("PUT", rev, 403)
 	api.DisableCostWrites = false
+
+	// Install the administrator grant before switching. A coarse role alone
+	// cannot recover access if the policy is removed or has not been accepted.
+	policies := op.namespaced(managementPolicies)
+	install := func() {
+		t.Helper()
+		_, err := policies.Create(ctx, contractSample(t, "admins"), metav1.CreateOptions{FieldValidation: "Strict"})
+		check(t, err)
+	}
+	update := func(amount int64) {
+		t.Helper()
+		entries[1]["limit"].(fields)["amount"] = amount
+		write("PUT", rev, 200)
+		latest := get()
+		require.Equal(t, spec, latest.Object["spec"])
+		require.NotEqual(t, rev, latest.GetResourceVersion())
+		rev = latest.GetResourceVersion()
+	}
+	install()
+	group = "platform-admins"
+	write("PUT", rev, 403)
 	id.fine = true
+	write("PUT", rev, 403)
+	check(t, op.reconcileGrants(ctx))
+	update(42)
+	check(t, policies.Delete(ctx, "admins", metav1.DeleteOptions{}))
+	write("DELETE", rev, 403)
+	install()
+	check(t, op.reconcileGrants(ctx))
+	update(41)
+	id.fine = false
+	write("DELETE", rev, 403)
 	group = "admins"
+	update(40)
+	id.fine = true
 	write("PUT", rev, 403)
 	p := contractSample(t, "finops")
 	grant := objects(p.Object["spec"].(fields), "grants")[0]
 	grant["constraints"] = []any{fields{"all": []any{fields{"attribute": "subject.virtualKey", "values": []any{"alice", "bob"}}}}}
-	policies := op.namespaced(managementPolicies)
 	_, err := policies.Create(ctx, p, metav1.CreateOptions{})
 	check(t, err)
 	check(t, op.reconcileGrants(ctx))
 	group = "finops"
+	entries[1]["limit"].(fields)["amount"] = int64(39)
 	entries[1]["subject"] = fields{"virtualKey": "carol"}
 	write("PUT", rev, 403)
+	require.Equal(t, rev, get().GetResourceVersion())
 	entries[1]["subject"] = fields{"virtualKey": "bob"}
 	write("PUT", rev, 200)
 	updated := get()

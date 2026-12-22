@@ -221,3 +221,28 @@ class BudgetUsage(unittest.TestCase):
                           f"ui.enabled={enabled},ui.features.costManagement=true,"
                           "ui.clickhouse=null,ui.backend.clickhouse=null")
             self.assertNotIn("clickhouse", str(docs))
+
+
+class AdminRecovery(unittest.TestCase):
+    def test_preflight(self):
+        sample = yaml.safe_load((HERE / "samples/admins.yaml").read_text())
+
+        def allowed(stage, group="platform-admins"):
+            result = subprocess.run([
+                "jq", "-e", "--arg", "group", group, "--arg", "ns", "agentgateway-system",
+                "--arg", "stage", stage, "-f", HERE / "admin.jq"
+            ], input=json.dumps(sample), text=True, capture_output=True)
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            return result.returncode == 0
+
+        self.assertTrue(allowed("before"))
+        self.assertFalse(allowed("before", "other"))
+        self.assertFalse(allowed("ready"))
+        sample["metadata"]["generation"] = 2
+        condition = {"type": "Accepted", "status": "True", "observedGeneration": 1}
+        sample["status"] = {"observedGeneration": 2, "conditions": [condition]}
+        self.assertFalse(allowed("ready"))
+        condition["observedGeneration"] = 2
+        self.assertTrue(allowed("ready"))
+        sample["spec"]["grants"][0]["accessLevel"] = "view"
+        self.assertFalse(allowed("before"))
