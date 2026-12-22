@@ -71,20 +71,19 @@ async function run() {
 			if (label === "Models") await page.reload();
 			await expect(by("heading", label)).toBeVisible();
 			await expect(page.locator(".ant-spin-spinning")).toHaveCount(0);
-			if (folder === "kubernetes") {
-				const match = {
-					Gateways: "ingress",
-					Routes: "chat-provider",
-					Destinations: "chat-provider",
-					Models: "gpt-4o-mini",
-				};
-				await expect(row(match[label])).toBeVisible();
-				if (label === "Models")
-					await expect(row("internal-mini")).toBeVisible();
-			} else if (label === "Models")
-				await expect(row("team/fast")).toBeVisible();
-			if (label === "Gateways" || label === "Models")
-				await snap(folder + "/" + label.toLowerCase());
+			const match = {
+				Gateways: "ingress",
+				Routes: folder === "kubernetes" ? "chat-provider" : "chat",
+				Destinations: "chat-provider",
+				Models: folder === "kubernetes" ? "gpt-4o-mini" : "team/fast",
+			};
+			// Standalone currently lists LLM providers here, not named HTTP backends.
+			if (folder === "standalone" && label === "Destinations")
+				await expect(page.locator(".ant-empty-description")).toBeVisible();
+			else await expect(row(match[label])).toBeVisible();
+			if (folder === "kubernetes" && label === "Models")
+				await expect(row("internal-mini")).toBeVisible();
+			await snap(folder + "/" + label.toLowerCase());
 		}
 		for (const [label, title] of [
 			["Policies", "Policies"],
@@ -118,8 +117,9 @@ async function run() {
 				await expect(page.locator("body")).not.toContainText(
 					"Gateway endpoint unavailable",
 				);
-				await snap(folder + "/playground");
 			}
+			await expect(page.locator(".ant-spin-spinning")).toHaveCount(0);
+			await snap(folder + "/" + label.toLowerCase().replace(/[^a-z]+/g, "-"));
 			if (
 				folder === "kubernetes" &&
 				(label === "Playground" || label === "Client Setup")
@@ -137,6 +137,11 @@ async function run() {
 					);
 			}
 		}
+		if (process.env.AGW_SCREENSHOTS)
+			require("node:fs").writeFileSync(
+				path.join(process.env.AGW_SCREENSHOTS, folder, "routes.json"),
+				JSON.stringify(Object.fromEntries(links), null, 2) + "\n",
+			);
 		return links;
 	};
 	try {
@@ -217,7 +222,28 @@ async function run() {
 		await expect(row("manager")).toHaveCount(3);
 		await expect(by("button", "Create grant")).toHaveCount(0);
 		await snap("access");
+		await page.goto(process.env.AGW_COST_OFF_URL);
+		await expect(by("heading", "Gateway Overview")).toBeVisible();
+		await expect(row("ingress").first()).toBeVisible();
+		for (const name of ["Virtual Keys", "Cost Management"])
+			await expect(nav.getByRole("link", { name })).toHaveCount(0);
+		await snap("kubernetes/cost-off");
 		expect(errors).toEqual([]);
+
+		// Exercise the shared failure view separately from the live API checks.
+		await page.route("**/api/runtime", (route) =>
+			route.fulfill({ status: 403, body: "No management access" }),
+		);
+		for (const [folder, url] of [
+			["standalone", process.env.AGW_STANDALONE_URL],
+			["kubernetes", process.env.AGW_TEST_URL],
+		]) {
+			if (!url) continue;
+			await page.goto(url);
+			await expect(page.getByText("Unable to verify access")).toBeVisible();
+			await expect(by("heading", "Gateway Overview")).toHaveCount(0);
+			await snap(folder + "/denied");
+		}
 	} catch (error) {
 		console.error(errors, await page.locator("body").innerText());
 		await snap("failure");

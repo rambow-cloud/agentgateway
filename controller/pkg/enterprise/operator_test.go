@@ -58,7 +58,8 @@ func TestNamespaceController(t *testing.T) {
 		t.Skip("set KUBEBUILDER_ASSETS to run with kube-apiserver and etcd")
 	}
 	base := "../../install/helm"
-	env := envtest.Environment{CRDDirectoryPaths: []string{filepath.Join(base, "agentgateway-enterprise/crds"), filepath.Join(base, "agentgateway-crds/files/crds")}, ErrorIfCRDPathMissing: true}
+	isolated := false
+	env := envtest.Environment{UseExistingCluster: &isolated, CRDDirectoryPaths: []string{filepath.Join(base, "agentgateway-enterprise/crds"), filepath.Join(base, "agentgateway-crds/files/crds")}, ErrorIfCRDPathMissing: true}
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
 		dir, err := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
 		check(t, err)
@@ -284,16 +285,19 @@ func TestNamespaceController(t *testing.T) {
 		if response.Code != 403 {
 			t.Fatal("disabled virtual keys are accessible")
 		}
-		ui, err := NewUI(os.DirFS(dist), api)
-		check(t, err)
-		// Emulate the authenticating ingress. The browser never sees the token.
-		site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Header.Set("Authorization", "Bearer "+token.Status.Token)
-			ui.ServeHTTP(w, r)
-		}))
-		defer site.Close()
+		site := func(api API) string {
+			ui, err := NewUI(os.DirFS(dist), api)
+			check(t, err)
+			// Emulate the authenticating ingress. The browser never sees the token.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("Authorization", "Bearer "+token.Status.Token)
+				ui.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			return server.URL
+		}
 		cmd := exec.CommandContext(ctx, "node", "browser.cjs")
-		cmd.Env = append(cmd.Environ(), "AGW_TEST_URL="+site.URL)
+		cmd.Env = append(cmd.Environ(), "AGW_TEST_URL="+site(api), "AGW_COST_OFF_URL="+site(off))
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("UI: %v %s", err, output)
 		}
