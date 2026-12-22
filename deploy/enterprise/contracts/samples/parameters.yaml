@@ -1,0 +1,15 @@
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayParameters
+metadata:
+  name: network-scenario
+  namespace: agentgateway-system
+spec:
+  sharedExtensions:
+    extauth:
+      enabled: false
+    ratelimiter:
+      enabled: true
+    extCache:
+      enabled: true
+    waf:
+      enabled: false

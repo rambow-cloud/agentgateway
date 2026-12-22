@@ -10,17 +10,17 @@ python3 -m unittest discover -s deploy/enterprise/contracts
 go test -v -count=1 ./deploy/enterprise/contracts
 ```
 
-如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或十种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
+如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或十一种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
 
 - 原始 values.yaml 按 Chart 路径保存，包含 UI 子 Chart。仅渲染测试文件里的占位值，无真实凭据。主 Chart 各场景都引用外部授权 Secret，未启动商业版或安装控制器。
 - kubernetes 和 standalone 保存默认清单。kubernetes-oidc 使用[双客户端](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/generic-oidc/)及 [Postgres 预算配置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/)并开启成本管理。standalone-oidc 挂载[独立 UI 配置](https://docs.solo.io/agentgateway/standalone/latest/documentation/setup/ui/secure-ui/)。JSON 保留挂载、环境变量和配置内容，Secret 的 data、stringData 仅保留键。禁止将生产输入放进样例。
 - `kubernetes-rls` 使用 [rls.yaml](rls.yaml) 渲染官方 Helm 安装模式。安装共享服务时把同一文件传给本项目的 `agentgateway` Chart。另按[迁移演练](../BUDGET-ROLLOUT.md)核对三种 API、代理投递和实际用量。测试比较服务的 gRPC、就绪、缓存端口、探针和 Redis 连接配置。默认按 GatewayClass 自动部署、调试端口和追踪尚未对齐。
 - 本地服务复用控制器镜像，单独运行 `rate-limiter` 子命令。安装时生成 TLS 身份与签名密钥，内置 Redis 额外启用密码和键权限。在线 Helm 升级复用现有 Secret。离线重复渲染会生成新值，避免把渲染结果提交到仓库。更换 Secret 后需重启使用它的工作负载。内置缓存没有持久化，重启会清零。生产环境可用 `rateLimiter.redis.external.url` 指向独立 Redis 的 `host:port`，配合 `auth` 和 `certs` 引用 Secret。暂不支持 Redis 集群。
-- samples 来自 [RBACPolicy](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)、[RoleBinding](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/authorization/role-based/about/)、[Budget](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/) 和上述预算安装教程。Go 测试在 envtest 中安装锁定的九类 CRD，使用严格 server-side apply dry-run 验收正反例。
+- samples 来自 [RBACPolicy](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)、[RoleBinding](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/authorization/role-based/about/)、[Budget](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/) 和上述预算安装教程。Go 测试在 envtest 中安装锁定的十一类 CRD，使用严格 server-side apply dry-run 验收正反例。
 
 默认运行只验证上游基线。对照本地候选时，在生成新目录的命令后追加以下参数，首个差异路径会显示在错误消息中。
 
-- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。十种资源必须齐全且唯一，旧的 enterprise.agentgateway.dev 组会失败。
+- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。十一种资源必须齐全且唯一，旧的 enterprise.agentgateway.dev 组会失败。
 - `--render kubernetes-oidc candidate.yaml` 输入等价的完整 Helm 清单。使用相同 release enterprise-agentgateway、Namespace agentgateway-system 与样例覆盖，顺序也参与对照。Secret 值不参与比较。
 
 验证器不写入现有集群，不会迁移或接管已安装的资源。删除本次创建的本地基准目录即可清理。
@@ -115,3 +115,7 @@ kubectl -n red patch enterpriseagentgatewaypolicies.enterprise.agentgateway.dev 
 
 配置好 AGW_CONTRACTS 和 KUBEBUILDER_ASSETS 后，运行 `go test -count=1 -v ./controller/pkg/enterprise -run '^TestNamespaceController$'`。临时 API Server 使用真实旧策略、授权、预算和 Secret，验证解除引用、创建两种新 CRD 对象、回滚和拒绝补丁重放。
 使用隔离的空 PostgreSQL 设置 AGW_TEST_TENANT_DATABASE_URL，并将 AGENTGATEWAY_BIN 指向已构建的代理。执行 `go test -count=1 -v ./controller/pkg/enterprise -run "^TestMonthlyProxy$"`，验证同一用户两把密钥共用月额度，其他用户独立计数。
+
+### GatewayClass 的共享扩展参数
+
+[选择共享扩展](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/setup/customize/extensions/choose/)的 [parameters.yaml](samples/parameters.yaml) 在 GatewayClass 引用的命名空间选择限流器和缓存。字段为 `spec.sharedExtensions.ratelimiter`，Helm 单套安装使用 `rateLimiter`。官方 Gateway 级参数应省略 sharedExtensions，继承 GatewayClass 的配置。测试比较完整的 EnterpriseAgentgatewayParameters CRD，并用 API Server 验证合法示例和错误开关。安装该 CRD 只提供 API 存储和校验，按类部署仍需控制器实现。
