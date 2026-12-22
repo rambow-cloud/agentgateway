@@ -70,12 +70,14 @@ impl Stores {
 	}
 
 	pub fn from_config(config: &crate::Config) -> Stores {
-		Self::build(
+		let stores = Self::build(
 			config.ipv6_enabled,
 			config.threading_mode,
 			config.dynamic_ca_cert_cache.clone(),
 			config.oidc_cookie_encoder.clone(),
-		)
+		);
+		stores.binds.write().postgres_budgets = config.xds.budget_database.is_some();
+		stores
 	}
 
 	fn build(

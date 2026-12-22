@@ -3277,10 +3277,8 @@ mod tests {
 			)
 		};
 		let mut spec = BudgetEnforcement {
-			rls: None,
-			disabled: false,
 			block_unmatched: true,
-			entries: vec![],
+			..Default::default()
 		};
 		let (code, miss) = apply(&KubernetesBudgets::compile(&spec).unwrap(), &req);
 		assert_eq!(code, Some(403));

@@ -99,7 +99,13 @@ Otherwise (e.g., "latest", "dev"), return it unchanged.
 {{/* A stock OSS installation does not include either enterprise API. */}}
 {{- define "agentgateway.rlsBudgets" -}}
 {{- if and (eq ((.Values.budgets | default dict).backend | default "rls") "rls")
-      (.Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayBudget")
+      (include "agentgateway.budgetAPIs" .) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "agentgateway.budgetAPIs" -}}
+{{- if and (.Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayBudget")
       (.Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayPolicy") -}}
 true
 {{- end -}}

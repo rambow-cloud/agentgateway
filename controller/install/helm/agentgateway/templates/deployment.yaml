@@ -1,4 +1,4 @@
-{{- $rls := and (.Values.rateLimiter | default dict).enabled (include "agentgateway.rlsBudgets" .) (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") -}}
+{{- $rls := and (.Values.rateLimiter | default dict).enabled (include "agentgateway.budgetAPIs" .) (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") -}}
 {{- if and $rls (ne .Values.controller.xds.mode "tls") }}
 {{- fail "RLS budget delivery requires controller.xds.mode=tls" }}
 {{- end }}
@@ -186,11 +186,11 @@ spec:
             {{- if $.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig" }}
             - name: AGW_RATE_LIMIT_API
               value: "true"
+            {{- end }}
+            {{- end }}
             {{- if $rls }}
             - name: AGW_RLS_PORT
               value: {{ .Values.rateLimiter.ports.grpc | quote }}
-            {{- end }}
-            {{- end }}
             {{- end }}
             {{- if .Values.controller.extraEnv }}
             {{- $extraEnv := .Values.controller.extraEnv }}

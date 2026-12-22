@@ -245,7 +245,7 @@ func BuildSettings() (*Settings, error) {
 	if settings.BudgetBackend != "rls" && settings.BudgetBackend != "postgres" {
 		return settings, fmt.Errorf("AGW_BUDGET_BACKEND must be rls or postgres")
 	}
-	if settings.RlsPort != 0 && (settings.BudgetBackend != "rls" || !settings.EnableRlsBudgets || !settings.RateLimitAPI || !settings.XdsAuth || settings.XdsMode != XdsModeTLS) {
+	if settings.RlsPort != 0 && ((settings.BudgetBackend == "rls" && (!settings.EnableRlsBudgets || !settings.RateLimitAPI)) || !settings.XdsAuth || settings.XdsMode != XdsModeTLS) {
 		return settings, fmt.Errorf("AGW_RLS_PORT requires RLS budget APIs and authenticated TLS-only xDS")
 	}
 	if settings.DatabaseMaxConnections != nil && *settings.DatabaseMaxConnections == 0 {
