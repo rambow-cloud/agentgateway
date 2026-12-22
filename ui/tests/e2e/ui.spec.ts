@@ -1858,13 +1858,13 @@ test('LLM playground waits for the listener after applying CORS', async ({ page 
 	await page.getByLabel('User message').fill('ping');
 	await page.getByRole('button', { name: 'Apply CORS', exact: true }).click();
 	await expect.poll(() => gateway.postedConfigs.length).toBe(1);
-	await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Send request', exact: true })).toBeDisabled();
 	await expect(page.getByRole('button', { name: 'Apply CORS', exact: true })).toBeVisible();
 	await expect.poll(() => probes).toBeGreaterThan(1);
 	expect(gateway.chatRequests).toHaveLength(0);
 	listenerReady = true;
 	await expect(page.getByRole('button', { name: 'Apply CORS', exact: true })).toHaveCount(0);
-	await page.getByRole('button', { name: 'Send', exact: true }).click();
+	await page.getByRole('button', { name: 'Send request', exact: true }).click();
 	await expect.poll(() => gateway.chatRequests.length).toBe(1);
 });
 
@@ -1886,11 +1886,11 @@ test('LLM playground can retry when the CORS listener stays unavailable', async 
 	await expect(
 		page.getByText('The CORS policy was saved, but the LLM listener is not reachable. Try again.')
 	).toBeVisible({ timeout: 15_000 });
-	await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Send request', exact: true })).toBeDisabled();
 	listenerReady = true;
 	await apply.click();
 	await expect(apply).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+	await expect(page.getByRole('button', { name: 'Send request', exact: true })).toBeEnabled();
 });
 
 test('LLM playground sends selected virtual model name', async ({ page }) => {

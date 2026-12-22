@@ -5,7 +5,7 @@ export async function sendChatCompletion(args: {
 	useSession?: boolean;
 	messages: Array<Record<string, unknown>>;
 	tools?: unknown[];
-	stream?: boolean;
+	onText?: (text: string) => void;
 	maxTokens?: number;
 	disableReasoning?: boolean;
 	signal?: AbortSignal;
@@ -20,6 +20,8 @@ export async function sendChatCompletion(args: {
 	const response = await fetch(url, {
 		method: 'POST',
 		signal: args.signal,
+		redirect: 'error',
+		referrerPolicy: 'no-referrer',
 		credentials: args.useSession ? 'same-origin' : 'omit',
 		headers,
 		body: JSON.stringify({
@@ -28,9 +30,18 @@ export async function sendChatCompletion(args: {
 			max_tokens: args.maxTokens,
 			reasoning_effort: args.disableReasoning ? 'none' : undefined,
 			...(args.tools?.length ? { tools: args.tools, tool_choice: 'auto' } : {}),
-			stream: Boolean(args.stream)
+			stream: Boolean(args.onText),
+			stream_options: args.onText ? { include_usage: true } : undefined
 		})
 	});
+	if (response.status === 403)
+		throw new Error('Inference access denied (403). Check your inference credentials.');
+	if (
+		response.ok &&
+		args.onText &&
+		response.headers.get('content-type')?.includes('text/event-stream')
+	)
+		return readCompletion(response, args.onText);
 	const text = await response.text();
 	const body = parseJsonOrText(text);
 	if (!response.ok) {
@@ -45,6 +56,17 @@ export async function sendChatCompletion(args: {
 		}
 		throw new Error(text || `${response.status} ${response.statusText}`);
 	}
+	if (
+		args.onText &&
+		!(
+			body &&
+			typeof body === 'object' &&
+			'choices' in body &&
+			Array.isArray(body.choices) &&
+			body.choices[0]?.message
+		)
+	)
+		throw new Error('The gateway did not return a chat completion.');
 	return body;
 }
 
@@ -86,6 +108,7 @@ export async function sendMcpJsonRpc(args: {
 	baseUrl: string;
 	sessionId?: string;
 	auth: McpAuth;
+	signal?: AbortSignal;
 	body: unknown;
 }) {
 	const headers: Record<string, string> = {
@@ -97,13 +120,17 @@ export async function sendMcpJsonRpc(args: {
 		headers.Authorization = `Bearer ${args.auth.bearerToken.trim()}`;
 	let response: Response;
 	try {
+		args.signal?.throwIfAborted();
 		response = await fetch(args.baseUrl, {
+			signal: args.signal,
+			redirect: 'error',
 			method: 'POST',
 			credentials: args.auth === 'session' ? 'same-origin' : 'omit',
 			headers,
 			body: JSON.stringify(args.body)
 		});
 	} catch (err) {
+		args.signal?.throwIfAborted();
 		throw new Error(playgroundFetchErrorMessage(args.baseUrl, err));
 	}
 	const text = await response.text();
@@ -141,4 +168,54 @@ function parseMcpResponse(text: string, contentType: string) {
 		return events.length === 1 ? events[0] : events;
 	}
 	return parseJsonOrText(text);
+}
+
+// A chunk may split a UTF-8 code point or contain several SSE events. Only
+// commit the assistant message after the upstream terminates the stream.
+async function readCompletion(response: Response, update: (text: string) => void) {
+	if (!response.body) throw new Error('Empty response stream.');
+	const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+	let buffer = '';
+	let content = '';
+	let usage: unknown;
+	let finish: string | undefined;
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) throw new Error('The response stream ended before [DONE].');
+			buffer += value;
+			while (true) {
+				const boundary = /\r?\n\r?\n/.exec(buffer);
+				if (!boundary) break;
+				const data = buffer
+					.slice(0, boundary.index)
+					.split(/\r?\n/)
+					.filter(line => line.startsWith('data:'))
+					.map(line => line.slice(5).trimStart())
+					.join('\n')
+					.trim();
+				buffer = buffer.slice(boundary.index + boundary[0].length);
+				if (!data) continue;
+				if (data === '[DONE]') {
+					if (!content && !finish) throw new Error('No chat completion received.');
+					return {
+						choices: [{ message: { role: 'assistant', content }, finish_reason: finish }],
+						usage
+					};
+				}
+				const frame = JSON.parse(data);
+				if (frame.error) throw new Error('The gateway reported a streaming error.');
+				if (frame.usage) usage = frame.usage;
+				const choice = frame.choices?.[0];
+				if (choice?.finish_reason) finish = choice.finish_reason;
+				const delta = choice?.delta?.content;
+				if (typeof delta === 'string') {
+					content += delta;
+					update(content);
+				}
+			}
+		}
+	} finally {
+		void reader.cancel().catch(() => {});
+	}
 }

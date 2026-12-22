@@ -21,10 +21,12 @@ export async function initializeMcpSession(
 	baseUrl: string,
 	clientName: string,
 	existingSessionId: string,
-	auth: McpAuth
+	auth: McpAuth,
+	signal?: AbortSignal
 ) {
 	if (existingSessionId) return existingSessionId;
 	const response = await sendMcpJsonRpc({
+		signal,
 		baseUrl,
 		auth,
 		body: {
@@ -42,17 +44,19 @@ export async function initializeMcpSession(
 		}
 	});
 	const sessionId = response.sessionId ?? '';
-	await sendInitializedNotification(baseUrl, sessionId, auth);
+	await sendInitializedNotification(baseUrl, sessionId, auth, signal);
 	return sessionId;
 }
 
 export async function sendInitializedNotification(
 	baseUrl: string,
 	sessionId: string | null,
-	auth: McpAuth
+	auth: McpAuth,
+	signal?: AbortSignal
 ) {
 	if (!sessionId) return;
 	await sendMcpJsonRpc({
+		signal,
 		baseUrl,
 		sessionId,
 		auth,
