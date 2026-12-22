@@ -38,7 +38,7 @@ func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	valid := err == nil && r.URL.RawPath == "" && len(query) == 0
 	switch {
-	case r.Method == "GET" && (path == "/connectors/v1/me" || path == "/connectors/v1/grants"):
+	case r.Method == "GET" && (path == "/connectors/v1/me" || path == "/connectors/v1/grants" || path == "/connectors/v1/targets"):
 	case r.Method == "GET" && path == "/connectors/v1/status":
 		valid = err == nil && r.URL.RawPath == "" && len(query) == 1 &&
 			len(query["audience"]) == 1 && strings.HasPrefix(query.Get("audience"), "solo-connector://")
@@ -66,13 +66,11 @@ func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 			token = session.connectorToken
 		}
 	case 1:
-		if raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-			if _, err := id.accessToken(ctx, raw); err == nil {
-				token = raw
-			}
-		}
+		// EnterpriseIdentityConfig.trust can accept agent tokens that must
+		// never authenticate to the management API.
+		token, _ = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
-	if token == "" {
+	if token == "" || strings.ContainsAny(token, " \t,") {
 		http.Error(w, "Bearer token required", http.StatusUnauthorized)
 		return
 	}

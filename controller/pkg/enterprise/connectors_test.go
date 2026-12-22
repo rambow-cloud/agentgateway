@@ -23,7 +23,16 @@ func TestConnectorAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	const grant = "01a19d25-6e06-7501-a464-3c8ebe2f27f9"
-	alice, bob := p.sign(fields{"sub": "a"}), p.sign(fields{"sub": "b"})
+	alice := p.sign(fields{"sub": "a", "aud": []string{"agentgateway-connectors", "account"}})
+	bob := p.sign(fields{"sub": "b", "aud": "agentgateway-connectors"})
+	other := p.sign(fields{"aud": "wrong"})
+	r := httptest.NewRequest("GET", "/api/runtime", nil)
+	r.Header.Set("Authorization", "Bearer "+alice)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal("management API accepted a connector token")
+	}
 	id.browser.sessions.Add("cookie", browserSession{connectorToken: alice, expires: time.Now().Add(time.Minute)})
 	calls := 0
 	revoked := false
@@ -34,6 +43,10 @@ func TestConnectorAPI(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		auth := r.Header.Get("Authorization")
+		if auth == "Bearer "+other {
+			http.Error(w, "invalid audience", 401)
+			return w.Result(), nil
+		}
 		if auth != "Bearer "+alice && auth != "Bearer "+bob {
 			t.Fatal("unexpected identity")
 		}
@@ -52,6 +65,8 @@ func TestConnectorAPI(t *testing.T) {
 				io.WriteString(w, `[{"status":"authorized"}]`)
 			}
 		case "/connectors/v1/me":
+			io.WriteString(w, `{"admin":false}`)
+		case "/connectors/v1/targets":
 			http.Redirect(w, r, "https://other.invalid", 302)
 		case "/connectors/v1/status":
 			if r.URL.Query().Get("audience") != "solo-connector://g/k/ns/name/github" {
@@ -80,7 +95,7 @@ func TestConnectorAPI(t *testing.T) {
 		return body
 	}
 	check("DELETE", "grants/"+grant, "", 401)
-	check("GET", "grants", p.sign(fields{"aud": "wrong"}), 401)
+	check("GET", "grants", "invalid token", 401)
 	check("GET", "grants?user=other", alice, 400)
 	check("GET", "status?audience=x&audience=y", alice, 400)
 	check("DELETE", "grants/a%2Fb", alice, 400)
@@ -88,7 +103,9 @@ func TestConnectorAPI(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("invalid request forwarded")
 	}
-	check("GET", "me", alice, 502)
+	check("GET", "grants", other, 401)
+	check("GET", "me", alice, 200)
+	check("GET", "targets", alice, 502)
 	check("GET", "status?audience=solo-connector%3A%2F%2Fg%2Fk%2Fns%2Fname%2Fgithub", alice, 503)
 	check("DELETE", "grants/"+grant, bob, 403)
 	if check("GET", "grants", "", 200) == "[]" {
