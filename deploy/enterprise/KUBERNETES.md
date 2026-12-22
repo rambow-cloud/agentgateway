@@ -352,7 +352,7 @@ sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contrac
 
 使用默认 `budgets.backend=rls` 时，Helm 在安装或升级时检测 EnterpriseAgentgatewayBudget 和 EnterpriseAgentgatewayPolicy 两个 API，均已安装才授予预算与策略状态写权限并启用控制面状态更新。先装 CRD 后升级控制面。离线渲染时为 helm template 同时指定 `--api-versions enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayBudget` 和 `--api-versions enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayPolicy`。旧发现控制器必须在升级前停用。
 
-按[官方排障表](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/troubleshoot/)检查预算。rls 会给出 BackendDeprecated，不能处理 onUnresolvedSubject 为 Block 的条目和日历对齐窗口。切换至 postgres 后，控制面清除 BackendDeprecated，重新校验当前代并保留其他控制器状态。当前版本尚未生成 RateLimitConfig 或启动 Redis 结算。有效且被引用的固定窗口预算会报告 RateLimitConfigNotApplied，不能把挂载成功作为扣费凭据。需要实际执行时请选用 postgres。
+按[官方排障表](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/troubleshoot/)检查预算。rls 只对策略选中的预算给出 BackendDeprecated，不能处理 onUnresolvedSubject 为 Block 的条目和日历对齐窗口。切换至 postgres 后，控制面清除 BackendDeprecated，重新校验当前代并保留其他控制器状态。当前版本尚未生成 RateLimitConfig 或启动 Redis 结算。有效且被引用的固定窗口预算会报告 RateLimitConfigNotApplied，不能把挂载成功作为扣费凭据。需要实际执行时请选用 postgres。
 
 只有在未启用以上任一控制面状态更新、需要单独验证策略挂载时才部署以下[发现控制器](budget-controller.yaml)。使用独立 ServiceAccount 读取集群内的 Namespace、GatewayClass、Gateway、HTTPRoute、EnterpriseAgentgatewayPolicy 和 EnterpriseAgentgatewayBudget，只可更新策略状态，无 Secret 权限。保留原有按空间安装的 Operator 和 UI 权限。先检查集群级权限，再执行以下命令。
 

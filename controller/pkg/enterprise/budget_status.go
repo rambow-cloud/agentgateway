@@ -108,7 +108,7 @@ func (o BudgetStatusController) updateBudgetStatus(ctx context.Context, b *objec
 	}
 	changed := meta.SetStatusCondition(&current.Conditions, accepted)
 	changed = meta.SetStatusCondition(&current.Conditions, enforced) || changed
-	if o.RLS {
+	if o.RLS && enforced.Reason != "NotReferenced" {
 		deprecated := metav1.Condition{Type: "BackendDeprecated", Status: metav1.ConditionTrue, Reason: "RLSBudgetBackend", ObservedGeneration: b.GetGeneration(), Message: "The rls budget backend is deprecated. Migrate to postgres."}
 		changed = meta.SetStatusCondition(&current.Conditions, deprecated) || changed
 	} else {
@@ -139,6 +139,9 @@ func rlsCondition(b *object, c *metav1.Condition) {
 			return
 		}
 		calendar = calendar || value(entry, "window", "alignment") == "Calendar"
+	}
+	if c.Reason == "InvalidDimensionExpression" {
+		c.Reason = "EnforcementUnavailable"
 	}
 	if c.Status != metav1.ConditionTrue {
 		return

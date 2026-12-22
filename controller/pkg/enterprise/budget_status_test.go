@@ -158,9 +158,9 @@ func TestRLSBudgetStatus(t *testing.T) {
 		require.NotNil(t, c)
 		require.Equal(t, b.GetGeneration(), c.ObservedGeneration)
 		require.Equal(t, reason, c.Reason)
-		require.Equal(t, status.RLS, c.Status == metav1.ConditionFalse)
+		require.Equal(t, reason != "Enforced", c.Status == metav1.ConditionFalse)
 		deprecated := meta.FindStatusCondition(s.Conditions, "BackendDeprecated")
-		if status.RLS {
+		if status.RLS && reason != "NotReferenced" {
 			require.NotNil(t, deprecated)
 			require.Equal(t, "RLSBudgetBackend", deprecated.Reason)
 			require.Equal(t, b.GetGeneration(), deprecated.ObservedGeneration)
@@ -168,6 +168,14 @@ func TestRLSBudgetStatus(t *testing.T) {
 			require.Nil(t, deprecated)
 		}
 	}
+	policies := in.policies
+	in.policies = nil
+	verify("NotReferenced")
+	in.policies = policies
+	verify("UnsupportedUnresolvedSubjectAction")
+	in.policies = nil
+	verify("NotReferenced")
+	in.policies = policies
 	verify("UnsupportedUnresolvedSubjectAction")
 	rv := b.GetResourceVersion()
 	verify("UnsupportedUnresolvedSubjectAction")
@@ -183,6 +191,12 @@ func TestRLSBudgetStatus(t *testing.T) {
 	verify("EnforcementUnavailable")
 	change(fields{"unit": "Day"})
 	verify("RateLimitConfigNotApplied")
+	data := cm.Object["data"].(fields)
+	valid := data[dimensions.Key]
+	data[dimensions.Key] = "hierarchy: [{id: virtualKey, expression: 'jwt.'}]"
+	verify("EnforcementUnavailable")
 	status.RLS = false
+	verify("InvalidDimensionExpression")
+	data[dimensions.Key] = valid
 	verify("Enforced")
 }
