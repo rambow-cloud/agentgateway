@@ -27,7 +27,25 @@ ui:
     issuer: ""
     additionalScopes: []
     audience: ""
+  clickhouse:
+    external:
+      enabled: false
+      address: ""
+      port: 9440
+      tls:
+        enabled: true
+        ca: ""
   backend:
+    clickhouse:
+      generateConfig: true
+      secretRef: ""
+      address: ""
+      port: 9000
+      database: "agwe"
+      username: "default"
+      password: "password"
+      maxOpenConns: 32
+      maxIdleConns: 16
     extraEnvs: {}
     oidc:
       clientId: enterprise-agentgateway-ui-backend

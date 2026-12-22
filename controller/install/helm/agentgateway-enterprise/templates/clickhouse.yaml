@@ -1,0 +1,28 @@
+{{- define "enterprise.clickhouseName" -}}
+{{ printf "%s-clickhouse-connection" (default "enterprise-agentgateway-ui" .Values.ui.nameOverride) }}
+{{- end -}}
+{{- $ui := .Values.ui -}}
+{{- $ch := $ui.backend.clickhouse -}}
+{{- $external := $ui.clickhouse.external -}}
+{{- if and $ui.enabled $ui.oidc.issuer $ui.features.costManagement $ch.generateConfig }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "enterprise.clickhouseName" . }}
+type: Opaque
+stringData:
+  {{- if $external.enabled }}
+  address: {{ required "ui.clickhouse.external.address is required" $external.address | quote }}
+  port: {{ $external.port | quote }}
+  tls: {{ $external.tls.enabled | quote }}
+  {{- with $external.tls.ca }}
+  ca.crt: {{ . | quote }}
+  {{- end }}
+  {{- else }}
+  address: {{ default (printf "%s-clickhouse.%s.svc.cluster.local" .Release.Name .Release.Namespace) $ch.address | quote }}
+  port: {{ $ch.port | quote }}
+  {{- end }}
+  database: {{ $ch.database | quote }}
+  username: {{ $ch.username | quote }}
+  password: {{ $ch.password | quote }}
+{{- end }}

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/agentgateway/agentgateway/controller/pkg/enterprise"
+	"github.com/agentgateway/agentgateway/controller/pkg/enterprise/usage"
 )
 
 func main() {
@@ -29,15 +31,17 @@ func main() {
 	playground := flag.String("playground-origin", "", "public HTTPS gateway origin for Playground requests")
 	budgets := flag.Bool("budget-controller", false, "watch native budget attachments across namespaces")
 	roles := flag.Bool("role-controller", false, "validate cluster traffic roles against the control plane dimensions")
+	open := flag.Int("clickhouse-max-open", 32, "maximum open ClickHouse connections")
+	idle := flag.Int("clickhouse-max-idle", 16, "maximum idle ClickHouse connections")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *ns, *audience, *tls, *ui, *playground, *costs, *budgets, *roles); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *ns, *audience, *tls, *ui, *playground, *costs, *budgets, *roles, *open, *idle); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("enterprise operator stopped", "error", err)
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, budgets, roles bool) error {
+func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, budgets, roles bool, open, idle int) error {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return err
@@ -92,9 +96,22 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, b
 		}
 		defer directory.Close()
 	}
+	var telemetry *sql.DB
+	if identity != nil && costs {
+		const path = "/etc/clickhouse-config"
+		if _, err := os.Stat(path); err == nil {
+			telemetry, err = usage.Open(os.DirFS(path), open, idle)
+			if err != nil {
+				return err
+			}
+			defer telemetry.Close()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	writes, configured := os.LookupEnv("AGENTGATEWAY_COST_WRITES_ENABLED")
 	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{
-		Operator: operator, Reviews: reviews, Identity: identity, Directory: directory, Audience: audience, Playground: playground,
+		Operator: operator, Reviews: reviews, Identity: identity, Directory: directory, Usage: telemetry, Audience: audience, Playground: playground,
 		CostManagement: costs, DisableCostWrites: configured && writes != "true",
 	})
 	if err != nil {

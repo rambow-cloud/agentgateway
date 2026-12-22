@@ -135,7 +135,11 @@ func (a *API) listBudgets(ctx context.Context, w http.ResponseWriter, ns string)
 			}
 		}
 	}
-	respond(w, fields{"resources": rows, "partial": partial || a.partialGrants})
+	out := fields{"resources": rows, "partial": partial || a.partialGrants}
+	if a.Usage != nil && addBudgetUsage(ctx, a.Usage, a.Identity.cluster, rows, time.Now()) != nil {
+		out["usageUnavailable"] = true
+	}
+	respond(w, out)
 }
 
 // Build diagnostics only from data already visible in the spec. A raw condition

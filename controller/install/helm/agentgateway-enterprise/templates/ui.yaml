@@ -1,6 +1,8 @@
 {{- $ui := .Values.ui | default dict -}}
 {{- if $ui.enabled }}
 {{- $features := $ui.features | default dict -}}
+{{- $usage := and $features.costManagement $ui.oidc.issuer -}}
+{{- $ch := $ui.backend.clickhouse -}}
 {{- $name := printf "%s-ui" .Release.Name -}}
 {{- $review := printf "%s-%s" .Release.Namespace $name -}}
 apiVersion: v1
@@ -95,6 +97,9 @@ spec:
     metadata:
       {{- if $ui.oidc.issuer }}
       annotations:
+        {{- if $usage }}
+        checksum/clickhouse: {{ include (print $.Template.BasePath "/clickhouse.yaml") . | sha256sum }}
+        {{- end }}
         checksum/oidc: {{ include (print $.Template.BasePath "/oidc.yaml") . | sha256sum }}
       {{- end }}
       labels:
@@ -120,6 +125,10 @@ spec:
         {{- with $ui.playgroundOrigin }}
         - {{ printf "--playground-origin=%s" . | quote }}
         {{- end }}
+        {{- if $usage }}
+        - --clickhouse-max-open={{ $ch.maxOpenConns }}
+        - --clickhouse-max-idle={{ $ch.maxIdleConns }}
+        {{- end }}
         - --tls-dir=/var/run/tls
         ports:
         - name: https
@@ -130,6 +139,11 @@ spec:
             port: https
             path: /ui/login
         volumeMounts:
+        {{- if $usage }}
+        - name: clickhouse-config
+          mountPath: /etc/clickhouse-config
+          readOnly: true
+        {{- end }}
         - name: tls
           mountPath: /var/run/tls
           readOnly: true
@@ -197,6 +211,11 @@ spec:
         resources:
           {{- toYaml .Values.resources | nindent 10 }}
       volumes:
+      {{- if $usage }}
+      - name: clickhouse-config
+        secret:
+          secretName: {{ default (include "enterprise.clickhouseName" .) $ch.secretRef | quote }}
+      {{- end }}
       {{- if $ui.oidc.issuer }}
       - name: ui-backend-oidc-secret
         secret:
