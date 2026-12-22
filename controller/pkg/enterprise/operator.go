@@ -164,8 +164,12 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 		return fields{}, "", "RoleNotGranted", nil
 	}
 	claims := fields{"namespace": o.Namespace, "route": p.GetName()}
-	personal := false
-	if ref := value(spec, "budgetRef"); ref != "" {
+	// Only detached legacy policies opt into the official user dimension.
+	// Keep the original user attribution without creating a second debit.
+	ref := value(spec, "budgetRef")
+	migrated := ref == "" && p.GetAnnotations()[Group+"/monthly-user"] == "true"
+	personal := migrated
+	if ref != "" {
 		budget, err := o.reference(ctx, "budgets", ref)
 		if err != nil {
 			return nil, "", "", err
@@ -208,6 +212,9 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 			assignment["user"] = user
 		}
 		meta := fields{"agwBinding": revision, "virtualKey": name, "role": spec["role"], "agwNative": assignment}
+		if migrated {
+			meta["user"] = assignment["user"]
+		}
 		entry, err := json.Marshal(fields{"keyHash": digest, "metadata": meta})
 		if err != nil {
 			return nil, "", "", err

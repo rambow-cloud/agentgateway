@@ -315,6 +315,10 @@ func TestNamespaceController(t *testing.T) {
 		}
 		t.Log("browser verified shared navigation, permissions, bindings, budgets and policies")
 	}
+	if os.Getenv("AGW_CONTRACTS") != "" {
+		exerciseMonthly(t, Operator{Client: client, Namespace: "red"})
+		p = nativePolicy("red")
+	}
 	setStatus("PartiallyValid", p.GetGeneration())
 	eventually(t, func() bool { return reason("red") == "AwaitingAttachment" })
 	setStatus("Valid", p.GetGeneration())
