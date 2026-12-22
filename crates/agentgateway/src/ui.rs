@@ -72,6 +72,18 @@ impl App {
 		Ok(())
 	}
 
+	fn budget_writes(&self) -> bool {
+		self.state.database.is_some()
+			&& !self.state.storage.is_read_only()
+			&& self.state.fleet.is_none()
+			&& match self.state.storage.mode {
+				ConfigStoreMode::File => {
+					self.ensure_file_writable().is_ok() && config_file_path(self).is_ok()
+				},
+				ConfigStoreMode::Hybrid => self.config_resource_store.is_some(),
+				ConfigStoreMode::ReadOnly => false,
+			}
+	}
 	fn ensure_file_writable(&self) -> Result<(), ErrorResponse> {
 		self.ensure_writable()?;
 		if self.state.storage.file_read_only {
@@ -805,17 +817,10 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			ui: RuntimeUiInfo {
 				features: RuntimeFeatures {
 					budget_database: app.state.database.is_some(),
-					cost_management_writes: app.state.database.is_some()
+					cost_management_writes: app.budget_writes()
 						&& access.as_ref().is_none_or(|a| a.platform_admin)
 						&& permissions
-							.is_none_or(|p| p.permits_route("/api/config/resources/llm.budget", false))
-						&& match app.state.storage.mode {
-							ConfigStoreMode::File => {
-								app.ensure_file_writable().is_ok() && config_file_path(&app).is_ok()
-							},
-							ConfigStoreMode::Hybrid => app.config_resource_store.is_some(),
-							ConfigStoreMode::ReadOnly => false,
-						},
+							.is_none_or(|p| p.permits_route("/api/config/resources/llm.budget", false)),
 					dimensions: !restricted && app.state.xds.local_config.is_some(),
 					telemetry: !restricted && crate::telemetry::log_store::enabled(),
 				},
@@ -1190,16 +1195,12 @@ async fn list_resources(
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& let ResourceValue::Json(value) = &row.value
 		{
-			if auth.allows(row.kind, &row.id, value, management::Access::Manage) {
+			if app.budget_writes() && auth.allows(row.kind, &row.id, value, management::Access::Manage) {
 				row.resource_version = match row.source {
-					ConfigResourceSource::File
-						if app.state.storage.mode == ConfigStoreMode::File
-							&& app.ensure_file_writable().is_ok()
-							&& config_file_path(app).is_ok() =>
-					{
+					ConfigResourceSource::File if app.state.storage.mode == ConfigStoreMode::File => {
 						Some(file_budget_tag(value, precise.get(&row.id))?)
 					},
-					ConfigResourceSource::Database if !app.state.storage.is_read_only() => {
+					ConfigResourceSource::Database => {
 						Some(stored_budget_tag(row.uid.as_deref(), row.revision))
 					},
 					_ => None,
@@ -2712,6 +2713,14 @@ false,
 			state.storage.mode = mode;
 			state.database = Some(db);
 			state.xds.local_config = Some(ConfigSource::File(path.clone()));
+			assert!(app.budget_writes());
+			Arc::get_mut(&mut app.state).unwrap().storage.ui_read_only = true;
+			assert!(!app.budget_writes());
+			let state = Arc::get_mut(&mut app.state).unwrap();
+			state.storage.ui_read_only = false;
+			state.fleet = Some(Default::default());
+			assert!(!app.budget_writes());
+			Arc::get_mut(&mut app.state).unwrap().fleet = None;
 			let router = router(
 				app.state,
 				app.model_catalog,
