@@ -49,7 +49,9 @@ llm:
 
 ## 通过管理 API 维护预算
 
-`GET /api/config/resources/llm.budget` 返回当前用户可读的独立预算。每条资源以 `name` 为标识。使用 `PUT /api/config/resources/llm.budget/daily` 时，请将上面 daily 的完整预算对象放在 JSON 的 `value` 字段中。创建时发送 `If-None-Match: *`。混合模式中更新或删除托管项时用 `If-Match` 传回读取到的版本，文件内定义的项仍通过配置文件维护。文件写入锁只协调同一个进程中的请求。
+`GET /api/config/resources/llm.budget` 返回当前用户可读的独立预算。每条资源以 `name` 为标识。使用 `PUT /api/config/resources/llm.budget/daily` 时，请将上面 daily 的完整预算对象放在 JSON 的 `value` 字段中。创建时向集合地址 PUT，使用 `If-None-Match: *` 和 `{"resources":[{"value": ...}]}`。
+
+文件和混合模式中，更新或删除预算前读取条目的 `resourceVersion`，通过 `If-Match` 原样传回，包括其中的双引号。HTTP 412 表示版本已过期，请重新读取并核对变更。文件模式比较该条目的内容和精确金额，写入锁只协调同一进程中的请求。混合模式只允许修改数据库托管项，版本同时校验 UID 和 revision，可识别删除后同名重建。原有数字 revision 仍兼容数据库客户端。没有版本标记的条目在界面中只读。
 
 `llm.budget` 的 `scope.owner: self` 要求 `subject.user` 精确匹配当前用户。如果同时指定组，当前用户也必须属于该组。组预算、通配预算和全局预算需要独立授权。
 
