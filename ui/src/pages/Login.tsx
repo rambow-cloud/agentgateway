@@ -6,11 +6,16 @@ import logoDark from '@/assets/agw-dark.svg';
 import logoLight from '@/assets/agw-light.svg';
 import { withBasePath } from '@/uiBase';
 
+const messages = new Map([
+	['failed', 'Sign-in failed or was cancelled. Please try again.'],
+	['expired', 'Your session expired. Sign in again to continue.'],
+	['logout', 'You have signed out.']
+]);
+
 export function LoginPage() {
-	const returnTo = withBasePath(
-		new URLSearchParams(window.location.search).get('returnTo') || '/ui',
-		apiBase
-	);
+	const params = new URLSearchParams(window.location.search);
+	const message = messages.get(params.get('status') ?? '');
+	const returnTo = withBasePath(params.get('returnTo') || '/ui', apiBase);
 	const query = new URLSearchParams({ returnTo });
 
 	useEffect(() => {
@@ -28,7 +33,9 @@ export function LoginPage() {
 					<img className="brand-logo brand-logo-dark" src={logoDark} alt="agentgateway" />
 				</div>
 				<h1 id="login-heading">Sign in</h1>
-				<p>Sign in with your organization’s identity provider to continue.</p>
+				<p role="status">
+					{message ?? 'Sign in with your organization’s identity provider to continue.'}
+				</p>
 				<Button type="primary" size="large" block href={`${apiBase}/api/auth/login?${query}`}>
 					Sign in with SSO
 				</Button>

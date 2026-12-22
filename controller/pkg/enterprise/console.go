@@ -65,7 +65,7 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 		ui["clientSetup"] = fields{"llm": fields{"baseUrl": a.Playground}}
 	}
 	respond(w, fields{
-		"user": fields{"subject": user, "canLogout": false}, "build": fields{"version": "", "gitRevision": ""},
+		"user": fields{"subject": user, "canLogout": a.browserSession}, "build": fields{"version": "", "gitRevision": ""},
 		"ui": ui,
 		"config": fields{
 			"llm":     permissions["llm.model"] != nil || permissions["llm.provider"] != nil,

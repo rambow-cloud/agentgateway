@@ -26,6 +26,8 @@ var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "poli
 // narrow its authority, but cannot pick a different namespace in a request.
 type API struct {
 	Operator
+	Identity       *Identity
+	browserSession bool
 	Reviews        kubernetes.Interface
 	Audience       string
 	CostManagement bool
@@ -76,7 +78,21 @@ func granted(p *object, user authn.UserInfo, kind, verb string) bool {
 // Build the permission check once per request. The UI uses the same checks
 // for navigation that the API repeats on each operation.
 func (a API) permissions(ctx context.Context, token string) (string, permissionCheck) {
-	if token == "" || a.Audience == "" || len(validation.IsDNS1123Label(a.Namespace)) != 0 {
+	if token == "" || len(validation.IsDNS1123Label(a.Namespace)) != 0 {
+		return "", nil
+	}
+	if a.Identity != nil {
+		access, err := a.Identity.accessToken(ctx, token)
+		if err != nil {
+			return "", nil
+		}
+		sub, err := a.Identity.subjectFor(access)
+		if err != nil {
+			return "", nil
+		}
+		return sub.user, sub.coarse(a.CostManagement, a.Identity.writes)
+	}
+	if a.Audience == "" {
 		return "", nil
 	}
 	review, err := a.Reviews.AuthenticationV1().TokenReviews().Create(ctx, &authn.TokenReview{Spec: authn.TokenReviewSpec{Token: token, Audiences: []string{a.Audience}}}, metav1.CreateOptions{})
@@ -134,11 +150,18 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		http.Error(w, "Access denied", http.StatusForbidden)
-		return
+	var user string
+	var allowed permissionCheck
+	if ok {
+		user, allowed = a.permissions(ctx, raw)
+	} else if a.Identity != nil && len(r.Header.Values("Authorization")) == 0 {
+		session, found := a.Identity.browser.session(w, r)
+		if !found {
+			return
+		}
+		user, allowed = session.user, session.coarse(a.CostManagement, a.Identity.writes)
+		a.browserSession = true
 	}
-	user, allowed := a.permissions(ctx, raw)
 	if allowed == nil {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return

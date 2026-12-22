@@ -7,6 +7,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $name }}
+{{- if not $ui.oidc.issuer }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -32,12 +33,19 @@ subjects:
 - kind: ServiceAccount
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $name }}
 rules:
+{{- if $ui.oidc.issuer }}
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: [{{ default "enterprise-agentgateway-ui" $ui.nameOverride }}-rbac-config]
+  verbs: ["get"]
+{{- end }}
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gateways","httproutes"]
   verbs: ["list"]
@@ -75,6 +83,10 @@ spec:
       app.kubernetes.io/name: {{ $name }}
   template:
     metadata:
+      {{- if $ui.oidc.issuer }}
+      annotations:
+        checksum/oidc: {{ include (print $.Template.BasePath "/oidc.yaml") . | sha256sum }}
+      {{- end }}
       labels:
         app.kubernetes.io/name: {{ $name }}
     spec:
@@ -106,7 +118,41 @@ spec:
         - name: tls
           mountPath: /var/run/tls
           readOnly: true
+        {{- if $ui.oidc.issuer }}
+        - name: ui-backend-oidc-secret
+          mountPath: /usr/share/ui-backend/oidc-secret.txt
+          subPath: {{ required "ui.backend.oidc.secretKey is required" $ui.backend.oidc.secretKey | quote }}
+          readOnly: true
+        {{- end }}
         env:
+        {{- if $ui.oidc.issuer }}
+        - name: KAGENT_ENTERPRISE_UI_OIDC_ISSUER
+          value: {{ $ui.oidc.issuer | quote }}
+        - name: KAGENT_ENTERPRISE_UI_OIDC_CLIENT_ID
+          value: {{ required "ui.backend.oidc.clientId is required" $ui.backend.oidc.clientId | quote }}
+        - name: KAGENT_ENTERPRISE_UI_OIDC_UI_CLIENT_ID
+          value: {{ required "ui.oidc.clientId is required" $ui.oidc.clientId | quote }}
+        {{- with $ui.oidc.audience }}
+        - name: KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE
+          value: {{ . | quote }}
+        {{- end }}
+        - name: CLIENT_ID
+          value: {{ $ui.oidc.clientId | quote }}
+        - name: OIDC_ISSUER
+          value: {{ $ui.oidc.issuer | quote }}
+        - name: ADDITIONAL_OIDC_SCOPES
+          value: {{ join " " $ui.oidc.additionalScopes | quote }}
+        - name: MANAGEMENT_RBAC_MODE
+          value: {{ $ui.rbac.mode | quote }}
+        - name: MANAGEMENT_RBAC_USER_CLAIM
+          value: {{ required "ui.rbac.subjectMapping.userClaim is required" $ui.rbac.subjectMapping.userClaim | quote }}
+        - name: MANAGEMENT_RBAC_GROUPS_CLAIM
+          value: {{ required "ui.rbac.subjectMapping.groupsClaim is required" $ui.rbac.subjectMapping.groupsClaim | quote }}
+        - name: RBAC_CONFIG_MAP_NAME
+          value: {{ default "enterprise-agentgateway-ui" $ui.nameOverride }}-rbac-config
+        - name: AGENTGATEWAY_COST_WRITES_ENABLED
+          value: {{ $features.costManagementWrites | quote }}
+        {{- end }}
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:
@@ -119,6 +165,11 @@ spec:
         resources:
           {{- toYaml .Values.resources | nindent 10 }}
       volumes:
+      {{- if $ui.oidc.issuer }}
+      - name: ui-backend-oidc-secret
+        secret:
+          secretName: {{ include "enterprise.oidcSecret" . | quote }}
+      {{- end }}
       - name: tls
         secret:
           secretName: {{ required "ui.enabled requires tlsSecret" .Values.tlsSecret | quote }}

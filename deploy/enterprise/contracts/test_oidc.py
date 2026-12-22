@@ -1,0 +1,78 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+CHART = HERE.parents[2] / "controller/install/helm/agentgateway-enterprise"
+
+
+def render(*args):
+    data = subprocess.check_output([
+        "helm", "template", "test", str(CHART), "--set", "image=test,tlsSecret=tls,ui.enabled=true", *args
+    ], stderr=subprocess.PIPE)
+    return list(yaml.safe_load_all(data))
+
+
+def resource(docs, kind, name):
+    return next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+
+def settings(docs):
+    cm = resource(docs, "ConfigMap", "enterprise-agentgateway-ui-rbac-config")
+    return json.loads(cm["data"]["config"])
+
+
+class OIDC(unittest.TestCase):
+    def test_official_values(self):
+        reference = json.loads((Path(os.environ["AGW_CONTRACTS"]) / "kubernetes-oidc.json").read_bytes())
+        docs = render("-f", HERE / "oidc.yaml")
+        self.assertEqual(settings(docs), settings(reference))
+        self.assertFalse(any(d["kind"] == "ClusterRole" and d["metadata"]["name"].endswith("-ui") for d in docs))
+
+        def config(manifests, name):
+            pods = resource(manifests, "Deployment", name)["spec"]["template"]["spec"]
+            env = {e["name"]: e["value"] for c in pods["containers"] for e in c["env"]
+                   if "OIDC" in e["name"] or e["name"] in {
+                       "CLIENT_ID", "RBAC_CONFIG_MAP_NAME", "MANAGEMENT_RBAC_MODE",
+                       "MANAGEMENT_RBAC_USER_CLAIM", "MANAGEMENT_RBAC_GROUPS_CLAIM",
+                       "AGENTGATEWAY_COST_WRITES_ENABLED"}}
+            mounts = [m for c in pods["containers"] for m in c.get("volumeMounts", []) if "oidc" in m["name"]]
+            return env, mounts
+
+        self.assertEqual(config(docs, "test-ui"), config(reference, "enterprise-agentgateway-ui"))
+        secret = resource(docs, "Secret", "enterprise-agentgateway-ui-oidc-secret")
+        self.assertEqual(list(secret["data"]), ["clientSecret"])
+        docs.remove(secret)
+        self.assertNotIn("BACKEND_CLIENT_SECRET", str(docs))
+        self.assertNotIn(secret["data"]["clientSecret"], str(docs))
+
+    def test_reference_and_role_merge(self):
+        base = ["--set", "ui.oidc.issuer=https://id.example,ui.backend.oidc.secretRef=custom,"
+                "ui.oidc.audience=api,ui.oidc.additionalScopes[0]=groups,ui.rbac.roleMapping.roleMappings.dev=global.Reader"]
+        docs = render(*base)
+        self.assertFalse(any(d["kind"] == "Secret" for d in docs))
+        pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+        self.assertIn({"secretName": "custom"}, [v["secret"] for v in pod["volumes"]])
+        env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+        self.assertEqual(env["ADDITIONAL_OIDC_SCOPES"], "groups")
+        self.assertEqual(env["KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE"], "api")
+        roles = settings(docs)
+        self.assertEqual(roles["roleMappings"]["admins"], "global.Admin")
+        self.assertEqual(roles["roleMappings"]["dev"], "global.Reader")
+        self.assertEqual(roles["defaultRoles"], [])
+        for value in [[], ["global.Reader"]]:
+            docs = render(*base, "--set-json", "ui.rbac.roleMapping.defaultRoles=" + json.dumps(value))
+            self.assertEqual(settings(docs)["defaultRoles"], value)
+        for override in ["ui.rbac.roleMapping.defaultRoles=false", "ui.rbac.roleMapping.defaultRoles[0]=1",
+                         "ui.backend.oidc.secretRef=", "ui.oidc.clientId=", "ui.rbac.mode=fine-grained"]:
+            with self.assertRaises(subprocess.CalledProcessError):
+                render(*base, "--set", override)
+
+    def test_existing_proxy(self):
+        docs = render()
+        self.assertIn("tokenreviews", str(resource(docs, "ClusterRole", "default-test-ui")))
+        self.assertNotIn("KAGENT_ENTERPRISE_UI_OIDC_ISSUER", str(docs))
