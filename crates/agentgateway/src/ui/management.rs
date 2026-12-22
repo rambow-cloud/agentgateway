@@ -411,6 +411,22 @@ policies:
 	}
 
 	#[test]
+	fn destination_inventory_requires_file_access() {
+		let config = json!({"backends":[{"name":"same","host":"hidden.internal:8080"}]});
+		for (group, count) in [("auditors", 0), ("platform-admins", 1)] {
+			let permissions = with_claims(SAMPLE, json!(group));
+			assert!(permissions.permits_route("/api/config/resources/llm.provider", true));
+			let auth = super::super::AuthorizationContext {
+				permissions: Some(permissions),
+				..Default::default()
+			};
+			let mut rows = Vec::new();
+			super::super::destinations::append_backends(&mut rows, &config, &auth);
+			assert_eq!(rows.len(), count);
+		}
+	}
+
+	#[test]
 	fn presets_and_subject_union() {
 		let self_service = with_claims(SAMPLE, json!(["other", "developers"]));
 		assert_eq!(self_service.user.as_deref(), Some("alice@example.org"));

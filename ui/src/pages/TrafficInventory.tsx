@@ -50,6 +50,7 @@ type Traffic = {
 };
 
 export function resourceKey(row: ConfigResource) {
+	if (row.resourceKind === 'Backend' && row.source === 'file') return `backend:${row.id}`;
 	return row.uid || `${row.source}:${row.id}`;
 }
 
@@ -185,6 +186,18 @@ export function relatedRows(
 }
 
 export function destinationRoutes(destination: ConfigResource, routes: ConfigResource[]) {
+	if (destination.source !== 'managed') {
+		if (destination.resourceKind !== 'Backend') return [];
+		// Match the data plane's local_backend_reference, including explicit namespaces.
+		const key = (name: string) => (name.includes('/') ? name : `/${name}`);
+		return routes.filter(
+			row =>
+				row.source !== 'managed' &&
+				(row.value as LocalAttachedRoute).backends?.some(
+					b => typeof b.backend === 'string' && key(b.backend) === key(destination.id)
+				)
+		);
+	}
 	return routes.filter(
 		row =>
 			row.cluster === destination.cluster &&
@@ -207,7 +220,11 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 	const related = useConfigResourcesByKind(gateway ? 'traffic.route' : 'traffic.gateway', {
 		watch: true
 	});
-	const backends = useConfigResourcesByKind('llm.provider', { enabled: !gateway, watch: true });
+	const backends = useConfigResourcesByKind('llm.provider', {
+		enabled: !gateway,
+		watch: true,
+		view: 'destinations'
+	});
 	const v = row.value as Traffic;
 	const peers = (related.data?.resources ?? []).filter(peer =>
 		gateway ? attached(peer, row) : attached(row, peer)

@@ -33,6 +33,7 @@ mod accounting;
 pub(crate) mod archive;
 mod audit;
 pub(crate) mod client_setup;
+mod destinations;
 mod dimensions;
 pub(crate) mod management;
 mod model_hints;
@@ -637,6 +638,8 @@ enum ConfigResourceSource {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiConfigResource {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	resource_kind: Option<&'static str>,
 	/// The resource kind.
 	kind: ConfigResourceKind,
 	/// The resource id, unique within its kind.
@@ -697,6 +700,7 @@ struct UiConfigResourcesResponse {
 impl From<ConfigResource> for UiConfigResource {
 	fn from(resource: ConfigResource) -> Self {
 		Self {
+			resource_kind: None,
 			kind: resource.kind,
 			id: resource.id,
 			uid: resource.uid,
@@ -715,6 +719,7 @@ impl From<ConfigResource> for UiConfigResource {
 impl From<PreparedResource> for UiConfigResource {
 	fn from(resource: PreparedResource) -> Self {
 		Self {
+			resource_kind: None,
 			kind: resource.kind,
 			id: resource.id,
 			uid: None,
@@ -1130,28 +1135,42 @@ async fn list_config_resources(
 	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
-	list_resources(&app, &auth, None).await.map(Json)
+	list_resources(&app, &auth, None, false).await.map(Json)
+}
+
+#[derive(serde::Deserialize)]
+struct ResourceQuery {
+	view: Option<String>,
 }
 
 async fn list_config_resources_by_kind(
+	Query(query): Query<ResourceQuery>,
 	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 	Path(kind): Path<String>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
 	let kind = parse_api_kind(&kind)?;
-	list_resources(&app, &auth, Some(kind)).await.map(Json)
+	let inventory =
+		kind == ConfigResourceKind::LlmProvider && query.view.as_deref() == Some("destinations");
+	list_resources(&app, &auth, Some(kind), inventory)
+		.await
+		.map(Json)
 }
 
 async fn list_resources(
 	app: &App,
 	auth: &AuthorizationContext,
 	kind: Option<ConfigResourceKind>,
+	inventory: bool,
 ) -> Result<UiConfigResourcesResponse, ErrorResponse> {
 	let mut resources = Vec::new();
 	let mut precise = std::collections::HashMap::new();
 	if app.state.xds.local_config.is_some() {
 		let source = app.cfg()?.read_to_string().await?;
 		let config: Value = yaml::from_str(&source)?;
+		if inventory {
+			destinations::append_backends(&mut resources, &config, auth);
+		}
 		if kind.is_none_or(|k| k == ConfigResourceKind::LlmBudget)
 			&& config.pointer("/llm/budgets").is_some()
 		{
@@ -1193,6 +1212,10 @@ async fn list_resources(
 	}
 	resources.retain(|r| matches!(&r.value, ResourceValue::Json(v) if auth.allows(r.kind, &r.id, v, management::Access::View)));
 	for row in &mut resources {
+		if inventory && row.resource_kind.is_none() {
+			row.resource_kind = Some("Provider");
+			row.value = ResourceValue::Json(serde_json::json!({"type":"ai","name":row.id}));
+		}
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& let ResourceValue::Json(value) = &row.value
 		{
