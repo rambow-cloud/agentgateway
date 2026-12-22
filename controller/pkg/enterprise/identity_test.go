@@ -122,11 +122,11 @@ func (p *testIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "exchange", 400)
 			return
 		}
-		claims := fields{"aud": "browser", "nonce": p.auth.Get("nonce")}
+		claims := fields{"aud": "browser", "nonce": p.auth.Get("nonce"), "sub": "user-" + p.user}
 		if p.user == "unmapped" {
 			claims["Groups"] = []string{"none"}
 		}
-		respond(w, fields{"access_token": p.sign(fields{"preferred_username": "other", "Groups": []string{}}), "token_type": "Bearer", "id_token": p.sign(claims)})
+		respond(w, fields{"access_token": p.sign(fields{"sub": claims["sub"], "preferred_username": "other", "Groups": []string{}}), "token_type": "Bearer", "id_token": p.sign(claims)})
 	case "/end":
 		if p.user == "bob" {
 			p.user = "unmapped"
