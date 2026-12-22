@@ -103,6 +103,8 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 }
 
 type proxyProbe struct {
+	addr            string
+	update          func(string, *api.Resource)
 	post            func(string) int
 	calls           *atomic.Int32
 	install, reject func([]*api.Policy)
@@ -387,7 +389,13 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 				}
 			}
 		}
-		verify(proxyProbe{post, &calls, install, reject, budgetStatus, lastLog})
+		update := func(name string, resource *api.Resource) {
+			t.Helper()
+			version++
+			ads.updates <- []*discovery.Resource{encode(name, fmt.Sprint(version), resource)}
+			acked(fmt.Sprint(version))
+		}
+		verify(proxyProbe{addr, update, post, &calls, install, reject, budgetStatus, lastLog})
 		return
 	}
 

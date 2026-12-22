@@ -126,22 +126,29 @@ func TestTrafficRoleDelivery(t *testing.T) {
 	after, revoked := wait(0)
 	auth := &api.Policy{}
 	check(t, protojson.Unmarshal([]byte(`{"key":"auth","name":{"kind":"AgentgatewayPolicy","namespace":"red","name":"auth"},"traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[{"key":"test-virtual-key","metadata":{"group":"platform"}}]}}}`), auth))
-	for _, tc := range []struct {
-		rule *api.TrafficPolicySpec_RBAC
-		code int
-	}{{allow, 200}, {revoked, 403}} {
-		raw, err := protojson.Marshal(tc.rule)
+	modelRoute := func(rule *api.TrafficPolicySpec_RBAC) string {
+		raw, err := protojson.Marshal(rule)
 		check(t, err)
-		runProxy(t, []*api.Policy{auth}, nil, false, func(p proxyProbe) {
-			require.Equal(t, tc.code, p.post("test-virtual-key"))
-			if tc.code == 403 {
-				require.Zero(t, p.calls.Load())
-			}
-		}, func(resources map[string]string) {
-			resources["route"] = strings.Replace(resources["route"], "red/model", "red/router", 1)
-			resources["router"] = `{"backend":{"key":"red/router","name":{"name":"router","namespace":"red"},"modelRouter":{"routerKey":"red/router"}}}`
-			resources["model"] = fmt.Sprintf(`{"modelRoute":{"key":"red/mini","listenerKey":"red/ingress.http","routerKey":"red/router","match":{"model":"gpt-4o-mini"},"authorization":%s,"concreteModel":{"modelVisibility":"PUBLIC","backend":{"backend":"red/model"}}}}`, raw)
-		})
+		return fmt.Sprintf(`{"modelRoute":{"key":"red/mini","listenerKey":"red/ingress.http","routerKey":"red/router","match":{"model":"gpt-4o-mini"},"authorization":%s,"concreteModel":{"modelVisibility":"PUBLIC","backend":{"backend":"red/model"}}}}`, raw)
 	}
+	runProxy(t, []*api.Policy{auth}, nil, false, func(p proxyProbe) {
+		require.Equal(t, 200, p.post("test-virtual-key"))
+		for _, rule := range []*api.TrafficPolicySpec_RBAC{revoked, allow} {
+			r := &api.Resource{}
+			check(t, protojson.Unmarshal([]byte(modelRoute(rule)), r))
+			p.update("model", r)
+			if rule == revoked {
+				require.Equal(t, 403, p.post("test-virtual-key"))
+				require.Equal(t, int32(1), p.calls.Load())
+			} else {
+				require.Equal(t, 200, p.post("test-virtual-key"))
+			}
+		}
+	}, func(resources map[string]string) {
+		resources["route"] = strings.Replace(resources["route"], "red/model", "red/router", 1)
+		resources["router"] = `{"backend":{"key":"red/router","name":{"name":"router","namespace":"red"},"modelRouter":{"routerKey":"red/router"}}}`
+		resources["model"] = modelRoute(allow)
+	})
+	checkMCPRoles(t, auth, allow.RoleBindings, revoked.RoleBindings)
 	exerciseProxy(t, []*api.Policy{auth, before}, []*api.Policy{auth, after}, false)
 }
