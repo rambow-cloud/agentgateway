@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,4 +83,31 @@ func TestEnterpriseContracts(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ratelimit", func(t *testing.T) {
+		body, err := os.ReadFile("samples/ratelimit.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(body, r); err != nil {
+			t.Fatal(err)
+		}
+		spec := r.DeepCopy().Object["spec"]
+		if err := c.Create(t.Context(), r, client.FieldValidation("Strict")); err != nil {
+			t.Fatal(err)
+		}
+		status := map[string]any{"state": "ACCEPTED", "observedGeneration": r.GetGeneration()}
+		r.Object["status"] = status
+		if err := c.Status().Update(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+		stored := &unstructured.Unstructured{}
+		stored.SetGroupVersionKind(r.GroupVersionKind())
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(r), stored); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(spec, stored.Object["spec"]) || !reflect.DeepEqual(stored.Object["status"], status) {
+			t.Fatalf("spec or status lost: %v", stored.Object)
+		}
+	})
 }

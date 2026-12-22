@@ -1,0 +1,19 @@
+apiVersion: ratelimit.solo.io/v1alpha1
+kind: RateLimitConfig
+metadata:
+  name: token-limit
+  namespace: agentgateway-system
+spec:
+  raw:
+    descriptors:
+    - key: group
+      value: platform
+      rateLimit:
+        requestsPerUnit: 100
+        unit: DAY
+    rateLimits:
+    - type: TOKEN
+      actions:
+      - requestHeaders:
+          headerName: x-test-group
+          descriptorKey: group

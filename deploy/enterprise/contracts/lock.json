@@ -15,7 +15,8 @@
     "AgentgatewayPolicy": "45e160b641a6f8533710875649d65b1fbfeb3327a17a6456505c39537bc2e49f",
     "AgentgatewayModel": "0fdd90aecb7651a7600b221ea1ae4a576d66a456a90c039d3e03c81db5a870e4",
     "EnterpriseAgentgatewayBackend": "c2cf1336e659fcbe96d4e37c22bd80e404faa1631ffdea042b229d008d1c8f82",
-    "EnterpriseAgentgatewayModel": "f68fecf2e4887708e438d772a2a26d9dfef2eff80b382caddf42692d76faf3f6"
+    "EnterpriseAgentgatewayModel": "f68fecf2e4887708e438d772a2a26d9dfef2eff80b382caddf42692d76faf3f6",
+    "RateLimitConfig": "a39214d9f116d9b30e6489b89acbdf4593b226390ee678d42676dd83bca96777"
   },
   "render": {
     "kubernetes": "b6e09334b4930bd0a6b4db7a83753bb82d43ea16809f2ee441cd61372e1b38db",
