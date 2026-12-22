@@ -1,6 +1,7 @@
 package enterprise
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
@@ -86,12 +88,14 @@ func TestDimensionConfig(t *testing.T) {
 	call("admins", "GET", "", "", "", 403)
 }
 
-func TestDimensionsBrowser(t *testing.T) {
+func dimensionBrowserFixture(t *testing.T) (*testIssuer, API) {
+	t.Helper()
 	if os.Getenv("AGW_TEST_BROWSER") != "1" {
 		t.Skip("set AGW_TEST_BROWSER=1")
 	}
 	issuer, id := testIdentity(t)
 	id.controllerNamespace = systemNS
+	id.cluster = "local"
 	id.namespaces = []string{metav1.NamespaceAll}
 	api := API{Operator: Operator{Client: contractCluster(t), Namespace: "team-a"}, Identity: id, CostManagement: true}
 	const raw = `hierarchy:
@@ -111,11 +115,49 @@ attributes:
 `
 	_, err := api.Client.Resource(configMaps).Namespace(systemNS).Create(t.Context(), &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: raw}}}, metav1.CreateOptions{})
 	check(t, err)
-	_, err = api.Client.Resource(enterpriseBudgets).Namespace(systemNS).Create(t.Context(), contractSample(t, "budget"), metav1.CreateOptions{FieldValidation: "Strict"})
+	budget := contractSample(t, "budget")
+	budget.SetLabels(map[string]string{managedBy: uiOwner})
+	_, err = api.Client.Resource(enterpriseBudgets).Namespace(systemNS).Create(t.Context(), budget, metav1.CreateOptions{FieldValidation: "Strict"})
 	check(t, err)
+	return issuer, api
+}
+
+func TestDimensionsBrowser(t *testing.T) {
+	issuer, api := dimensionBrowserFixture(t)
 	origin := func(role string) string { return bearerUI(t, api, issuer.sign(fields{"Groups": []string{role}})) }
 	out, err := exec.CommandContext(t.Context(), "node", "dimensions.cjs", origin("writers"), origin("readers")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v %s", err, out)
+	}
+}
+
+func TestCoarseBrowser(t *testing.T) {
+	issuer, api := dimensionBrowserFixture(t)
+	api.Namespace = systemNS
+	ctx := t.Context()
+	// An accepted wildcard policy must have no effect in coarse mode.
+	policies := api.namespaced(managementPolicies)
+	_, err := policies.Create(ctx, contractSample(t, "admins"), metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	check(t, api.reconcileGrants(ctx))
+	policy, err := policies.Get(ctx, "admins", metav1.GetOptions{})
+	check(t, err)
+	status, err := statusOf(policy)
+	check(t, err)
+	require.True(t, meta.IsStatusConditionTrue(status.Conditions, "Accepted"))
+	ui, err := NewUI(os.DirFS(os.Getenv("AGW_UI_DIST")), api)
+	check(t, err)
+	server := httptest.NewServer(ui)
+	defer server.Close()
+	headers := fields{}
+	for _, role := range []string{"readers", "writers", "admins"} {
+		headers[role] = fields{"Authorization": "Bearer " + issuer.sign(fields{"preferred_username": "alice", "Groups": []string{role, "platform-admins"}})}
+	}
+	data, err := json.Marshal(fields{"origin": server.URL, "headers": headers})
+	check(t, err)
+	cmd := exec.CommandContext(ctx, "node", "coarse.cjs")
+	cmd.Stdin = strings.NewReader(string(data))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
