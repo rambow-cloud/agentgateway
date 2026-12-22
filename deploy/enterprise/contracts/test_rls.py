@@ -45,7 +45,14 @@ class RLS(unittest.TestCase):
                           pod["spec"]["containers"][0]["volumeMounts"])
             return pod["metadata"]["annotations"]["checksum/budget-extensions"]
         self.assertNotEqual(checksum(docs), checksum(render(CHART, *apis, "--set", "rateLimiter.image.tag=v1.2.3")))
-        for inactive in (manual, render(CHART, *apis[:-2]), render(CHART, *apis, "--set", "extensionDeployer.enabled=false")):
+        pg = render(CHART, *apis, "--set", "budgets.backend=postgres,database.url.secretName=db,"
+                    "database.url.secretKey=url,controller.xds.mode=either")
+        disabled = render(CHART, *apis, "--set", "extensionDeployer.enabled=false")
+        self.assertEqual(env(next(d for d in disabled if d["kind"] == "Deployment")
+                             ["spec"]["template"]["spec"]["containers"][0])["AGW_DISABLE_EXTENSION_DEPLOYER"], "true")
+        with self.assertRaises(subprocess.CalledProcessError):
+            render(CHART, "--set-string", "controller.extraEnv.AGW_DISABLE_EXTENSION_DEPLOYER=false")
+        for inactive in (manual, render(CHART, *apis[:-2]), disabled, pg):
             self.assertFalse(any(d["metadata"]["name"] == config["metadata"]["name"] for d in inactive))
 
     def test_shared_services(self):

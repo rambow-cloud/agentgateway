@@ -1,6 +1,6 @@
 {{- $auto := include "agentgateway.classBudgets" . -}}
 {{- $rls := and (.Values.rateLimiter | default dict).enabled (include "agentgateway.budgetAPIs" .) (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") -}}
-{{- if and (or $rls $auto) (ne .Values.controller.xds.mode "tls") }}
+{{- if and $rls (ne .Values.controller.xds.mode "tls") }}
 {{- fail "RLS budget delivery requires controller.xds.mode=tls" }}
 {{- end }}
 apiVersion: apps/v1
@@ -200,7 +200,13 @@ spec:
             - name: AGW_RLS_PORT
               value: {{ .Values.rateLimiter.ports.grpc | quote }}
             {{- end }}
+            {{- if and .Values.extensionDeployer (not .Values.extensionDeployer.enabled) }}
+            - {name: AGW_DISABLE_EXTENSION_DEPLOYER, value: "true"}
+            {{- end }}
             {{- if .Values.controller.extraEnv }}
+            {{- if hasKey .Values.controller.extraEnv "AGW_DISABLE_EXTENSION_DEPLOYER" }}
+            {{- fail "Use extensionDeployer.enabled instead of controller.extraEnv.AGW_DISABLE_EXTENSION_DEPLOYER" }}
+            {{- end }}
             {{- $extraEnv := .Values.controller.extraEnv }}
             {{- range $key := keys $extraEnv | sortAlpha }}
             {{- $value := index $extraEnv $key }}
