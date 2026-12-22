@@ -29,6 +29,11 @@ class Contracts(unittest.TestCase):
         compare(required.values(), self.crds)
         with self.assertRaisesRegex(ValueError, "Missing CRDs.*EnterpriseIdentityConfig"):
             compare(required.values(), self.crds, identity=True)
+        wrong = json.loads(json.dumps(obj))
+        wrong["spec"]["names"]["kind"] = "WrongIdentity"
+        for identity, candidates in [(False, required), (True, self.crds)]:
+            with self.assertRaisesRegex(ValueError, r"EnterpriseIdentityConfig.spec.names.kind"):
+                compare([*candidates.values(), wrong], self.crds, identity=identity)
         altered = {**obj, "spec": {**obj["spec"], "scope": "Cluster"}}
         with self.assertRaisesRegex(ValueError, r"EnterpriseIdentityConfig.spec.scope"):
             compare([*required.values(), altered], self.crds)

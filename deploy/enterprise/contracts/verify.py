@@ -33,12 +33,16 @@ def documents(raw):
 
 def compare(objects, reference=None, *, identity=False):
     specs = LOCK["spec"] | LOCK["optionalSpec"]
+    names = {crd["metadata"]["name"]: kind for kind, crd in (reference or {}).items()}
     found = {}
     for obj in objects:
         if obj["kind"] != "CustomResourceDefinition":
             continue
         spec = obj["spec"]
         kind = spec["names"]["kind"]
+        expected = names.get(obj["metadata"]["name"])
+        if expected and kind != expected:
+            raise ValueError(f"{expected}.spec.names.kind: got {kind}")
         if kind not in specs:
             continue
         if obj.get("apiVersion") != "apiextensions.k8s.io/v1":
