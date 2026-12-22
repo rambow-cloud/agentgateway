@@ -83,7 +83,9 @@ func (a API) serviceEndpoints(ctx context.Context, scope []string) (map[string][
 			o := &list.Items[i]
 			key := o.GetNamespace() + "/" + o.GetLabels()["kubernetes.io/service-name"]
 			ports := objects(o.Object, "ports")
- if len(ports)==0 {ports=[]fields{{}}}
+			if len(ports) == 0 {
+				ports = []fields{{}}
+			}
 			for _, ep := range objects(o.Object, "endpoints") {
 				c, _ := ep["conditions"].(fields)
 				addresses, _ := ep["addresses"].([]any)
@@ -106,7 +108,9 @@ func destinationDetails(o *object, spec, status fields, scope visibility) fields
 	result := fields{"name": o.GetName(), "conditions": observed(status, o.GetGeneration())}
 	if o.GetKind() == "Service" {
 		result["type"] = "Service"
- if scope.partialEndpoints {result["partialEndpoints"]=true}
+		if scope.partialEndpoints {
+			result["partialEndpoints"] = true
+		}
 		result["endpoints"] = scope.endpoints[o.GetNamespace()+"/"+o.GetName()]
 		if host := publicHost(value(spec, "externalName")); host != "" {
 			result["endpoints"] = []fields{{"host": host}}
