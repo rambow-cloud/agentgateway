@@ -197,7 +197,7 @@ function AnalyticsTimelineTooltip(props: {
 		.map(item => {
 			const key = String(item.dataKey ?? '');
 			const series = props.series.find(candidate => candidate.key === key);
-			return series && item.value ? { ...series, value: item.value } : null;
+			return series && item.value != null ? { ...series, value: item.value } : null;
 		})
 		.filter((item): item is { key: string; label: string; color: string; value: number } =>
 			Boolean(item)
@@ -279,7 +279,7 @@ export function analyticsLogFilters(filters: Record<AnalyticsDimension, string[]
 }
 
 export function analyticsFilterOptions(
-	usage: AnalyticsGroup[],
+	usage: Pick<AnalyticsGroup, 'group'>[],
 	dimensions: AnalyticsDimension[] = ANALYTICS_DIMENSIONS.map(item => item.value)
 ): Record<AnalyticsDimension, string[]> {
 	return {
@@ -463,16 +463,11 @@ export function analyticsTimelineData(
 	});
 	const totals = new Map<
 		string,
-		{
-			label: string;
-			requests: number;
-			tokens: number;
-			cost: number;
-			value: number;
-		}
+		{ key: string; label: string; requests: number; tokens: number; cost: number; value: number }
 	>();
 
 	for (const bucket of buckets) {
+		if (measure === 'cost' && bucket.unpricedRequests === bucket.requests) continue;
 		const bucketStart = new Date(bucket.start).getTime();
 		if (!Number.isFinite(bucketStart) || bucketStart < safeStart || bucketStart > safeEnd) continue;
 		const index = Math.min(
@@ -484,7 +479,8 @@ export function analyticsTimelineData(
 		);
 		if (dimensions.length > 0 && !Object.values(values).some(Boolean)) continue;
 		const label = analyticsDisplayName(values);
-		const key = `series_${stableSeriesKey(label)}`;
+		const identity = JSON.stringify(values);
+		const key = totals.get(identity)?.key ?? `series_${totals.size}`;
 		const tokens = bucket.totalTokens;
 		const requests = bucket.requests;
 		const cost = analyticsBucketCost(bucket);
@@ -493,7 +489,8 @@ export function analyticsTimelineData(
 		rows[index].tokens += tokens;
 		rows[index].cost += cost;
 		rows[index][key] = Number(rows[index][key] ?? 0) + value;
-		const existing = totals.get(key) ?? {
+		const existing = totals.get(identity) ?? {
+			key,
 			label,
 			requests: 0,
 			tokens: 0,
@@ -504,7 +501,7 @@ export function analyticsTimelineData(
 		existing.tokens += tokens;
 		existing.cost += cost;
 		existing.value += value;
-		totals.set(key, existing);
+		totals.set(identity, existing);
 	}
 
 	const series = [...totals.entries()]
@@ -513,8 +510,8 @@ export function analyticsTimelineData(
 				b[1].value - a[1].value || b[1].tokens - a[1].tokens || b[1].requests - a[1].requests
 		)
 		.slice(0, ANALYTICS_CHART_COLORS.length)
-		.map(([key, value], index) => ({
-			key,
+		.map(([, value], index) => ({
+			key: value.key,
 			label: value.label,
 			color: analyticsGroupColor(value.label, dimensions, index)
 		}));
@@ -538,24 +535,21 @@ export function analyticsBreakdownData(
 ): AnalyticsBreakdownRow[] {
 	const merged = new Map<
 		string,
-		{ name: string; tokens: number; requests: number; cost: number }
+		{ id: string; name: string; tokens: number; requests: number; cost: number }
 	>();
 	for (const item of usage) {
+		if (measure === 'cost' && item.unpricedRequests === item.requests) continue;
 		const values = Object.fromEntries(
 			dimensions.map(dimension => [dimension, analyticsGroupValue(item.group, dimension)])
 		);
 		if (dimensions.length > 0 && !Object.values(values).some(Boolean)) continue;
 		const name = analyticsDisplayName(values);
-		const current = merged.get(name) ?? {
-			name,
-			tokens: 0,
-			requests: 0,
-			cost: 0
-		};
+		const id = JSON.stringify(values);
+		const current = merged.get(id) ?? { id, name, tokens: 0, requests: 0, cost: 0 };
 		current.tokens += item.totalTokens;
 		current.requests += item.requests;
 		current.cost += analyticsUsageCost(item);
-		merged.set(name, current);
+		merged.set(id, current);
 	}
 	return [...merged.values()]
 		.map(item => ({ ...item, value: analyticsMeasureValue(item, measure) }))
@@ -563,7 +557,7 @@ export function analyticsBreakdownData(
 		.sort((a, b) => b.value - a.value || b.tokens - a.tokens || b.requests - a.requests)
 		.map((item, index) => ({
 			...item,
-			id: `breakdown_${stableSeriesKey(item.name)}`,
+
 			color: analyticsGroupColor(item.name, dimensions, index)
 		}))
 		.slice(0, 30);
@@ -704,14 +698,6 @@ function numberFromRecord(value: unknown, keys: string[]) {
 		if (Number.isFinite(number)) return number;
 	}
 	return 0;
-}
-
-function stableSeriesKey(value: string) {
-	let hash = 0;
-	for (let index = 0; index < value.length; index += 1) {
-		hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
-	}
-	return hash.toString(36);
 }
 
 function nestedAttribute(record: Record<string, unknown>, key: string) {

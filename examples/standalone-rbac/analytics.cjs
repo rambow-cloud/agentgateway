@@ -79,6 +79,66 @@ async function check() {
 			).toBeVisible();
 			await snap("logs");
 		}
+		user = "logreader";
+		const stats = "**/api/logs/analytics/summary";
+		await page.route(stats, (route) => {
+			errors.push("Unexpected analytics query");
+			return route.abort();
+		});
+		await page.goto(origin + "/ui/llm/logs");
+		await expect(
+			page.getByText(/team\/fast|gpt-4o-mini/).first(),
+		).toBeVisible();
+		await expect(
+			page.getByRole("link", { name: "Analytics", exact: true }),
+		).toHaveCount(0);
+		await page.getByText("All virtual keys", { exact: true }).click();
+		await expect(
+			page.getByText("client", { exact: true }).last(),
+		).toBeVisible();
+		await page.unroute(stats);
+		user = "analyst";
+		await page.goto(analytics);
+		await expect(
+			page
+				.getByRole("navigation", { name: "Primary" })
+				.getByRole("link", { name: "Analytics", exact: true }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("link", { name: "View logs", exact: true }),
+		).toHaveCount(0);
+		await expect(exp).toBeEnabled();
+		// Chart-only boundary fixture. The real CSV and ownership assertions above use PostgreSQL.
+		await page.route(stats, (route) => {
+			const now = Date.now();
+			const buckets = ["Aa", "BB", "unpriced"].map((name, i) => ({
+				group: { "agw.api_key.name": name },
+				requests: 1,
+				totalTokens: 1,
+				start: new Date(now - 180000).toISOString(),
+				cost: i === 0 ? 1 : 0,
+				unpricedRequests: i === 2 ? 1 : 0,
+			}));
+			return route.fulfill({
+				json: {
+					buckets,
+					groups: buckets,
+					bucketSeconds: 300,
+					timeRange: {
+						from: new Date(now - 3600000).toISOString(),
+						to: new Date(now).toISOString(),
+					},
+				},
+			});
+		});
+		await page.goto(analytics + "&metric=cost");
+		const series = page.locator(".dense-chart-legend");
+		await expect(series).toContainText("Aa");
+		await expect(series).toContainText("BB");
+		await expect(series).not.toContainText("unpriced");
+		await expect(
+			page.getByText("Incomplete cost data", { exact: true }),
+		).toBeVisible();
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();

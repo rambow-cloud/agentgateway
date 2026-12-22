@@ -312,6 +312,13 @@ function navigationGroups(
 		{ to: '/', label: 'Dashboard', icon: Home },
 		!dumpMode && { to: '/llm/playground', label: 'Playground', icon: Play },
 		!dumpMode &&
+			features?.logAccess?.logs === false &&
+			features.logAccess.analytics && {
+				to: '/llm/analytics',
+				label: 'Analytics',
+				icon: ScrollText
+			},
+		!dumpMode &&
 			features?.logAccess?.logs !== false && {
 				to: '/llm/logs',
 				label: 'Tracing',

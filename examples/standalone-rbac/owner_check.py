@@ -49,6 +49,12 @@ rbac:
   - name: developers
     subjects: [{{user: alice}}, {{user: bob}}]
     preset: self-service
+  - name: tracing
+    subjects: [{{user: logreader}}]
+    grants: [{{resource: logs, access: view}}]
+  - name: statistics
+    subjects: [{{user: analyst}}]
+    grants: [{{resource: analytics, access: view}}]
   - name: auditors
     subjects: [{{group: auditors}}]
     preset: viewer
@@ -238,7 +244,12 @@ llm:
                 ["node", Path(__file__).with_name("analytics.cjs")],
                 check=True,
                 input=json.dumps(
-                    {"port": port, "headers": {u: auth(u) for u in ("alice", "bob")}}
+                    {
+                        "port": port,
+                        "headers": {
+                            u: auth(u) for u in ("alice", "bob", "logreader", "analyst")
+                        },
+                    }
                 ),
                 text=True,
                 timeout=90,

@@ -218,6 +218,7 @@ function TrafficLogs() {
 	}, [load]);
 
 	useEffect(() => {
+		if (access?.analytics === false) return;
 		const loadSeq = filterOptionsSeqRef.current + 1;
 		filterOptionsSeqRef.current = loadSeq;
 		void (async () => {
@@ -248,7 +249,20 @@ function TrafficLogs() {
 				);
 			}
 		})();
-	}, [logFilters, models]);
+	}, [logFilters, models, access?.analytics]);
+	useEffect(() => {
+		if (access?.analytics !== false) return;
+		const discovered = analyticsFilterOptions(
+			response.logs.map(r => ({
+				group: {
+					...(typeof r.attributes === 'object' ? r.attributes : {}),
+					provider: r.genAi.providerName,
+					requestModel: r.genAi.requestModel
+				}
+			}))
+		);
+		setFilterOptionMap(current => mergeAnalyticsFilterOptions(current, discovered, logFilters));
+	}, [access?.analytics, response.logs, logFilters]);
 
 	useEffect(() => {
 		abortRef.current?.abort();
@@ -1092,7 +1106,7 @@ function analyticsCsvGroupValue(group: Record<string, unknown>, dimension: Analy
 
 function csvCell(value: unknown) {
 	const raw = value == null ? '' : String(value);
-	const text = typeof value === 'string' && /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+	const text = typeof value === 'string' && /^\s*[=+@-]/.test(raw) ? `'${raw}` : raw;
 	return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
