@@ -1,5 +1,11 @@
+export function playgroundURL(base: string, action: 'connect' | 'chat', query: string) {
+	if (base && (!base.startsWith('/') || base.startsWith('//') || /[\\?#\s]/.test(base)))
+		throw new Error('Playground requires a same-origin API path.');
+	return `${base.replace(/\/+$/, '')}/api/playground/${action}?${query}`;
+}
 export async function sendChatCompletion(args: {
 	baseUrl: string;
+	route?: { query: string; apiBase: string };
 	model: string;
 	apiKey?: string;
 	useSession?: boolean;
@@ -11,18 +17,23 @@ export async function sendChatCompletion(args: {
 	signal?: AbortSignal;
 	headers?: Record<string, string>;
 }) {
-	const url = `${args.baseUrl.replace(/\/$/, '')}/v1/chat/completions`;
+	const url = args.route
+		? playgroundURL(args.route.apiBase, 'chat', args.route.query)
+		: `${args.baseUrl.replace(/\/$/, '')}/v1/chat/completions`;
 	const headers: Record<string, string> = {
-		...args.headers,
+		...(args.route ? { 'X-Requested-With': 'agentgateway' } : args.headers),
 		'Content-Type': 'application/json'
 	};
-	if (args.apiKey) headers.Authorization = `Bearer ${args.apiKey}`;
+	if (args.apiKey) {
+		if (args.route) headers['X-Inference-Key'] = args.apiKey;
+		else headers.Authorization = `Bearer ${args.apiKey}`;
+	}
 	const response = await fetch(url, {
 		method: 'POST',
 		signal: args.signal,
 		redirect: 'error',
 		referrerPolicy: 'no-referrer',
-		credentials: args.useSession ? 'same-origin' : 'omit',
+		credentials: args.route || args.useSession ? 'same-origin' : 'omit',
 		headers,
 		body: JSON.stringify({
 			model: args.model,
@@ -34,6 +45,10 @@ export async function sendChatCompletion(args: {
 			stream_options: args.onText ? { include_usage: true } : undefined
 		})
 	});
+	if (args.route && response.status === 409)
+		throw new Error('Route unavailable or changed. Select a current route.');
+	if (args.route && response.status === 422)
+		throw new Error('Model unavailable or request rejected. Check the selected model and inputs.');
 	if (response.status === 403)
 		throw new Error('Inference access denied (403). Check your inference credentials.');
 	if (

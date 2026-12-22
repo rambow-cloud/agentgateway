@@ -70,7 +70,8 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 			"telemetry": false, "costManagement": a.CostManagement,
 			"costManagementWrites": a.CostManagement && !a.DisableCostWrites,
 			"catalog":              false, "configuration": false,
-			"playground": a.Playground != "" && permissions["llm.model"] != nil,
+			"playgroundRoutes": a.Playground != "" && a.Identity != nil,
+			"playground":       a.Playground != "" && permissions["llm.model"] != nil,
 		},
 	}
 	if a.Playground != "" {
@@ -139,12 +140,15 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 	if kind == "traffic.route" || kind == "traffic.policy" {
 		refs.backends = allowed("llm.provider", "list", "")
 	}
+	routing := kind == "traffic.route" && a.Identity != nil && a.Playground != ""
 	if namespace != "" {
 		if len(validation.IsDNS1123Label(namespace)) != 0 || (!slices.Contains(scope, metav1.NamespaceAll) && !slices.Contains(scope, namespace)) {
 			http.Error(w, "Namespace unavailable", http.StatusForbidden)
 			return
 		}
-		scope = []string{namespace}
+		if !routing {
+			scope = []string{namespace}
+		}
 	}
 	// Report policy failures identically for empty and hidden inventories.
 	if (kind == "traffic.route" || withParents) && a.routeGrants != nil {
@@ -184,14 +188,25 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 		http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
 		return
 	}
+	var paths map[string][]string
+	if routing && !partial {
+		paths = playgroundPaths(lists, a.Playground, refs)
+	}
 	for _, list := range lists {
 		for i := range list.Items {
 			obj := &list.Items[i]
+			if namespace != "" && obj.GetNamespace() != namespace {
+				continue
+			}
 			key := obj.GetNamespace() + "/" + obj.GetName()
 			if a.Identity != nil && a.Identity.fine && kind == "traffic.route" && !allowed(kind, "get", key) {
 				continue
 			}
 			row := projectInventory(kind, obj, refs)
+			if routing {
+				row["playgroundPaths"] = paths[string(obj.GetUID())]
+				row["resourceVersion"] = obj.GetResourceVersion()
+			}
 			row["namespace"], row["cluster"] = obj.GetNamespace(), "mgmt-cluster"
 			if a.Identity != nil {
 				row["cluster"] = a.Identity.cluster

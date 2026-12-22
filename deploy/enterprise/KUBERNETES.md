@@ -203,6 +203,12 @@ kubectl -n "$NS" get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.
 
 策略详情可跳转到有权查看且实际存在的 Gateway、HTTPRoute、Service、AgentgatewayBackend 和 EnterpriseAgentgatewayBackend。没有独立清单授权的类型（如 GRPCRoute、ListenerSet、InferencePool）不提供跳转。细粒度模式按对象授权 HTTPRoute，隐藏未授权的引用和无法逐项鉴权的路由选择器。JSON Viewer 仅给出脱敏投影，省略凭据、导入名称、描述、原始条件消息和策略参数值。控制器的 StatusSummary 表示未解析的附着目标，列表用 Partial 区分同时包含成功和失败目标的策略。
 
+### OIDC Playground
+
+与[官方请求路径](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/ui-observability/)一致，原生 OIDC 的请求经 UI 后端发往 Gateway 监听器。当前版本要求管理员把 `ui.playgroundOrigin` 设为单个受信任的 HTTPS 监听器源（如 `https://gateway.example.com`），从 UI Pod 验证 DNS、出口策略和服务证书。仅在路由共用此监听器且 watchNamespaces 覆盖其全部路由时开启。共用路径发生冲突或无法完整读取时，不允许转发。入口需执行数据面鉴权，控制台的查看权限不能替代推理授权。代理、日志和追踪系统不得采集推理请求正文及 `X-Inference-Key`。前置代理应关闭流缓冲并配置足够的超时。
+
+打开 Playground，选择已接纳并解析引用的 HTTPRoute。当前支持无附加头和查询匹配的 POST 字面路径，PathPrefix 如 `/openai` 会请求 `/openai/v1/chat/completions`，Exact 必须为完整聊天路径。输入独立推理令牌后点击 Connect。该步骤仅复验路由授权和版本，Send request 才会访问监听器。请求上限 1 MiB，时限 90 秒。切换路由或入口后重新连接。浏览器无需向推理网关跨域请求。旧代理模式仍使用上表的公开入口方式。
+
 ### 界面截图
 
 [M12 菜单差异、双模式截图与复现步骤](UI-AUDIT.md)

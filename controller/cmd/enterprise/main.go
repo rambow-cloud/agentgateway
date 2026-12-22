@@ -74,7 +74,7 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: ":8443", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32768}
+	server := &http.Server{Addr: ":8443", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 110 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32768}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServeTLS(tls+"/tls.crt", tls+"/tls.key") }()
 	select {
