@@ -89,6 +89,7 @@ export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKin
 	id: string;
 	uid?: string;
 	resourceVersion?: string;
+	editable?: boolean;
 	playgroundPaths?: string[];
 	cluster?: string;
 	namespace?: string;

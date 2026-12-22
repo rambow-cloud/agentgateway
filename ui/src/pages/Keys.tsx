@@ -204,6 +204,9 @@ export function KeysPage() {
 	const ui = runtime.data?.ui;
 	if (runtime.isLoading) return <StatusBanner state="loading" title="Loading keys" />;
 	if (!ui || runtime.error) return <StatusBanner state="bad" title="Access unavailable" />;
+	const policy = ui.features?.keyAccess;
+	if (policy && !policy.viewGlobal && !policy.viewLlm)
+		return <StatusBanner state="bad" title="Access unavailable" />;
 	const session = ui.governance;
 	if (session?.permissions.virtualKeys && ui.features?.costManagement !== false)
 		return <KeySets key={JSON.stringify(session)} session={session} />;
@@ -219,13 +222,26 @@ function KeysEditor() {
 	const access = useKeyAccess();
 	const llmEnabled = access.llmUsable;
 	const hybrid = runtime.data?.ui.configStoreMode === 'hybrid';
-	const keyQuery = useConfigResourcesByKind('identity.apiKey');
-	const llmQuery = useConfigResourcesByKind('llm.apiKey');
+	const policy = runtime.data?.ui.features?.keyAccess;
+	const keyQuery = useConfigResourcesByKind('identity.apiKey', {
+		enabled: policy?.viewGlobal !== false,
+		watch: !!policy
+	});
+	const llmQuery = useConfigResourcesByKind('llm.apiKey', {
+		enabled: policy?.viewLlm !== false,
+		watch: !!policy
+	});
+	const globalCreate = !keyQuery.forbidden && policy?.createGlobal !== false;
+	const llmCreate = !llmQuery.forbidden && policy?.createLlm;
+	const llmDefault = !globalCreate && llmCreate && !access.scopes;
 	const modelQuery = useConfigResourcesByKind('llm.model');
 	const virtualModelQuery = useConfigResourcesByKind('llm.virtualModel');
 	const keys = useMemo(
-		(): KeyResource[] => [...(keyQuery.data?.resources ?? []), ...(llmQuery.data?.resources ?? [])],
-		[keyQuery.data, llmQuery.data]
+		(): KeyResource[] => [
+			...(!keyQuery.isSuccess ? [] : keyQuery.data.resources),
+			...(!llmQuery.isSuccess ? [] : llmQuery.data.resources)
+		],
+		[keyQuery.isSuccess, llmQuery.isSuccess, keyQuery.data, llmQuery.data]
 	);
 	const showModels = llmEnabled || keys.some(row => row.kind === 'llm.apiKey');
 	const modelSuggestions = useMemo(
@@ -238,7 +254,14 @@ function KeysEditor() {
 	const [search, setSearch] = useState('');
 	const query = normalizeKeyName(search);
 	const filteredKeys = query
-		? keys.filter(({ value }) => normalizeKeyName(keyName(value)).includes(query))
+		? keys.filter(({ value }) =>
+				[
+					keyName(value),
+					value.metadata?.['agentgateway.dev/owner'],
+					value.metadata?.user,
+					value.metadata?.group
+				].some(v => typeof v === 'string' && normalizeKeyName(v).includes(query))
+			)
 		: keys;
 	const isLoading = runtime.isLoading || keyQuery.isLoading || llmQuery.isLoading;
 	const error = runtime.error ?? keyQuery.error ?? llmQuery.error;
@@ -249,21 +272,35 @@ function KeysEditor() {
 	});
 	const help = useSchemaHelp();
 	const [deleteKey, setDeleteKey] = useState<KeyResource | null>(null);
-	const [createdKey, setCreatedKey] = useState<{ value: string; scoped: boolean } | null>(null);
+	const [createdKey, setCreatedKey] = useState<
+		(Pick<KeyResource, 'kind' | 'id'> & { value: string; scoped: boolean }) | null
+	>(null);
 	const [keyDrawer, setKeyDrawer] = useStickyQueryParam('key');
 	const kind = keyDrawer?.startsWith('llm.apiKey:') ? 'llm.apiKey' : 'identity.apiKey';
-	const current = useLoadedRow(
+	const loaded = useLoadedRow(
 		keys,
 		kind,
 		keyDrawer?.startsWith(`${kind}:`) ? keyDrawer.slice(kind.length + 1) : undefined
 	);
+	const editable = (row: Pick<KeyResource, 'kind' | 'id'>) =>
+		!policy || keys.some(k => k.kind === row.kind && k.id === row.id && k.editable);
+	const current = loaded && editable(loaded) ? loaded : undefined;
+	const canReveal = !!createdKey && editable(createdKey);
+	const canDelete = !!deleteKey && editable(deleteKey);
+	useEffect(() => {
+		if (!canReveal) setCreatedKey(null);
+		if (!canDelete) setDeleteKey(null);
+	}, [canReveal, canDelete]);
 	const creatingScoped =
-		keyDrawer === 'new-scoped' && !!access.scopes?.length && !llmQuery.forbidden;
-	const creating = (keyDrawer === 'new' && !keyQuery.forbidden) || creatingScoped;
-	const llmOnly = creatingScoped || current?.kind === 'llm.apiKey';
+		keyDrawer === 'new-scoped' &&
+		!!access.scopes?.length &&
+		!llmQuery.forbidden &&
+		policy?.createLlm !== false;
+	const creating = (keyDrawer === 'new' && !!(globalCreate || llmDefault)) || creatingScoped;
+	const llmOnly = creatingScoped || (creating && !!llmDefault) || current?.kind === 'llm.apiKey';
 	const saving = upsertResource.isPending || deleteResource.isPending;
 	const saveError = upsertResource.error?.message ?? deleteResource.error?.message;
-	const databaseBacked = hybrid && (!current || current.source === 'database');
+	const databaseBacked = !!policy || (hybrid && (!current || current.source === 'database'));
 	const diffConfig = useRawGatewayConfig({
 		enabled: (creating || Boolean(current)) && !databaseBacked
 	});
@@ -283,7 +320,8 @@ function KeysEditor() {
 				row: current
 			},
 			{
-				onSuccess: response => {
+				onSuccess: async response => {
+					upsertResource.reset();
 					setSearch('');
 					closeKeyDrawer();
 					// A key generated by the gateway is returned once, alongside its hash.
@@ -291,7 +329,18 @@ function KeysEditor() {
 					const generated =
 						saved && hasKeyValue(saved) && 'keyHash' in saved ? saved.key : undefined;
 					const created = createdRawKey ?? generated;
-					if (created) setCreatedKey({ value: created, scoped: !!key.scope });
+					if (!created) return;
+					const id = response.resources[0].id;
+					const kind = llmOnly ? 'llm.apiKey' : 'identity.apiKey';
+					if (policy) {
+						const refreshed = await (llmOnly ? llmQuery : keyQuery).refetch();
+						if (
+							!refreshed.isSuccess ||
+							!refreshed.data.resources.some(r => r.id === id && r.editable)
+						)
+							return;
+					}
+					setCreatedKey({ id, kind, value: created, scoped: !!key.scope });
 				}
 			}
 		);
@@ -299,7 +348,7 @@ function KeysEditor() {
 
 	const newButton = (
 		<>
-			{access.scopes && (
+			{access.scopes && policy?.createLlm !== false && (
 				<Button
 					disabled={saving || isLoading || !!error || llmQuery.forbidden || !access.scopes.length}
 					onClick={() => setKeyDrawer('new-scoped')}
@@ -307,14 +356,16 @@ function KeysEditor() {
 					New scoped LLM key
 				</Button>
 			)}
-			<Button
-				type="primary"
-				icon={<Plus size={16} />}
-				disabled={saving || isLoading || !!error || keyQuery.forbidden}
-				onClick={() => setKeyDrawer('new')}
-			>
-				{access.scopes ? 'New global key' : 'New key'}
-			</Button>
+			{(globalCreate || llmDefault) && (
+				<Button
+					type="primary"
+					icon={<Plus size={16} />}
+					disabled={saving || isLoading || !!error}
+					onClick={() => setKeyDrawer('new')}
+				>
+					{access.scopes ? 'New global key' : 'New key'}
+				</Button>
+			)}
 		</>
 	);
 	return (
@@ -350,7 +401,7 @@ function KeysEditor() {
 						<Input
 							allowClear
 							prefix={<Search size={16} />}
-							placeholder="Search by name"
+							placeholder="Search name or owner"
 							aria-label="Search by name"
 							value={search}
 							onChange={event => setSearch(event.target.value)}
@@ -415,7 +466,17 @@ function KeysEditor() {
 								title: 'Metadata',
 								key: 'metadata',
 								width: '18%',
-								render: (_, { value: item }) => <MetadataSummary value={item.metadata} />
+								render: (_, { value: item, source }) => (
+									<>
+										<MetadataSummary value={item.metadata} />
+										{policy && (
+											<small className="muted" style={{ display: 'block' }}>
+												Owner: {String(item.metadata?.['agentgateway.dev/owner'] ?? 'Unassigned')} ·{' '}
+												{source}
+											</small>
+										)}
+									</>
+								)
 							},
 							{
 								title: 'Budget usage',
@@ -435,36 +496,37 @@ function KeysEditor() {
 								width: '11%',
 								align: 'right',
 								onHeaderCell: () => ({ 'aria-label': 'Actions' }),
-								render: (_, item) => (
-									<div className="row-actions">
-										<Tooltip content="Edit key">
-											<Button
-												type="text"
-												size="small"
-												aria-label="Edit key"
-												icon={<Pencil size={14} />}
-												onClick={() => setKeyDrawer(apiKeyRef(item))}
-											/>
-										</Tooltip>
-										<Tooltip
-											content={
-												hybrid && item.source === 'file'
-													? 'File-owned keys cannot be deleted here'
-													: 'Delete key'
-											}
-										>
-											<Button
-												type="text"
-												danger
-												size="small"
-												aria-label="Delete key"
-												icon={<Trash2 size={14} />}
-												disabled={saving || (hybrid && item.source === 'file')}
-												onClick={() => setDeleteKey(item)}
-											/>
-										</Tooltip>
-									</div>
-								)
+								render: (_, item) =>
+									item.editable !== false && (
+										<div className="row-actions">
+											<Tooltip content="Edit key">
+												<Button
+													type="text"
+													size="small"
+													aria-label="Edit key"
+													icon={<Pencil size={14} />}
+													onClick={() => setKeyDrawer(apiKeyRef(item))}
+												/>
+											</Tooltip>
+											<Tooltip
+												content={
+													hybrid && item.source === 'file'
+														? 'File-owned keys cannot be deleted here'
+														: 'Delete key'
+												}
+											>
+												<Button
+													type="text"
+													danger
+													size="small"
+													aria-label="Delete key"
+													icon={<Trash2 size={14} />}
+													disabled={saving || (hybrid && item.source === 'file')}
+													onClick={() => setDeleteKey(item)}
+												/>
+											</Tooltip>
+										</div>
+									)
 							}
 						]}
 					/>
@@ -476,7 +538,9 @@ function KeysEditor() {
 					key={keyDrawer}
 					initial={current?.value ?? newVirtualKey()}
 					config={diffConfig.data}
-					databaseConfigured={Boolean(runtime.data?.config?.database)}
+					databaseConfigured={
+						runtime.data?.ui.features?.budgetDatabase ?? Boolean(runtime.data?.config?.database)
+					}
 					modelSuggestions={modelSuggestions}
 					previousId={current?.id}
 					llmOnly={llmOnly}
@@ -492,7 +556,7 @@ function KeysEditor() {
 					onSave={saveKey}
 				/>
 			) : null}
-			{deleteKey ? (
+			{deleteKey && canDelete ? (
 				<ConfirmDialog
 					title="Delete API key?"
 					destructive
@@ -515,7 +579,7 @@ function KeysEditor() {
 					</p>
 				</ConfirmDialog>
 			) : null}
-			{createdKey ? (
+			{createdKey && canReveal ? (
 				<ConfirmDialog
 					title="Copy your new API key"
 					confirmLabel="Done"
@@ -757,7 +821,9 @@ function KeyEditor(props: {
 			title={
 				props.llmOnly
 					? isNew
-						? 'Create scoped LLM key'
+						? props.scopes
+							? 'Create scoped LLM key'
+							: 'Create virtual API key'
 						: 'Edit LLM-only API key'
 					: props.previousId
 						? 'Edit global API key'

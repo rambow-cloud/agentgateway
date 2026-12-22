@@ -96,8 +96,14 @@ export function runtimeConfigError(runtime: RuntimeInfo | undefined) {
 }
 
 function accessScope(data?: RuntimeInfo) {
-	if (!data?.ui.access && !data?.ui.governance && !data?.user?.subject) return undefined;
-	return [data.user?.subject, data.ui.access, data.ui.governance];
+	if (
+		!data?.ui.access &&
+		!data?.ui.governance &&
+		!data?.user?.subject &&
+		!data?.ui.features?.keyAccess
+	)
+		return undefined;
+	return [data.user?.subject, data.ui.access, data.ui.governance, data.ui.features?.keyAccess];
 }
 
 export function useRuntimeInfo(options?: { watchAccess?: boolean }) {
@@ -378,13 +384,23 @@ export function useMcpClientAuth(endpoint: McpServerEndpoint | undefined) {
 }
 
 export function useBudgetStatus(options?: { enabled?: boolean }) {
-	return useQuery({
-		queryKey: ['budgetStatus'],
+	const runtime = useRuntimeInfo({ watchAccess: true });
+	const access = accessScope(runtime.data);
+	const enabled = runtime.isSuccess && (options?.enabled ?? true);
+	const status = useQuery({
+		queryKey: ['budgetStatus', access],
 		queryFn: getBudgetStatus,
-		enabled: options?.enabled ?? true,
-		refetchInterval: 15_000,
+		enabled,
+		gcTime: access ? 0 : undefined,
+		refetchOnWindowFocus: access ? 'always' : false,
+		refetchInterval: 15000,
 		retry: false
 	});
+	return {
+		isLoading: status.isLoading,
+		error: status.error,
+		data: enabled && status.isSuccess ? status.data : undefined
+	};
 }
 
 export function useConfigDumpMode() {
@@ -623,6 +639,7 @@ const singletonKinds = new Set<ConfigResourceKind>([
 export function useUpsertConfigResource() {
 	const queryClient = useQueryClient();
 	return useMutation({
+		gcTime: 0,
 		mutationFn: async (input: UpsertConfigResourceInput) => {
 			await requireWritableRuntime(queryClient);
 			const previousId = input.previousId;
