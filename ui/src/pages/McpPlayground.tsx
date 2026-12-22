@@ -25,6 +25,7 @@ import '@/pages/ManagedMcp.css';
 import {
 	connectorMcpVersion,
 	type McpAuth,
+	McpSessionEnded,
 	type McpVersion,
 	sendMcpJsonRpc
 } from '@/api/playgroundApi';
@@ -975,6 +976,11 @@ export function ManagedMcpPlayground({
 				setResult(output);
 			}
 		} catch (e) {
+			if (e instanceof McpSessionEnded) {
+				setSession(undefined);
+				choose();
+				showSchema(false);
+			}
 			setError(e instanceof Error ? e.message : 'MCP request failed.');
 		} finally {
 			pending.current = null;

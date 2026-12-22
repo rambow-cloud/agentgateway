@@ -21,10 +21,11 @@ import (
 )
 
 func TestElicitationChallenge(t *testing.T) {
-	for _, bad := range []string{"", "[]", `{"url":"javascript:alert(1)"}`, `{"url":"https://other.test/authorize"}`, `{"url":"https://ui.test/elicitations?code=private"}`, `{"url":"https://user@host/elicitations"}`, strings.Repeat(" ", 4096) + `{"url":"https://host/elicitations"}`} {
-		require.False(t, elicitationChallenge(strings.NewReader(bad)))
+	require.Nil(t, mcpErrorBody(strings.NewReader(strings.Repeat(" ", 4096)+`{"url":"https://host/elicitations"}`)))
+	for _, bad := range []string{"", "[]", `{"url":"javascript:alert(1)"}`, `{"url":"https://other.test/authorize"}`, `{"url":"https://ui.test/elicitations?code=private"}`, `{"url":"https://user@host/elicitations"}`} {
+		require.False(t, elicitationChallenge([]byte(bad)))
 	}
-	require.True(t, elicitationChallenge(strings.NewReader(`{"url":"https://ui.test/elicitations","status_url":null}`)))
+	require.True(t, elicitationChallenge([]byte(`{"url":"https://ui.test/elicitations","status_url":null}`)))
 }
 
 func TestInteractiveElicitation(t *testing.T) {
