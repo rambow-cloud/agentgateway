@@ -13,6 +13,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -70,21 +71,34 @@ func (o Operator) watch(ctx context.Context, reconcile func(context.Context) err
 }
 
 func watchResources(ctx context.Context, f dynamicinformer.DynamicSharedInformerFactory, scope string, reconcile func(context.Context) error, watched ...schema.GroupVersionResource) error {
+	informers := make([]cache.SharedIndexInformer, 0, len(watched))
+	for _, gvr := range watched {
+		informers = append(informers, f.ForResource(gvr).Informer())
+	}
+	return watchInformers(ctx, scope, reconcile, informers...)
+}
+
+// Informers can have different scopes and field selectors. Reconcile only
+// after all initial lists are complete, including any named ConfigMap.
+func watchInformers(ctx context.Context, scope string, reconcile func(context.Context) error, informers ...cache.SharedIndexInformer) error {
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	defer q.ShutDown()
 	enqueue := func(any) { q.Add(scope) }
-	for _, gvr := range watched {
-		_, err := f.ForResource(gvr).Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, v any) { enqueue(v) }, DeleteFunc: enqueue})
+	var synced []cache.InformerSynced
+	for _, informer := range informers {
+		_, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, v any) { enqueue(v) }, DeleteFunc: enqueue})
 		if err != nil {
 			return err
 		}
+		synced = append(synced, informer.HasSynced)
 	}
-	f.Start(ctx.Done())
-	defer f.Shutdown()
-	for _, synced := range f.WaitForCacheSync(ctx.Done()) {
-		if !synced {
-			return ctx.Err()
-		}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for _, informer := range informers {
+		wg.Go(func() { informer.RunWithContext(ctx) })
+	}
+	if !cache.WaitForCacheSync(ctx.Done(), synced...) {
+		return ctx.Err()
 	}
 	go func() { <-ctx.Done(); q.ShutDown() }()
 	enqueue(nil)
