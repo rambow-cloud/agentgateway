@@ -288,7 +288,7 @@ function PlaygroundContent({
 	const [selectedKeyRef, setSelectedKeyRef] = useStoredStringState(storageKeys.selectedKey, '');
 	const [apiKey, setApiKey] = useState('');
 	const [system, setSystem] = useState('You are a concise assistant.');
-	const [systemOpen, setSystemOpen] = useState(!!route);
+	const [systemOpen, setSystemOpen] = useState(true);
 	const [prompt, setPrompt] = useState('');
 	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [error, setError] = useState<string | null>(null);
@@ -719,7 +719,7 @@ function PlaygroundContent({
 		<>
 			<Field label="User message">
 				<Input.TextArea
-					rows={route ? 3 : 6}
+					rows={3}
 					value={prompt}
 					onChange={event => setPrompt(event.target.value)}
 					onKeyDown={event => {
@@ -839,10 +839,10 @@ function PlaygroundContent({
 					{corsSaveError}
 				</StatusBanner>
 			) : null}
-			<section className={route ? 'page-stack playground-routed' : 'playground-shell'}>
+			<section className="page-stack playground-llm">
 				<Panel className="playground-config-panel">
 					<div className="section-heading">
-						<h3>{route ? 'AI Request' : 'Configuration'}</h3>
+						<h3>AI Request</h3>
 					</div>
 					<div className="playground-setup-bar">
 						<div className="playground-control-row">
@@ -1005,10 +1005,10 @@ function PlaygroundContent({
 							/>
 						</Field>
 					</details>
-					{route && requestForm}
+					{requestForm}
 				</Panel>
 				<Panel className="playground-chat-panel">
-					{route && <h3>AI Response</h3>}
+					<h3>AI Response</h3>
 					{runSteps.length ? <RunTimeline steps={runSteps} /> : null}
 					<div className="mini-chat">
 						{messages.length === 0 && !loading ? (
@@ -1039,7 +1039,6 @@ function PlaygroundContent({
 							</div>
 						) : null}
 					</div>
-					{!route && requestForm}
 				</Panel>
 			</section>
 		</div>

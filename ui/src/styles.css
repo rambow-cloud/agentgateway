@@ -781,17 +781,17 @@ h4.field-label {
 	flex-direction: column;
 }
 
-.playground-routed .playground-chat-panel,
-.playground-routed .mini-chat {
+.playground-llm .playground-chat-panel,
+.playground-llm .mini-chat {
 	min-height: 0;
 }
-.playground-routed .playground-config-panel {
+.playground-llm .playground-config-panel {
 	align-self: stretch;
 	grid-template-columns: minmax(0, 1fr);
 	display: grid;
 	gap: 12px;
 }
-.playground-routed .button-row .ant-btn-primary {
+.playground-llm .button-row .ant-btn-primary {
 	flex: 1;
 }
 .playground-response-panel {

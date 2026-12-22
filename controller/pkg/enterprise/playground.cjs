@@ -78,8 +78,13 @@ async function run() {
 				await expect(page.getByText("Loading LLM configuration")).toHaveCount(
 					0,
 				);
-				if (mode === "kubernetes")
-					expect((await prompt.boundingBox()).width).toBeGreaterThan(850);
+				await expect(
+					page.getByRole("heading", { name: "AI Request" }),
+				).toBeVisible();
+				await expect(
+					page.getByRole("heading", { name: "AI Response" }),
+				).toBeVisible();
+				expect((await prompt.boundingBox()).width).toBeGreaterThan(850);
 				await snap("request");
 				await send("hello");
 				await expect(page.getByText("First", { exact: true })).toBeVisible();
