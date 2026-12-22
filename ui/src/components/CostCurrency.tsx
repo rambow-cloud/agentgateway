@@ -6,6 +6,11 @@ import { requestJson } from '@/api/base';
 import { type BudgetEntry, budgetLimit } from '@/budgetRows';
 import { fromDollars, type Quote, type ReferenceRates } from '@/currency';
 
+function quoteFor(table: ReferenceRates | undefined, code: string): Quote | undefined {
+	if (!table || code === 'USD' || !table.rates[code] || !table.rates.USD) return;
+	return { code, date: table.date, usd: table.rates.USD, local: table.rates[code] };
+}
+
 export const CurrencyContext = createContext<Quote | undefined>(undefined);
 export function CostCurrency({ select }: { select: (quote: Quote | undefined) => void }) {
 	const [opened, setOpened] = useState(false);
@@ -21,6 +26,18 @@ export function CostCurrency({ select }: { select: (quote: Quote | undefined) =>
 	const table = query.isError || query.isFetching ? undefined : query.data;
 	useEffect(() => {
 		if (!quote) return;
+		if (table) {
+			const latest = quoteFor(table, quote.code);
+			if (
+				!latest ||
+				latest.date !== quote.date ||
+				latest.local !== quote.local ||
+				latest.usd !== quote.usd
+			) {
+				select(latest);
+				return;
+			}
+		}
 		// Drop the display currency on failed refresh or expiry. The draft is in USD.
 		const remaining = Date.parse(quote.date) + 7 * 86400000 - Date.now();
 		if (query.isError || !(remaining > 0)) {
@@ -29,7 +46,7 @@ export function CostCurrency({ select }: { select: (quote: Quote | undefined) =>
 		}
 		const timer = setTimeout(() => select(undefined), remaining);
 		return () => clearTimeout(timer);
-	}, [quote, query.isError, select]);
+	}, [quote, table, query.isError, select]);
 	return (
 		<>
 			{query.isError && (
@@ -46,16 +63,8 @@ export function CostCurrency({ select }: { select: (quote: Quote | undefined) =>
 				options={Object.keys(table?.rates ?? { USD: '1' })
 					.sort()
 					.map(value => ({ value }))}
-				onOpenChange={open => {
-					setOpened(open);
-				}}
-				onChange={code =>
-					select(
-						code === 'USD' || !table
-							? undefined
-							: { code, date: table.date, usd: table.rates.USD, local: table.rates[code] }
-					)
-				}
+				onOpenChange={setOpened}
+				onChange={code => select(quoteFor(table, code))}
 			/>
 		</>
 	);

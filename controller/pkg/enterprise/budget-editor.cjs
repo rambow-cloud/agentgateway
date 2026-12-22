@@ -46,11 +46,13 @@ async function test(browser, mode, url) {
 		if (mode === "currency") {
 			const today = new Date().toISOString().slice(0, 10);
 			let offline = false;
+			let rates = { USD: "1.25", EUR: "1" };
+			let date = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 			await page.route("**/api/costs/reference-rates", (route) =>
 				route.fulfill(
 					offline
 						? { status: 503, body: "offline" }
-						: { json: { date: today, rates: { USD: "1.25", EUR: "1" } } },
+						: { json: { date, rates } },
 				),
 			);
 			await choose("Display currency", "EUR");
@@ -83,6 +85,23 @@ async function test(browser, mode, url) {
 				amount: 13,
 				unit: "USD",
 			});
+			await choose("Display currency", "EUR");
+			await button("Edit shared-eur").click();
+			const currency = page.getByRole("combobox", { name: "Display currency" });
+			date = today;
+			rates.USD = "1.10";
+			await currency.press("ArrowDown");
+			await expect(input("Limit amount")).toHaveValue("11.82");
+			await currency.press("Escape");
+			await input("Limit amount").fill("10");
+			await expect(page.getByText("Saves as $11.00 USD")).toBeVisible();
+			await snap("new-rate");
+			rates = { USD: "1.10" };
+			await currency.press("ArrowDown");
+			await expect(input("Limit amount")).toHaveValue("11");
+			await currency.press("Escape");
+			await button("Cancel").click();
+			rates.EUR = "1";
 			await choose("Display currency", "EUR");
 			offline = true;
 			await page
