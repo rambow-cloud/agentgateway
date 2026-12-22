@@ -9,6 +9,8 @@ import (
 
 func TestTrafficRoleProjection(t *testing.T) {
 	const raw = `
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayPolicy
 metadata: {name: team, namespace: finance}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: proxy}]
@@ -32,9 +34,9 @@ spec:
 `
 	var obj nativeObject
 	require.NoError(t, yaml.Unmarshal([]byte(raw), &obj))
-	p, names := rolePolicy(&obj)
-	require.Len(t, names, 4)
-	require.True(t, names.HasAll("reader", "writer", "staff", "blocked"))
+	p, refs := rolePolicy(&obj)
+	require.Len(t, refs.names, 4)
+	require.True(t, refs.names.HasAll("reader", "writer", "staff", "blocked"))
 	require.Equal(t, "finance", p.Namespace)
 	require.Len(t, p.Spec.TargetRefs, 1)
 	policies, err := TranslatePolicyToAgw(PolicyCtx{}, p)
@@ -57,19 +59,26 @@ func TestDirectTrafficRolesAndInvalidExpression(t *testing.T) {
 		expr      string
 		deny, all bool
 	}{
-		{"ent.has_role('admin')", false, true},
+		{"ent.has_role('admin')", false, false},
+		{"ent.has_role(jwt.team)", false, true},
+		{"jwt.sub == 'has_role'", false, false},
+		{"true // ent.has_role('admin')", false, false},
 		{"true) || true || (false", true, false},
 	} {
 		var obj nativeObject
-		require.NoError(t, yaml.Unmarshal([]byte(`spec:
+		require.NoError(t, yaml.Unmarshal([]byte(`apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayPolicy
+spec:
   traffic:
     authorization:
-      roles: {anyOf: [user]}
+      roles: {anyOf: [user, '*']}
       policy:
         matchExpressions: ["`+tc.expr+`"]
 `), &obj))
 		p, requested := rolePolicy(&obj)
-		require.Equal(t, tc.all, requested.Has("*"))
+		require.Equal(t, tc.all, requested.dynamic)
+		require.True(t, requested.names.Has("*"))
+		require.Equal(t, tc.expr == "ent.has_role('admin')", requested.names.Has("admin"))
 		r, err := TranslateAuthorization(p.Spec.Traffic.Authorization)
 		require.NoError(t, err)
 		if tc.deny {

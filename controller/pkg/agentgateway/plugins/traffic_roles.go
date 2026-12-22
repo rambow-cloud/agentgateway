@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/cel-go/common/ast"
 	"istio.io/istio/pkg/kube/controllers"
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/krt"
@@ -53,14 +54,14 @@ func NewTrafficRolePlugin(c *AgwCollections) AgwPlugin {
 				return nil
 			}
 			var snapshot *api.TrafficRoleBindings
-			if len(requested) > 0 {
+			if requested.dynamic || len(requested.names) > 0 {
 				cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
 				var matching []*nativeObject
-				if requested.Has("*") {
+				if requested.dynamic {
 					matching = krt.Fetch(ctx, bindings)
 				} else {
 					seen := sets.New[string]()
-					for role := range requested {
+					for role := range requested.names {
 						for _, binding := range byRole.Fetch(ctx, role) {
 							if !seen.Has(binding.GetName()) {
 								seen.Insert(binding.GetName())
@@ -95,11 +96,37 @@ func NewTrafficRolePlugin(c *AgwCollections) AgwPlugin {
 	return AgwPlugin{ContributesPolicies: map[schema.GroupKind]PolicyPlugin{nativeGV.WithKind(nativePolicyKind).GroupKind(): {Build: build}}}
 }
 
+type roleReferences struct {
+	names   sets.Set[string]
+	dynamic bool
+}
+
+// Track literal ent.has_role arguments separately from computed expressions.
+// A quoted "*" is just a role name, never a request for the full catalog.
+func (refs *roleReferences) inspect(expr ast.Expr) {
+	if expr.Kind() != ast.CallKind {
+		return
+	}
+	call := expr.AsCall()
+	if call.FunctionName() != "has_role" || !call.IsMemberFunction() || call.Target().Kind() != ast.IdentKind || call.Target().AsIdent() != "ent" {
+		return
+	}
+	for _, arg := range call.Args() {
+		if arg.Kind() != ast.LiteralKind {
+			refs.dynamic = true
+			continue
+		}
+		if name, ok := arg.AsLiteral().Value().(string); ok {
+			refs.names.Insert(name)
+		}
+	}
+}
+
 // Project only authorization fields. Other policy sections have independent
 // translators and must not be interpreted as OSS fields by coincidence.
-func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, sets.Set[string]) {
+func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, roleReferences) {
 	if raw.GetDeletionTimestamp() != nil {
-		return nil, nil
+		return nil, roleReferences{}
 	}
 	spec, _, _ := unstructured.NestedMap(raw.Object, "spec")
 	projected := map[string]any{}
@@ -108,7 +135,7 @@ func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, sets.Set[string]) {
 			projected[key] = v
 		}
 	}
-	requested := sets.New[string]()
+	requested := roleReferences{names: sets.New[string]()}
 	found := false
 	for _, path := range [][]string{{"traffic", "authorization"}, {"backend", "authorization"}, {"backend", "mcp", "authorization"}} {
 		auth, ok, _ := unstructured.NestedMap(spec, path...)
@@ -122,16 +149,15 @@ func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, sets.Set[string]) {
 		for _, expr := range exprs {
 			// Check the original before wrapping. A stray closing parenthesis
 			// must not turn into an alternative to the generated role check.
-			if !isCEL(agw.CELExpression(expr)) {
+			parsed, issues := celEnv.Parse(expr)
+			if issues.Err() != nil {
 				invalid = true
+				continue
 			}
-			// Direct CEL calls may compute their argument at request time.
-			if strings.Contains(expr, "has_role") {
-				requested.Insert("*")
-			}
+			ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(requested.inspect))
 		}
 		if len(roles) > 0 {
-			requested.Insert(roles...)
+			requested.names.Insert(roles...)
 			for i, name := range roles {
 				roles[i] = strconv.Quote(name)
 			}
@@ -153,7 +179,7 @@ func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, sets.Set[string]) {
 		_ = unstructured.SetNestedMap(projected, auth, path...)
 	}
 	if !found {
-		return nil, nil
+		return nil, roleReferences{}
 	}
 	if phase, ok, _ := unstructured.NestedString(spec, "traffic", "phase"); ok && projected["traffic"] != nil {
 		_ = unstructured.SetNestedField(projected, phase, "traffic", "phase")
@@ -162,12 +188,12 @@ func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, sets.Set[string]) {
 	p.Name, p.Namespace, p.Generation, p.CreationTimestamp = raw.GetName(), raw.GetNamespace(), raw.GetGeneration(), raw.GetCreationTimestamp()
 	data, err := json.Marshal(projected)
 	if err != nil || json.Unmarshal(data, &p.Spec) != nil {
-		return nil, nil
+		return nil, roleReferences{}
 	}
 	return p, requested
 }
 
-func trafficSnapshot(cm *core.ConfigMap, bindings []*nativeObject, requested sets.Set[string]) *api.TrafficRoleBindings {
+func trafficSnapshot(cm *core.ConfigMap, bindings []*nativeObject, requested roleReferences) *api.TrafficRoleBindings {
 	out := &api.TrafficRoleBindings{Expressions: map[string]string{}}
 	if cm == nil || cm.DeletionTimestamp != nil {
 		return out
@@ -190,8 +216,8 @@ func trafficSnapshot(cm *core.ConfigMap, bindings []*nativeObject, requested set
 			continue
 		}
 		roles, _, _ := unstructured.NestedStringSlice(binding.Object, "spec", "roles")
-		if !requested.Has("*") {
-			roles = slices.DeleteFunc(roles, func(role string) bool { return !requested.Has(role) })
+		if !requested.dynamic {
+			roles = slices.DeleteFunc(roles, func(role string) bool { return !requested.names.Has(role) })
 		}
 		if len(roles) == 0 {
 			continue
