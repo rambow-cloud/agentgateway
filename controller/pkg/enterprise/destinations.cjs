@@ -85,6 +85,35 @@ async function run() {
 		await expect(cell("http")).toBeVisible();
 		await expect(cell("tls")).toBeVisible();
 		await snap("listeners");
+		await page.goto(process.argv[2] + "/ui/inventory/routes");
+		const row = (ns) =>
+			page.getByRole("row").filter({ has: cell(ns) }).filter({ has: button("chat-route") });
+		await expect(row("agentgateway-system")).toBeVisible();
+		if (process.env.AGW_TEST_CLICKHOUSE === "1") {
+			await expect(row("agentgateway-system")).toContainText("12.0 ms");
+			await expect(row("team-a")).toContainText("27.0 ms");
+			await expect(page.getByRole("row").filter({ has: button("denied-route") })).toContainText("—");
+			await snap("routes-latency");
+			await row("agentgateway-system").getByRole("button", { name: "chat-route" }).click();
+			const charts = page.locator(".route-metrics");
+			await expect(charts.first()).toContainText("1.0%");
+			await expect(charts.first()).toContainText("100");
+			await expect(charts.first()).toContainText("12.0 ms");
+			await expect(charts.first()).not.toContainText("27.0 ms");
+			await expect(page.locator(".route-metrics .recharts-surface")).toHaveCount(3);
+			await expect(page.locator(".route-metrics .recharts-area-dot").first()).toBeVisible();
+			await snap("route-trends");
+			await button("15m").click();
+			await expect(charts.first()).toContainText("12.0 ms");
+			await page.route("**/api/inventory/route-stats", (r) => r.fulfill({ status: 403 }));
+			await button("Refresh route statistics").click();
+			await expect(page.getByText("Trace storage unavailable.")).toBeVisible();
+			await expect(charts.first()).not.toContainText("12.0 ms");
+			await snap("route-unavailable");
+		} else {
+			await expect(row("agentgateway-system")).toContainText("—");
+			await snap("routes-no-telemetry");
+		}
 	} finally {
 		await browser.close();
 	}
