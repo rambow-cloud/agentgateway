@@ -1,4 +1,4 @@
-export function playgroundURL(base: string, action: 'connect' | 'chat', query: string) {
+export function playgroundURL(base: string, action: 'connect' | 'chat' | 'mcp', query: string) {
 	if (base && (!base.startsWith('/') || base.startsWith('//') || /[\\?#\s]/.test(base)))
 		throw new Error('Playground requires a same-origin API path.');
 	return `${base.replace(/\/+$/, '')}/api/playground/${action}?${query}`;
@@ -117,7 +117,7 @@ function parseJsonOrText(text: string) {
 	}
 }
 
-export type McpAuth = 'session' | 'none' | { bearerToken: string };
+export type McpAuth = 'session' | 'none' | { bearerToken: string; routeQuery?: string };
 
 export async function sendMcpJsonRpc(args: {
 	baseUrl: string;
@@ -131,16 +131,23 @@ export async function sendMcpJsonRpc(args: {
 		'Content-Type': 'application/json'
 	};
 	if (args.sessionId) headers['mcp-session-id'] = args.sessionId;
-	if (typeof args.auth === 'object' && args.auth.bearerToken.trim())
+	const query = typeof args.auth === 'object' ? args.auth.routeQuery : undefined;
+	const url = query ? playgroundURL(args.baseUrl, 'mcp', query) : args.baseUrl;
+	if (query) {
+		headers['X-Requested-With'] = 'agentgateway';
+		if (typeof args.auth === 'object' && args.auth.bearerToken.trim())
+			headers['X-Inference-Key'] = args.auth.bearerToken.trim();
+	} else if (typeof args.auth === 'object' && args.auth.bearerToken.trim())
 		headers.Authorization = `Bearer ${args.auth.bearerToken.trim()}`;
 	let response: Response;
 	try {
 		args.signal?.throwIfAborted();
-		response = await fetch(args.baseUrl, {
+		response = await fetch(url, {
+			referrerPolicy: 'no-referrer',
 			signal: args.signal,
 			redirect: 'error',
 			method: 'POST',
-			credentials: args.auth === 'session' ? 'same-origin' : 'omit',
+			credentials: query || args.auth === 'session' ? 'same-origin' : 'omit',
 			headers,
 			body: JSON.stringify(args.body)
 		});
@@ -148,15 +155,33 @@ export async function sendMcpJsonRpc(args: {
 		args.signal?.throwIfAborted();
 		throw new Error(playgroundFetchErrorMessage(args.baseUrl, err));
 	}
+	if (query && !response.ok)
+		throw new Error(
+			response.status === 409
+				? 'Route unavailable or changed. Select a current route.'
+				: response.status === 403
+					? 'Access denied. Check your route token.'
+					: `MCP gateway request failed (${response.status}).`
+		);
 	const text = await response.text();
 	if (!response.ok) {
 		throw new Error(
 			text || `MCP gateway returned ${response.status} ${response.statusText} from ${args.baseUrl}`
 		);
 	}
+	let body = parseMcpResponse(text, response.headers.get('content-type') ?? '');
+	if (query && response.status !== 202) {
+		const id = (args.body as { id?: number }).id;
+		const rpc = (Array.isArray(body) ? body : [body]).find(
+			r => r?.jsonrpc === '2.0' && r.id === id
+		);
+		if (!rpc || (!rpc.result && !rpc.error)) throw Error('Invalid MCP response.');
+		if (rpc.error) throw Error(String(rpc.error.message || 'MCP request failed.'));
+		body = rpc;
+	}
 	return {
 		sessionId: response.headers.get('mcp-session-id'),
-		body: parseMcpResponse(text, response.headers.get('content-type') ?? ''),
+		body,
 		status: response.status
 	};
 }
@@ -170,7 +195,7 @@ function parseMcpResponse(text: string, contentType: string) {
 	if (!text.trim()) return null;
 	if (contentType.includes('text/event-stream')) {
 		const events = text
-			.split('\n\n')
+			.split(/\r?\n\r?\n/)
 			.map(event =>
 				event
 					.split('\n')

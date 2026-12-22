@@ -15,8 +15,9 @@ import {
 	type Operation,
 	routeResources
 } from '@/composable';
+import { downloadText } from '@/download';
 import { useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
-import { destinationRoutes } from '@/pages/TrafficInventory';
+import { destinationRoutes, mcpRouteId } from '@/pages/TrafficInventory';
 import '@/pages/Composable.css';
 
 type Draft = ReturnType<typeof importSpec>;
@@ -235,20 +236,15 @@ function preview(generate: () => unknown[]) {
 
 function Manifest({ value, filename }: { value: ReturnType<typeof preview>; filename: string }) {
 	if (!value.yaml) return <Alert type="warning" message={value.error} />;
-	function download() {
-		const url = URL.createObjectURL(new Blob([value.yaml ?? ''], { type: 'application/yaml' }));
-		const anchor = document.createElement('a');
-		anchor.href = url;
-		anchor.download = `${filename}.yaml`;
-		anchor.click();
-		setTimeout(() => URL.revokeObjectURL(url), 1000);
-	}
 	return (
 		<div>
 			<div className="key-toolbar">
 				<span>Review and apply with kubectl.</span>
 				<Space>
-					<Button icon={<Download size={15} />} onClick={download}>
+					<Button
+						icon={<Download size={15} />}
+						onClick={() => downloadText(value.yaml ?? '', `${filename}.yaml`, 'application/yaml')}
+					>
 						Download
 					</Button>
 					<CopyButton value={value.yaml} />
@@ -433,6 +429,8 @@ function Publish({
 		attachment.targetRefs?.some(
 			t => t.kind === 'HTTPRoute' && t.name === route.name && t.namespace === route.namespace
 		);
+	const mcp =
+		linked && match && server && path === match.mcpPath ? mcpRouteId(match, server) : undefined;
 	const config = route
 		? gateway
 			? preview(() => routeResources(d, { ...route, path }))
@@ -517,13 +515,20 @@ function Publish({
 					/>
 					{route ? (
 						linked && match && config.yaml ? (
-							<Link
-								to="/inventory/$collection"
-								params={{ collection: 'routes' }}
-								search={{ resource: match.uid }}
-							>
-								View route
-							</Link>
+							<>
+								<Link
+									to="/inventory/$collection"
+									params={{ collection: 'routes' }}
+									search={{ resource: match.uid }}
+								>
+									View route
+								</Link>
+								{mcp && (
+									<Link to="/llm/playground" search={{ mcp }}>
+										Continue
+									</Link>
+								)}
+							</>
 						) : null
 					) : (
 						<Button

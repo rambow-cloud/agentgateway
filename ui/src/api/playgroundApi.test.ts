@@ -116,3 +116,35 @@ test('routing uses the same API prefix and reports route and model errors separa
 	status = 422;
 	await assert.rejects(send(), /Model unavailable/);
 });
+
+test('managed MCP requests use only the current proxy, session and separate route secret', async t => {
+	const args = {
+		baseUrl: '/proxy',
+		sessionId: 'mcp-session',
+		auth: { bearerToken: 'route-key', routeQuery: 'uid=abc' },
+		body: { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+	};
+	t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+		assert.equal(url, '/proxy/api/playground/mcp?uid=abc');
+		assert.equal(init.credentials, 'same-origin');
+		assert.equal(init.redirect, 'error');
+		const headers = new Headers(init.headers);
+		assert.equal(headers.get('authorization'), null);
+		assert.equal(headers.get('x-requested-with'), 'agentgateway');
+		assert.equal(headers.get('x-inference-key'), 'route-key');
+		assert.equal(headers.get('mcp-session-id'), 'mcp-session');
+		return stream(
+			'data: {"method":"notifications/progress"}\r\n\r\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[]}}\r\n\r\n'
+		);
+	});
+	await assert.rejects(
+		sendMcpJsonRpc({ ...args, baseUrl: 'https://other.example/' }),
+		/same-origin/
+	);
+	assert.deepEqual((await sendMcpJsonRpc(args)).body, {
+		jsonrpc: '2.0',
+		id: 2,
+		result: { tools: [] }
+	});
+	await assert.rejects(sendMcpJsonRpc({ ...args, body: { id: 3 } }), /Invalid MCP response/);
+});

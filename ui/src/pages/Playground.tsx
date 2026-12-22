@@ -60,6 +60,8 @@ import {
 	wildcardMatchesModel
 } from '@/modelResolution';
 import { formatUsd } from '@/pages/analytics/formatUsd';
+import { ManagedMcpPlayground } from '@/pages/McpPlayground';
+import { mcpRouteId } from '@/pages/TrafficInventory';
 import type { CorsPolicy, LlmModel, LlmProvider, ProviderName } from '@/types';
 
 type ChatMessage = {
@@ -146,29 +148,84 @@ export function PlaygroundPage() {
 	);
 }
 
-type RouteChoice = { name: string; namespace: string; path: string; query: string };
+type RouteChoice = {
+	name: string;
+	namespace: string;
+	path: string;
+	query: string;
+	mcp?: string;
+	gateway?: string;
+	port?: number;
+};
 function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 	const query = useConfigResourcesByKind('traffic.route', { enabled });
-	const [selection, setSelection] = useState('');
+	const backends = useConfigResourcesByKind('llm.provider', {
+		enabled,
+		watch: true,
+		view: 'destinations'
+	});
+	const gateways = useConfigResourcesByKind('traffic.gateway', { enabled, watch: true });
+	const [selection, setSelection] = useState(
+		() => new URLSearchParams(window.location.search).get('mcp') ?? ''
+	);
 	if (!enabled) return <PlaygroundContent />;
-	const choices =
-		query.error || query.forbidden
-			? []
-			: (query.data?.resources ?? []).flatMap(row =>
-					(row.playgroundPaths ?? []).map(path => ({
-						name: row.id,
-						namespace: row.namespace ?? '',
-						path,
-						query: new URLSearchParams({
-							namespace: row.namespace ?? '',
-							name: row.id,
-							uid: row.uid ?? '',
-							revision: row.resourceVersion ?? '',
-							path
-						}).toString()
-					}))
+	const choices: RouteChoice[] = [];
+	if (query.isSuccess && !query.forbidden && !query.data.partial)
+		for (const row of query.data.resources) {
+			const name = row.id,
+				namespace = row.namespace ?? '';
+			const target = { namespace, name, uid: row.uid ?? '', revision: row.resourceVersion ?? '' };
+			const backend =
+				backends.isSuccess && !backends.forbidden && !backends.data.partial
+					? backends.data.resources.find(b => mcpRouteId(row, b))
+					: undefined;
+			if (backend && row.mcpPath) {
+				const path = row.mcpPath;
+				const parent = (
+					row.value as {
+						parents?: { name: string; namespace: string; conditions?: Record<string, string> }[];
+					}
+				).parents?.find(
+					p => p.conditions?.Accepted === 'True' && p.conditions?.ResolvedRefs === 'True'
 				);
-	const route = choices.find(r => r.query === selection);
+				const gateway =
+					gateways.isSuccess && !gateways.forbidden
+						? gateways.data.resources.find(
+								g =>
+									g.cluster === row.cluster &&
+									g.id === parent?.name &&
+									g.namespace === parent.namespace
+							)
+						: undefined;
+				const listeners = (gateway?.value as { listeners?: { port: number }[] })?.listeners;
+				choices.push({
+					name,
+					namespace,
+					path,
+					mcp: mcpRouteId(row, backend),
+					gateway: gateway ? `${gateway.id}.${gateway.namespace}.${gateway.cluster}` : undefined,
+					port: listeners?.length === 1 ? listeners[0].port : undefined,
+					query: new URLSearchParams({
+						...target,
+						path,
+						backendUID: backend.uid ?? '',
+						backendRevision: backend.resourceVersion ?? ''
+					}).toString()
+				});
+			} else
+				for (const path of row.playgroundPaths ?? [])
+					choices.push({
+						name,
+						namespace,
+						path,
+						query: new URLSearchParams({ ...target, path }).toString()
+					});
+		}
+	const route = choices.find(r => (r.mcp ?? r.query) === selection);
+	if (route?.mcp)
+		return (
+			<ManagedMcpPlayground key={selection} route={route} switchRoute={() => setSelection('')} />
+		);
 	if (route)
 		return <PlaygroundContent key={selection} route={route} switchRoute={() => setSelection('')} />;
 	return (
@@ -188,8 +245,13 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 				</StatusBanner>
 			) : null}
 			{choices.map(choice => (
-				<Button key={choice.query} size="large" onClick={() => setSelection(choice.query)}>
+				<Button
+					key={choice.query}
+					size="large"
+					onClick={() => setSelection(choice.mcp ?? choice.query)}
+				>
 					<strong>{choice.name}</strong>
+					{choice.mcp && <Tag>MCP</Tag>}
 					<Tag>{choice.namespace}</Tag>
 					{choice.path}
 				</Button>

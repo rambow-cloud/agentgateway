@@ -54,11 +54,11 @@ export async function sendInitializedNotification(
 	auth: McpAuth,
 	signal?: AbortSignal
 ) {
-	if (!sessionId) return;
+	if (!sessionId && !(typeof auth === 'object' && auth.routeQuery)) return;
 	await sendMcpJsonRpc({
 		signal,
 		baseUrl,
-		sessionId,
+		sessionId: sessionId ?? undefined,
 		auth,
 		body: {
 			jsonrpc: '2.0',
