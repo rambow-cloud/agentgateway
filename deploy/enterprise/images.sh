@@ -10,6 +10,24 @@ export GIT_REVISION=$revision VERSION=$tag
 out=target/enterprise
 mkdir -p "$out"
 components=(agentgateway agentgateway-controller agentgateway-enterprise)
+# GHCR can report a missing blob while committing a manifest after layers
+# have uploaded. Retry the same tested image, never a failed build or login.
+push_image() {
+  local image=$1 delay output
+  for delay in 5 15 30 60 0; do
+    if output=$(docker push "$image" 2>&1); then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    printf '%s\n' "$output" >&2
+    if ((delay == 0)) || ! grep -Eiq 'unknown blob|blob[ _]unknown' <<<"$output"; then
+      return 1
+    fi
+    echo "Retrying $image in ${delay}s" >&2
+    sleep "$delay"
+  done
+}
+
 case ${1:-build} in
   build)
     [[ $(uname -s) == Linux ]] || { echo 'Build on Linux' >&2; exit 1; }
@@ -38,7 +56,7 @@ case ${1:-build} in
     for name in "${components[@]}"; do
       image="$prefix/$name:$tag"
       expected=$(docker image inspect --format '{{.Id}}' "$image")
-      docker push "$image"
+      push_image "$image"
       digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest')
       ref="$prefix/$name@$digest"
       docker pull "$ref"

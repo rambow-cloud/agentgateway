@@ -45,6 +45,8 @@ git push origin refs/tags/enterprise-v1.0.0
 
 仅 `enterprise-v主.次.补丁` 标签触发这条发布路径。三个镜像先构建，在临时 PostgreSQL 和 Dex 上通过登录与人员管理验收，再通过 [kind 集群测试](KUBERNETES.md#自动验收) 后推送到 `ghcr.io/<仓库所有者>/<镜像名>:<标签>`。工作流按远端摘要回拉，校验镜像 ID 与测试版本一致。不覆盖 latest。仅在三个推送均成功且下载到 `enterprise-image-digests` 工件后投产。推送中断时可能只有部分镜像存在，请勿混用版本。私有包需先用具有 read:packages 的凭据登录 GHCR。正式环境优先按摘要拉取。此处的 v1.0.0 仅展示命名规则。
 
+遇到 GHCR 返回 `unknown blob` 时，工作流等待 5、15、30、60 秒后重试同一镜像。推送或回拉核验失败时，工作流仍会失败，并尝试将三个已测试的镜像保存为 `enterprise-tested-images` 工件，保留三天供排查。只有完整的 `enterprise-image-digests` 工件可用于确认正式发布成功。
+
 ### 离线搬运本地开发镜像
 
 在有 Docker 和本地镜像的构建机上运行以下命令。镜像包不包含密码、业务数据和第三方依赖镜像。完全离线的机器还需提前准备 postgres:17-alpine、ghcr.io/dexidp/dex:v2.44.0 和 httpd:2.4-alpine。
