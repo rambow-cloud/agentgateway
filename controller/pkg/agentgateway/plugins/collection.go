@@ -1,6 +1,10 @@
 package plugins
 
 import (
+	"crypto/x509"
+	"fmt"
+	"os"
+
 	networkingclient "istio.io/client-go/pkg/apis/networking/v1"
 	"istio.io/istio/pilot/pkg/serviceregistry/ambient"
 	"istio.io/istio/pkg/config/schema/gvr"
@@ -31,6 +35,7 @@ import (
 )
 
 type AgwCollections struct {
+	BudgetRLS *BudgetRLS
 	OurClient kgwversioned.Interface
 	Client    apiclient.Client
 	KrtOpts   krtutil.KrtOptions
@@ -249,6 +254,17 @@ func NewAgwCollections(
 	}
 	agwCollections.SetupIndexes()
 
+	if settings.RlsPort != 0 {
+		key, err := os.ReadFile("/etc/rls/signing-key")
+		if err != nil || len(key) < 32 {
+			return nil, fmt.Errorf("invalid budget signing key")
+		}
+		ca, err := os.ReadFile("/etc/rls/ca.crt")
+		if err != nil || !x509.NewCertPool().AppendCertsFromPEM(ca) {
+			return nil, fmt.Errorf("invalid rate limiter CA")
+		}
+		agwCollections.BudgetRLS = NewBudgetRLS(systemNamespace, settings.RlsPort, ca, key)
+	}
 	return agwCollections, nil
 }
 

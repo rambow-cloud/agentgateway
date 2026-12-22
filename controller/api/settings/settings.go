@@ -179,6 +179,7 @@ type Settings struct {
 	NoListenersDummyPort uint16 `split_words:"true" default:"443"`
 
 	// Budget storage is installation-wide. Only Secret references belong here.
+	RlsPort                uint16  `split_words:"true"`
 	RateLimitAPI           bool    `split_words:"true"`
 	EnableRlsBudgets       bool    `split_words:"true"`
 	BudgetBackend          string  `split_words:"true" default:"rls"`
@@ -243,6 +244,9 @@ func BuildSettings() (*Settings, error) {
 	}
 	if settings.BudgetBackend != "rls" && settings.BudgetBackend != "postgres" {
 		return settings, fmt.Errorf("AGW_BUDGET_BACKEND must be rls or postgres")
+	}
+	if settings.RlsPort != 0 && (settings.BudgetBackend != "rls" || !settings.EnableRlsBudgets || !settings.RateLimitAPI || !settings.XdsAuth || settings.XdsMode != XdsModeTLS) {
+		return settings, fmt.Errorf("AGW_RLS_PORT requires RLS budget APIs and authenticated TLS-only xDS")
 	}
 	if settings.DatabaseMaxConnections != nil && *settings.DatabaseMaxConnections == 0 {
 		return settings, fmt.Errorf("AGW_DATABASE_MAX_CONNECTIONS must be greater than zero")

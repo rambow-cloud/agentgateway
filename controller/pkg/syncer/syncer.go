@@ -971,6 +971,11 @@ func (s *Syncer) buildXDSCollection(
 		return resource.Gateway
 	}
 	s.Registrations = append(s.Registrations, krtxds.Collection[Address, *workloadapi.Address](xdsAddresses, krtopts))
+	if signer := s.agwCollections.BudgetRLS; signer != nil {
+		// Never publish signed capabilities through KRT debug collections.
+		krtopts.Debugger = nil
+		agwResources = signedBudgetResources(agwResources, signer, krtopts)
+	}
 	s.Registrations = append(s.Registrations, krtxds.PerGatewayCollection[agwir.AgwResource, *api.Resource](agwResources, agwResourcesByGateway, krtopts))
 }
 
