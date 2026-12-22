@@ -324,7 +324,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		case raw := <-charges:
 			var records []fields
 			check(t, json.Unmarshal([]byte(raw), &records))
-			if len(records) != 1 || records[0]["amount"] != "110" || records[0]["start"] != start || records[0]["end"] != end || records[0]["scope"] != records[0]["entry"] || value(records[0], "event") == "" || strings.Contains(raw, "platform") || strings.Contains(raw, "test-virtual-key") {
+			if len(records) != 1 || records[0]["amount"] != "110" || records[0]["start"] != start || records[0]["end"] != end || records[0]["entry"] != "kubernetes:b370d08440296d98372c6608c015d04975710a4403a53f36cdbdf3943f4db08a" || records[0]["scope"] != records[0]["entry"] || value(records[0], "event") == "" || strings.Contains(raw, "platform") || strings.Contains(raw, "test-virtual-key") {
 				t.Fatal("unexpected OTLP settlement")
 			}
 		case <-time.After(5 * time.Second):
