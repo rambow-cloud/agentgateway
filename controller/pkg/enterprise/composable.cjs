@@ -60,17 +60,15 @@ async function run() {
 					await expect(proceed).toBeEnabled();
 					await page.getByText("URL Fetch", { exact: true }).click();
 					const remote = "https://spec.example.test/petstore.json";
-					await page
-						.context()
-						.addCookies([
-							{
-								url: remote,
-								name: "sample",
-								value: "private",
-								secure: true,
-								sameSite: "None",
-							},
-						]);
+					await page.context().addCookies([
+						{
+							url: remote,
+							name: "sample",
+							value: "private",
+							secure: true,
+							sameSite: "None",
+						},
+					]);
 					let requestHeaders;
 					await page.route(remote, async (r) => {
 						requestHeaders = await r.request().allHeaders();
@@ -114,7 +112,25 @@ async function run() {
 				await expect(ns).toHaveValue("team-b");
 				await ns.fill("agentgateway-system");
 				await expect(proceed).toBeEnabled();
-				if (!index) await snap("deploy");
+				if (!index) {
+					await snap("deploy");
+					const tls = page.getByRole("checkbox", { name: "TLS" });
+					await tls.click();
+					await expect(proceed).toBeDisabled();
+					await tls.click();
+					await expect(proceed).toBeEnabled();
+					await button("Back").click();
+					await page
+						.getByRole("checkbox", { name: /Include getPetById/ })
+						.click();
+					await proceed.click();
+					await expect(proceed).toBeDisabled();
+					await button("Back").click();
+					await button("Select none").click();
+					await button("Select all").click();
+					await proceed.click();
+					await expect(proceed).toBeEnabled();
+				}
 				await proceed.click();
 				await page.locator(".compose-config .ant-select").click();
 				await page
@@ -133,6 +149,14 @@ async function run() {
 				} else {
 					await expect(view).toBeVisible();
 					await snap("expose");
+					const gatewayURL = "**/api/config/resources/traffic.gateway";
+					await page.route(gatewayURL, (r) => r.fulfill({ status: 403 }));
+					await button("Refresh inventory").click();
+					await expect(yaml).toHaveCount(0);
+					await expect(button("Download")).toHaveCount(0);
+					await expect(view).toHaveCount(0);
+					await page.unroute(gatewayURL);
+					await expect(view).toBeVisible({ timeout: 20000 });
 					await view.click();
 					await expect(
 						page.getByRole("heading", { name: "petstore-route" }),

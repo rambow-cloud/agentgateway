@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { Alert, Button, Checkbox, Input, Segmented, Select, Space, Steps, Tag, Upload } from 'antd';
 import { Download, Info, RefreshCw, Search, UploadCloud } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { canCompose } from '@/api/runtimeApi';
 import { CopyButton } from '@/components/CopyButton';
@@ -290,6 +290,50 @@ function Configure({ d, update }: { d: Deployment; update: (d: Deployment) => vo
 		</>
 	);
 }
+// Match encoding/json's stable object order and string escaping.
+function canonical(v: unknown): string {
+	if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+	if (v && typeof v === 'object') {
+		const obj = v as Record<string, unknown>;
+		return `{${Object.keys(obj)
+			.sort()
+			.map(k => `${canonical(k)}:${canonical(obj[k])}`)
+			.join(',')}}`;
+	}
+	return JSON.stringify(v).replace(
+		/[<>&\u2028\u2029]/g,
+		c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+	);
+}
+function useDeployment(d: Deployment, selected: Operation[], prefix: string) {
+	const desired = useMemo(() => {
+		try {
+			return backendResources(d, selected, prefix);
+		} catch {
+			return [];
+		}
+	}, [d, selected, prefix]);
+	const [verified, setVerified] = useState<{ desired: typeof desired; digests: string[] }>();
+	useEffect(() => {
+		let active = true;
+		if (crypto.subtle)
+			void Promise.all(
+				desired.map(async ({ spec }) => {
+					const digest = await crypto.subtle.digest(
+						'SHA-256',
+						new TextEncoder().encode(canonical(spec))
+					);
+					return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+				})
+			).then(digests => {
+				if (active) setVerified({ desired, digests });
+			});
+		return () => {
+			active = false;
+		};
+	}, [desired]);
+	return verified?.desired === desired ? verified.digests : [];
+}
 function Publish({
 	route,
 	setRoute,
@@ -322,17 +366,20 @@ function Publish({
 	}
 	const upstream = backend(d.upstream, 'static');
 	const server = backend(d.name, 'entMcp');
-	const endpoints = (upstream?.value as { endpoints?: { host: string; port: number }[] })
-		?.endpoints;
+	const [upDigest, mcpDigest] = useDeployment(d, selected, draft.prefix);
 	const ready =
 		!unavailable &&
+		!!upDigest &&
+		!!mcpDigest &&
 		!!server?.cluster &&
 		upstream?.cluster === server.cluster &&
-		endpoints?.some(e => e.host === d.host && e.port === d.port);
-	const visible =
-		gateways.data?.resources.filter(
-			g => g.cluster === server?.cluster && g.resourceKind === 'Gateway'
-		) ?? [];
+		(upstream.value as { specDigest?: string }).specDigest === upDigest &&
+		(server.value as { specDigest?: string }).specDigest === mcpDigest;
+	const visible = ready
+		? (gateways.data?.resources.filter(
+				g => g.cluster === server?.cluster && g.resourceKind === 'Gateway'
+			) ?? [])
+		: [];
 	const gateway = visible.find(
 		g => g.id === route?.gateway && g.namespace === route?.gatewayNamespace
 	);
@@ -387,7 +434,9 @@ function Publish({
 			t => t.kind === 'HTTPRoute' && t.name === route.name && t.namespace === route.namespace
 		);
 	const config = route
-		? preview(() => routeResources(d, { ...route, path }))
+		? gateway
+			? preview(() => routeResources(d, { ...route, path }))
+			: { error: 'Select an available gateway for the deployed backends.', yaml: undefined }
 		: preview(() => backendResources(d, selected, draft.prefix));
 	return (
 		<>
@@ -445,15 +494,17 @@ function Publish({
 			<div className="key-toolbar">
 				<Button onClick={() => (route ? setRoute(undefined) : back(d))}>Back</Button>
 				<Space wrap>
-					{unavailable
-						? 'Inventory unavailable or incomplete. Check your permissions.'
-						: route
-							? linked
-								? 'Route and policy detected.'
-								: 'Waiting for the route and policy…'
-							: ready
-								? 'Both backends detected.'
-								: 'Waiting for both backends…'}
+					{!crypto.subtle
+						? 'Use HTTPS or localhost to verify deployed backends.'
+						: unavailable
+							? 'Inventory unavailable or incomplete. Check your permissions.'
+							: route
+								? linked
+									? 'Route and policy detected.'
+									: 'Waiting for the route and policy…'
+								: ready
+									? 'Both backends detected.'
+									: 'Waiting for matching backend configurations…'}
 					<Button
 						aria-label="Refresh inventory"
 						icon={<RefreshCw size={14} />}

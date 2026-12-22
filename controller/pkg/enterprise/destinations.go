@@ -3,6 +3,9 @@ package enterprise
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -133,6 +136,12 @@ func destinationDetails(o *object, spec, status fields, scope visibility) fields
 			continue
 		}
 		result["type"] = kind
+		// Compare wizard output without disclosing CEL expressions or credentials.
+		if scope.backends && o.GetKind() == "EnterpriseAgentgatewayBackend" && (kind == "static" || kind == "entMcp") {
+			if data, err := json.Marshal(spec); err == nil {
+				result["specDigest"] = fmt.Sprintf("%x", sha256.Sum256(data))
+			}
+		}
 		switch kind {
 		case "static":
 			add(data, 0)
