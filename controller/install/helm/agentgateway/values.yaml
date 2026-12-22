@@ -355,3 +355,94 @@ database:
     secretKey: ""
   # -- Maximum connections per proxy. Defaults to five when omitted.
   maxConnections: null
+
+# Install shared budget services with Helm by setting extensionDeployer.enabled=false.
+extensionDeployer:
+  enabled: true
+# The built-in rate-limiter uses the controller image with a separate command.
+rateLimiter:
+  enabled: false
+  watchNamespace: ''
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  ports:
+    grpc: 8083
+    debug: 9091
+  installClusterRoles: true
+  pod:
+    readinessProbe:
+      failureThreshold: 3
+      httpGet:
+        path: /ready
+        port: 8084
+      initialDelaySeconds: 1
+      periodSeconds: 5
+      successThreshold: 1
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+      - ALL
+    readOnlyRootFilesystem: true
+  image:
+    repository: rate-limiter
+    digest: ''
+  redis:
+    external:
+      url: ''
+      db: '0'
+    service:
+      db: '0'
+      name: ext-cache
+      port: 6379
+      socket: tcp
+    auth:
+      enabled: false
+      secretName: ''
+      passwordKey: password
+      usernameKey: ''
+    certs:
+      enabled: false
+extCache:
+  enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  service:
+    annotations: {}
+    port: 6379
+    db: 0
+    socket: tcp
+  hostname: redis
+  clustered: false
+  auth:
+    enabled: false
+    secretName: redis-secrets
+    passwordKey: redis-password
+    usernameKey: redis-username
+  certs:
+    enabled: false
+    mountPoint: /etc/tls
+    caCert: redis.crt
+    signingKey: redis.key
+    secretName: redis-certs-keys
+  pod:
+    readinessProbe:
+      periodSeconds: 5
+      tcpSocket:
+        port: 6379
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+      - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 999
+  image:
+    repository: redis
+    tag: 8.6.10-alpine
+    digest: ''

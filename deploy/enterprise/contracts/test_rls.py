@@ -1,0 +1,82 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+from verify import render
+
+HERE = Path(__file__).resolve().parent
+CHART = HERE.parents[2] / "controller/install/helm/agentgateway"
+LOCAL = ["-f", str(HERE / "rls.yaml")]
+EXTERNAL = "extensionDeployer.enabled=false,rateLimiter.enabled=true,rateLimiter.redis.external.url=managed:6380"
+
+
+def manifest(docs, kind, name):
+    return next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+
+def container(docs, name):
+    return manifest(docs, "Deployment", name)["spec"]["template"]["spec"]["containers"][0]
+
+
+def env(c):
+    return {e["name"]: e.get("value", e.get("valueFrom")) for e in c["env"]}
+
+
+class RLS(unittest.TestCase):
+    def test_shared_services(self):
+        ref = json.loads((Path(os.environ["AGW_CONTRACTS"]) / "kubernetes-rls.json").read_bytes())
+        docs = render(CHART, *LOCAL)
+        for name in ("ext-cache", "rate-limiter"):
+            for field in ("resources", "securityContext", "readinessProbe"):
+                self.assertEqual(container(docs, name)[field], container(ref, name)[field])
+            def ports(items):
+                return {p["name"]: p["port"] for p in manifest(items, "Service", name)["spec"]["ports"]}
+            self.assertEqual(ports(docs), {k: v for k, v in ports(ref).items() if k != "debug"})
+        expected = env(container(ref, "rate-limiter"))
+        actual = env(container(docs, "rate-limiter"))
+        for field in ("REDIS_DB", "REDIS_URL", "REDIS_SOCKET_TYPE", "RL_PORT_GRPC", "READY_PORT_HTTP"):
+            self.assertEqual(actual[field], expected[field])
+        self.assertEqual(actual["REDIS_PASSWORD"], env(container(docs, "ext-cache"))["REDIS_PASSWORD"])
+        self.assertEqual(set(manifest(docs, "Secret", "rate-limiter-identity")["data"]),
+                         {"ca.crt", "tls.crt", "tls.key", "signing-key"})
+        self.assertEqual(manifest(docs, "NetworkPolicy", "ext-cache")["spec"]["ingress"][0]["from"],
+                         [{"podSelector": {"matchLabels": {"app": "rate-limiter"}}}])
+        sa = "rate-limiter-agentgateway-system"
+        self.assertEqual({r["resources"][0]: r["verbs"] for r in manifest(docs, "ClusterRole", sa)["rules"]}, {
+            "enterpriseagentgatewaybudgets": ["list", "watch"], "ratelimitconfigs": ["list", "watch"],
+            "ratelimitconfigs/status": ["update"]})
+        self.assertEqual(manifest(docs, "Role", sa)["rules"][0]["resourceNames"],
+                         ["agentgateway-enterprise-budget-dimensions"])
+
+    def test_cache_port(self):
+        docs = render(CHART, *LOCAL, "--set", "rateLimiter.redis.service.port=6380,extCache.service.port=6380")
+        cache = container(docs, "ext-cache")
+        self.assertEqual(env(cache)["REDIS_PORT"], "6380")
+        self.assertEqual(cache["readinessProbe"]["tcpSocket"]["port"], 6380)
+        self.assertEqual(manifest(docs, "Service", "ext-cache")["spec"]["ports"][0]["port"], 6380)
+        self.assertEqual(env(container(docs, "rate-limiter"))["REDIS_URL"], "ext-cache:6380")
+
+    def test_external(self):
+        docs = render(CHART, "--set", EXTERNAL + ",rateLimiter.redis.external.db=3,"
+                      "rateLimiter.redis.auth.enabled=true,rateLimiter.redis.auth.secretName=auth,"
+                      "rateLimiter.redis.auth.usernameKey=u,rateLimiter.redis.certs.enabled=true,"
+                      "rateLimiter.redis.certs.secretName=redis-ca,rateLimiter.redis.certs.caCert=ca.pem")
+        actual = env(container(docs, "rate-limiter"))
+        self.assertEqual(actual["REDIS_URL"], "managed:6380")
+        self.assertEqual(actual["REDIS_DB"], "3")
+        self.assertEqual(actual["REDIS_PASSWORD"], {"secretKeyRef": {"name": "auth", "key": "password"}})
+        self.assertEqual(actual["REDIS_USER"]["secretKeyRef"]["key"], "u")
+        self.assertEqual(actual["REDIS_CA_CERT"], "/etc/redis/ca.crt")
+        self.assertFalse(any(d["metadata"]["name"].startswith("ext-cache") for d in docs))
+
+    def test_invalid(self):
+        for config in ("extCache.enabled=true", "extensionDeployer.enabled=false,rateLimiter.enabled=true",
+                       EXTERNAL + ",rateLimiter.redis.auth.enabled=true", EXTERNAL + ",rateLimiter.watchNamespace=x",
+                       EXTERNAL.replace("managed", "user:passwd@managed"), EXTERNAL + ",rateLimiter.redis.clustered=true",
+                       EXTERNAL.replace("6380", "65536"), EXTERNAL.replace("6380", "0"),
+                       EXTERNAL.replace("external.url=managed:6380", "service.name=user:passwd@managed"),
+                       EXTERNAL.replace("external.url=managed:6380", "service.name=managed,rateLimiter.redis.service.port=0")):
+            with self.subTest(config=config), self.assertRaises(subprocess.CalledProcessError):
+                render(CHART, "--set", config)
