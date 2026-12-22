@@ -7,6 +7,36 @@ use sqlx::{PgPool, SqlitePool};
 
 use crate::{apply, schema};
 
+/// The installation-wide xDS budget database is independent of local storage and logging.
+#[derive(Clone)]
+pub struct BudgetDatabase {
+	pub(crate) options: sqlx::postgres::PgConnectOptions,
+	pub(crate) max_connections: Option<u32>,
+}
+
+impl std::fmt::Debug for BudgetDatabase {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("BudgetDatabase")
+			.field("max_connections", &self.max_connections)
+			.finish_non_exhaustive()
+	}
+}
+
+impl BudgetDatabase {
+	pub async fn connect(&self) -> anyhow::Result<DatabasePool> {
+		PgPoolOptions::new()
+			.max_connections(self.max_connections.unwrap_or(DEFAULT_MAX_CONNECTIONS))
+			.connect_with(self.options.clone())
+			.await
+			.map(DatabasePool::Postgres)
+			.map_err(|_| {
+				anyhow::anyhow!(
+					"failed to connect to budget Postgres database, check DATABASE_URL and connection limits"
+				)
+			})
+	}
+}
+
 /// Connection settings for a database.
 #[apply(schema!)]
 #[derive(Eq, PartialEq)]
