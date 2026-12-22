@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kelseyhightower/envconfig"
+	"k8s.io/apimachinery/pkg/util/validation"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -177,6 +178,12 @@ type Settings struct {
 	// This keeps the LoadBalancer provisioned and address stable across transitions to zero listeners.
 	NoListenersDummyPort uint16 `split_words:"true" default:"443"`
 
+	// Budget storage is installation-wide. Only Secret references belong here.
+	BudgetBackend          string  `split_words:"true" default:"rls"`
+	DatabaseURLSecretName  string  `split_words:"true"`
+	DatabaseURLSecretKey   string  `split_words:"true"`
+	DatabaseMaxConnections *uint32 `split_words:"true"`
+
 	// EnableTrafficRoles enables native enterprise authorization watches.
 	EnableTrafficRoles bool `split_words:"true"`
 
@@ -231,6 +238,18 @@ func BuildSettings() (*Settings, error) {
 	}
 	if settings.UnsafeAdminBindAddress != "localhost" && net.ParseIP(settings.UnsafeAdminBindAddress) == nil {
 		return settings, fmt.Errorf("invalid AGW_UNSAFE_ADMIN_BIND_ADDRESS %q: expected an IP address or the literal localhost without a port", settings.UnsafeAdminBindAddress)
+	}
+	if settings.BudgetBackend != "rls" && settings.BudgetBackend != "postgres" {
+		return settings, fmt.Errorf("AGW_BUDGET_BACKEND must be rls or postgres")
+	}
+	if settings.DatabaseMaxConnections != nil && *settings.DatabaseMaxConnections == 0 {
+		return settings, fmt.Errorf("AGW_DATABASE_MAX_CONNECTIONS must be greater than zero")
+	}
+	name, key := settings.DatabaseURLSecretName, settings.DatabaseURLSecretKey
+	if settings.BudgetBackend == "postgres" || name != "" || key != "" || settings.DatabaseMaxConnections != nil {
+		if len(validation.IsDNS1123Subdomain(name)) > 0 || len(validation.IsConfigMapKey(key)) > 0 {
+			return settings, fmt.Errorf("expected valid AGW_DATABASE_URL_SECRET_NAME and AGW_DATABASE_URL_SECRET_KEY")
+		}
 	}
 	return settings, nil
 }

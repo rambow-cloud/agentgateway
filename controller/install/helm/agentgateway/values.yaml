@@ -344,3 +344,14 @@ monitoring:
     #    annotation rather than a label, because a label value admits no spaces
     #    (e.g. grafana_folder: "Platform gateways").
     annotations: {}
+
+budgets:
+  # -- Budget enforcement backend for managed Gateways.
+  backend: rls
+database:
+  # -- Reference to an existing PostgreSQL URL in the controller namespace.
+  url:
+    secretName: ""
+    secretKey: ""
+  # -- Maximum connections per proxy. Defaults to five when omitted.
+  maxConnections: null

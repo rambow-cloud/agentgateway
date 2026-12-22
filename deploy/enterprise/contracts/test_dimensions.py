@@ -25,6 +25,24 @@ class BudgetDimensions(unittest.TestCase):
         self.assertEqual(actual["data"], reference["data"])
         self.assertFalse(dimensions(render(CHART, "--set", "image=test,budgetDimensions.enabled=false")))
 
+    def test_database_settings(self):
+        root = Path(os.environ["AGW_CONTRACTS"])
+        chart = CHART.parent / "agentgateway"
+        def settings(docs):
+            return [env for d in docs if d["kind"] == "Deployment"
+                    for c in d["spec"]["template"]["spec"]["containers"] for env in c.get("env", [])
+                    if env["name"].startswith("AGW_DATABASE_") or env["name"] == "AGW_BUDGET_BACKEND"]
+        for filename, args in [("kubernetes", []), ("kubernetes-oidc", ["-f", Path(__file__).with_name("postgres.yaml")])]:
+            reference = settings(json.loads((root / (filename + ".json")).read_bytes()))
+            self.assertEqual(len(reference), 4 if args else 1)
+            self.assertEqual(settings(render(chart, *args)), reference)
+        for invalid in ("budgets.backend=postgres", "budgets.backend=other", "database.maxConnections=5",
+                        "database.url.secretName=db", "database.url.secretKey=url",
+                        "database.url.secretName=db,database.url.secretKey=url,database.maxConnections=0",
+                        "database.url.secretName=db,database.url.secretKey=url,database.maxConnections=4294967296"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                render(chart, "--set", invalid)
+
     def test_role_delivery_permissions(self):
         chart = CHART.parent / "agentgateway"
         for extra, enabled in [

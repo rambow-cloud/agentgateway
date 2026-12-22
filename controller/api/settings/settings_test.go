@@ -31,6 +31,10 @@ func allEnvVarsSet() map[string]string {
 		"AGW_XDS_SERVICE_NAME":              "custom-svc",
 		"AGW_AGENTGATEWAY_XDS_SERVICE_PORT": "5678",
 		"AGW_NO_LISTENERS_DUMMY_PORT":       "8443",
+		"AGW_BUDGET_BACKEND":                "postgres",
+		"AGW_DATABASE_URL_SECRET_NAME":      "db",
+		"AGW_DATABASE_URL_SECRET_KEY":       "url",
+		"AGW_DATABASE_MAX_CONNECTIONS":      "10",
 		"AGW_ENABLE_TRAFFIC_ROLES":          "true",
 		"AGW_ENABLE_INFER_EXT":              "true",
 		"AGW_ENABLE_X_BACKEND":              "true",
@@ -69,6 +73,7 @@ func TestSettings(t *testing.T) {
 			name:    "defaults to empty or default values",
 			envVars: map[string]string{},
 			expectedSettings: &Settings{
+				BudgetBackend:               "rls",
 				UnsafeAdminBindAddress:      "localhost",
 				IstioNamespace:              "istio-system",
 				IstioRevision:               "default",
@@ -98,18 +103,19 @@ func TestSettings(t *testing.T) {
 			name:    "all values set",
 			envVars: allEnvVarsSet(),
 			expectedSettings: &Settings{
-				UnsafeAdminBindAddress:      "0.0.0.0",
-				IstioNamespace:              "my-istio-namespace",
-				IstioRevision:               "my-istio-revision",
-				IstioAutoEnabled:            true,
-				IstioClusterId:              "my-cluster",
-				IstioNetwork:                "my-network",
-				IstioCaAddress:              "https://my-istiod:15012",
-				XdsServiceHost:              "my-xds-host",
-				AdditionalXdsTLSHosts:       []string{"localhost", "xds.example.com"},
-				XdsServiceName:              "custom-svc",
-				AgentgatewayXdsServicePort:  5678,
-				NoListenersDummyPort:        8443,
+				UnsafeAdminBindAddress:     "0.0.0.0",
+				IstioNamespace:             "my-istio-namespace",
+				IstioRevision:              "my-istio-revision",
+				IstioAutoEnabled:           true,
+				IstioClusterId:             "my-cluster",
+				IstioNetwork:               "my-network",
+				IstioCaAddress:             "https://my-istiod:15012",
+				XdsServiceHost:             "my-xds-host",
+				AdditionalXdsTLSHosts:      []string{"localhost", "xds.example.com"},
+				XdsServiceName:             "custom-svc",
+				AgentgatewayXdsServicePort: 5678,
+				NoListenersDummyPort:       8443,
+				BudgetBackend:              "postgres", DatabaseURLSecretName: "db", DatabaseURLSecretKey: "url", DatabaseMaxConnections: ptr.To(uint32(10)),
 				EnableTrafficRoles:          true,
 				EnableInferExt:              true,
 				EnableXBackend:              true,
@@ -179,6 +185,7 @@ func TestSettings(t *testing.T) {
 				"AGW_ENABLE_ISTIO_AUTO_MTLS": "true",
 			},
 			expectedSettings: &Settings{
+				BudgetBackend:               "rls",
 				UnsafeAdminBindAddress:      "localhost",
 				IstioNamespace:              "istio-system",
 				IstioRevision:               "default",
@@ -366,4 +373,21 @@ type validateExpectedEnvs struct {
 	FieldSSLConfig string `split_words:"true"`
 	// Field with acronym and split_words:false
 	FieldHTTPConfig string `split_words:"false"`
+}
+
+func TestDatabaseSettings(t *testing.T) {
+	for _, bad := range [][4]string{
+		{"postgres", "", "", ""}, {"pg", "db", "url", "1"}, {"rls", "db", "", "1"}, {"rls", "", "url", "1"}, {"rls", "", "", "1"}, {"postgres", "db", "url", "0"}, {"postgres", "db", "url", "4294967296"}, {"postgres", "db/other", "url", "3"}, {"postgres", "db", "../url", "2"},
+	} {
+		t.Run(strings.Join(bad[:], "-"), func(t *testing.T) {
+			t.Setenv("AGW_BUDGET_BACKEND", bad[0])
+			t.Setenv("AGW_DATABASE_URL_SECRET_NAME", bad[1])
+			t.Setenv("AGW_DATABASE_URL_SECRET_KEY", bad[2])
+			if bad[3] != "" {
+				t.Setenv("AGW_DATABASE_MAX_CONNECTIONS", bad[3])
+			}
+			_, err := BuildSettings()
+			require.Error(t, err)
+		})
+	}
 }
