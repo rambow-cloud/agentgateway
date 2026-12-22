@@ -366,6 +366,28 @@ policies:
       names: [public]
 "#;
 
+	#[tokio::test]
+	async fn traffic_admin_is_not_a_management_grant() {
+		let source = "roleBindings: [{roles: [admin], subjects: [{group: platform}]}]";
+		crate::roles::with_file(source, async {
+			let permissions = with_claims(
+				r#"
+mode: fine-grained
+policies:
+- name: administrators
+  subjects: [{group: admin}]
+  preset: admin
+"#,
+				json!(["platform"]),
+			);
+			assert!(!permissions.permits_route("/api/config/raw", true));
+			assert!(!permissions.permits_route("/api/config/resources", true));
+			Ok(())
+		})
+		.await
+		.unwrap();
+	}
+
 	#[test]
 	fn presets_and_subject_union() {
 		let self_service = with_claims(SAMPLE, json!(["other", "developers"]));
