@@ -35,11 +35,12 @@ import (
 )
 
 type AgwCollections struct {
-	BudgetRLS *BudgetRLS
-	OurClient kgwversioned.Interface
-	Client    apiclient.Client
-	KrtOpts   krtutil.KrtOptions
-	Settings  apisettings.Settings
+	EnterpriseParameters kclient.Informer[*nativeObject]
+	BudgetRLS            *BudgetRLS
+	OurClient            kgwversioned.Interface
+	Client               apiclient.Client
+	KrtOpts              krtutil.KrtOptions
+	Settings             apisettings.Settings
 
 	GatewaysForDeployer krt.Collection[collections.GatewayForDeployer]
 
@@ -258,6 +259,10 @@ func NewAgwCollections(
 	}
 	agwCollections.SetupIndexes()
 
+	if settings.EnableEnterpriseParameters {
+		agwCollections.EnterpriseParameters = kclient.NewDelayedInformer[*nativeObject](client,
+			nativeGV.WithResource("enterpriseagentgatewayparameters"), kubetypes.DynamicInformer, filter)
+	}
 	if settings.RlsPort != 0 {
 		key, err := os.ReadFile("/etc/rls/signing-key")
 		if err != nil || len(key) < 32 {

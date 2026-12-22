@@ -179,13 +179,14 @@ type Settings struct {
 	NoListenersDummyPort uint16 `split_words:"true" default:"443"`
 
 	// Budget storage is installation-wide. Only Secret references belong here.
-	RlsPort                uint16  `split_words:"true"`
-	RateLimitAPI           bool    `split_words:"true"`
-	EnableRlsBudgets       bool    `split_words:"true"`
-	BudgetBackend          string  `split_words:"true" default:"rls"`
-	DatabaseURLSecretName  string  `split_words:"true"`
-	DatabaseURLSecretKey   string  `split_words:"true"`
-	DatabaseMaxConnections *uint32 `split_words:"true"`
+	RlsPort                    uint16  `split_words:"true"`
+	RateLimitAPI               bool    `split_words:"true"`
+	EnableEnterpriseParameters bool    `split_words:"true"`
+	EnableRlsBudgets           bool    `split_words:"true"`
+	BudgetBackend              string  `split_words:"true" default:"rls"`
+	DatabaseURLSecretName      string  `split_words:"true"`
+	DatabaseURLSecretKey       string  `split_words:"true"`
+	DatabaseMaxConnections     *uint32 `split_words:"true"`
 
 	// EnableTrafficRoles enables native enterprise authorization watches.
 	EnableTrafficRoles bool `split_words:"true"`
