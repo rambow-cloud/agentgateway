@@ -10,6 +10,7 @@ import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
 import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
+import { destinationSummary, TargetDetails } from '@/pages/ResourceTargets';
 import {
 	resourceKey,
 	TrafficDetails,
@@ -207,7 +208,15 @@ function InventoryFilters({
 	);
 }
 
-function ResourceDetails({ row, state }: { row: ConfigResource; state: InventoryState }) {
+function ResourceDetails({
+	row,
+	state,
+	routes
+}: {
+	row: ConfigResource;
+	state: InventoryState;
+	routes: ConfigResource[];
+}) {
 	const [first, second] = summary(row);
 	const labels = row.kind === 'llm.model' ? ['Provider', 'Match'] : ['Type', 'Name'];
 	return (
@@ -226,6 +235,7 @@ function ResourceDetails({ row, state }: { row: ConfigResource; state: Inventory
 				<Descriptions.Item label={labels[0]}>{first || '—'}</Descriptions.Item>
 				<Descriptions.Item label={labels[1]}>{second || '—'}</Descriptions.Item>
 			</Descriptions>
+			<TargetDetails row={row} routes={routes} />
 		</Panel>
 	);
 }
@@ -243,7 +253,8 @@ function Resources({
 }) {
 	const query = useConfigResourcesByKind(kind, { watch: true });
 	const traffic = kind === 'traffic.gateway' || kind === 'traffic.route';
-	const routes = useConfigResourcesByKind('traffic.route', { enabled: kind === 'traffic.gateway' });
+	const relatedRoutes = kind === 'traffic.gateway' || kind === 'llm.provider';
+	const routes = useConfigResourcesByKind('traffic.route', { enabled: relatedRoutes });
 	const related = routes.forbidden || routes.error ? [] : (routes.data?.resources ?? []);
 	const [localSearch, setSearch] = useState('');
 	const filters = state?.filters;
@@ -270,15 +281,23 @@ function Resources({
 		)
 		.map(row => {
 			const info = traffic ? trafficSummary(row, related) : undefined;
-			return { ...row, details: info ? Object.values(info) : summary(row), info };
+			return {
+				...row,
+				details: info
+					? Object.values(info)
+					: kind === 'llm.provider' && row.source === 'managed'
+						? destinationSummary(row, related)
+						: summary(row),
+				info
+			};
 		})
 		.filter(row =>
-			[row.id, row.cluster, row.namespace, ...row.details]
+			[row.id, row.cluster, row.namespace, row.resourceKind, ...row.details]
 				.join(' ')
 				.toLowerCase()
 				.includes(search.toLowerCase().trim())
 		);
-	const warning = (query.data?.partial || (kind === 'traffic.gateway' && routes.data?.partial)) && (
+	const warning = (query.data?.partial || (relatedRoutes && routes.data?.partial)) && (
 		<StatusBanner state="warn" title="Partial results">
 			Some namespaces could not be read. Only verified resources are shown.
 		</StatusBanner>
@@ -292,7 +311,7 @@ function Resources({
 					{traffic ? (
 						<TrafficDetails row={selected} back={() => state.change({ resource: undefined })} />
 					) : (
-						<ResourceDetails row={selected} state={state} />
+						<ResourceDetails row={selected} state={state} routes={related} />
 					)}
 				</>
 			);
@@ -408,15 +427,31 @@ function Resources({
 									: [])
 							]
 						: [
-								{ title: kind === 'llm.model' ? 'Provider' : 'Type', dataIndex: ['details', 0] },
-								{ title: 'Match', dataIndex: ['details', 1] },
+								...(state?.managed && kind === 'llm.provider'
+									? [
+											{
+												title: 'Status',
+												render: (_: unknown, row: (typeof rows)[number]) => (
+													<TrafficStatus status={row.details[1]} />
+												)
+											},
+											{ title: 'Type', dataIndex: ['details', 0] },
+											{ title: 'Routes', dataIndex: ['details', 2] }
+										]
+									: [
+											{
+												title: kind === 'llm.model' ? 'Provider' : 'Type',
+												dataIndex: ['details', 0]
+											},
+											{ title: 'Match', dataIndex: ['details', 1] }
+										]),
 								...(kind === 'llm.model'
 									? [
 											{ title: 'Visibility', dataIndex: ['details', 2] },
 											{ title: 'Gateways', dataIndex: ['details', 3] }
 										]
 									: []),
-								{ title: 'Source', dataIndex: 'source' }
+								{ title: 'Source', dataIndex: state?.managed ? 'resourceKind' : 'source' }
 							])
 				]}
 			/>

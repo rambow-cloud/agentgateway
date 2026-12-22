@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -20,6 +21,9 @@ func (a Operator) scopedLists(ctx context.Context, gvr schema.GroupVersionResour
 		list, err := a.Client.Resource(gvr).Namespace(scope[i]).List(query, opts)
 		if err == nil {
 			results[i] = list
+		} else if apierrors.IsNotFound(err) && (gvr == enterpriseModels || gvr == enterpriseBackends) {
+			// The native installation doesn't require these optional CRDs.
+			results[i] = &unstructured.UnstructuredList{}
 		}
 	})
 	available := results[:0]

@@ -92,7 +92,7 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 func projectInventory(kind string, o *object, scope visibility) fields {
 	spec, _, _ := unstructured.NestedMap(o.Object, "spec")
 	name := o.GetName()
-	v := fields{"name": name}
+	var v fields
 	status, _ := o.Object["status"].(fields)
 	switch kind {
 	case "traffic.gateway":
@@ -100,30 +100,9 @@ func projectInventory(kind string, o *object, scope visibility) fields {
 	case "traffic.route":
 		v = routeDetails(o, spec, status, scope)
 	case "llm.model":
-		if match := value(spec, "match", "model"); match != "" {
-			v["name"] = match
-		}
-		var gateways []string
-		if scope.gateways {
-			for _, ref := range objects(spec, "parentRefs") {
-				ns := value(ref, "namespace")
-				if ns == "" || scope.visible(ns) {
-					gateways = append(gateways, qualified(ref, o.GetNamespace()))
-				}
-			}
-		}
-		v["gateways"] = gateways
-		v["provider"] = value(spec, "provider")
-		if visibility := value(spec, "visibility"); visibility != "" {
-			v["visibility"] = strings.ToLower(visibility)
-		}
+		v = modelDetails(o, spec, status, scope)
 	case "llm.provider":
-		for _, key := range []string{"ai", "mcp", "static", "dynamicForwardProxy", "a2a", "aws"} {
-			if spec[key] != nil {
-				v["type"] = key
-				break
-			}
-		}
+		v = destinationDetails(o, spec, status, scope)
 	}
 	return fields{"kind": kind, "id": name, "value": v, "source": "managed"}
 }
@@ -164,7 +143,7 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 		scope = []string{namespace}
 	}
 	// Report policy failures identically for empty and hidden inventories.
-	if kind == "traffic.route" && a.routeGrants != nil {
+	if (kind == "traffic.route" || kind == "llm.model") && a.routeGrants != nil {
 		if _, err := a.routeGrants(); err != nil {
 			http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
 			return
@@ -172,6 +151,28 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 	}
 	rows := []fields{}
 	lists, partial := a.scopedLists(ctx, gvr, scope, metav1.ListOptions{})
+	if kind == "llm.model" && allowed("traffic.route", "list", "") {
+		refs.route = func(name string) bool { return a.routeGrants == nil || allowed("traffic.route", "get", name) }
+	}
+	// Additional sources are available to OIDC users with the collection grant.
+	// Legacy proxies continue to check a Kubernetes SAR for the original GVR.
+	if a.Identity != nil {
+		include := func(resource schema.GroupVersionResource) {
+			extra, failed := a.scopedLists(ctx, resource, scope, metav1.ListOptions{})
+			partial = partial || failed
+			lists = append(lists, extra...)
+		}
+		switch kind {
+		case "llm.provider":
+			include(enterpriseBackends)
+			include(services)
+			endpoints, failed := a.serviceEndpoints(ctx, scope)
+			refs.endpoints, refs.partialEndpoints = endpoints, failed
+			partial = partial || failed
+		case "llm.model":
+			include(enterpriseModels)
+		}
+	}
 	if len(lists) == 0 || ctx.Err() != nil {
 		http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
 		return
@@ -193,7 +194,7 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 			rows = append(rows, row)
 		}
 	}
-	respond(w, fields{"resources": rows, "partial": partial || (kind == "traffic.route" && a.partialGrants)})
+	respond(w, fields{"resources": rows, "partial": partial || a.partialGrants})
 }
 
 func (a *API) console(ctx context.Context, w http.ResponseWriter, r *http.Request, user string, allowed permissionCheck) bool {

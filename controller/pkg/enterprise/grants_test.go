@@ -22,7 +22,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-func samplePolicy(t *testing.T, name string) *object {
+func contractSample(t *testing.T, name string) *object {
 	t.Helper()
 	data, err := os.ReadFile("../../../deploy/enterprise/contracts/samples/" + name + ".yaml")
 	check(t, err)
@@ -33,7 +33,7 @@ func samplePolicy(t *testing.T, name string) *object {
 
 func TestPolicyCatalog(t *testing.T) {
 	for _, name := range []string{"rbac", "finops", "admins"} {
-		_, err := parsePolicy(samplePolicy(t, name))
+		_, err := parsePolicy(contractSample(t, name))
 		check(t, err)
 	}
 	for _, bad := range []fields{
@@ -46,7 +46,7 @@ func TestPolicyCatalog(t *testing.T) {
 		{"constraints": []any{fields{"all": []any{}}}},
 		{"resource": budgets, "constraints": []any{fields{"all": []any{fields{"attribute": "subject.team", "values": []any{"*"}}}}}},
 	} {
-		p := samplePolicy(t, "rbac")
+		p := contractSample(t, "rbac")
 		g := p.Object["spec"].(fields)["grants"].([]any)[0].(fields)
 		for k, v := range bad {
 			g[k] = v
@@ -55,7 +55,7 @@ func TestPolicyCatalog(t *testing.T) {
 			t.Fatalf("accepted invalid grant %v", bad)
 		}
 	}
-	p := samplePolicy(t, "finops")
+	p := contractSample(t, "finops")
 	g := p.Object["spec"].(fields)["grants"].([]any)
 	g[1].(fields)["name"] = g[0].(fields)["name"]
 	if _, err := parsePolicy(p); err == nil {
@@ -78,7 +78,8 @@ func TestPolicyConjunction(t *testing.T) {
 	}
 }
 
-func TestPolicyStatusAndRevocation(t *testing.T) {
+func contractCluster(t *testing.T) dynamic.Interface {
+	t.Helper()
 	root := os.Getenv("AGW_CONTRACTS")
 	if root == "" || os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("provide the verified CRDs and envtest binaries")
@@ -89,8 +90,9 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	env := envtest.Environment{UseExistingCluster: &isolated, CRDDirectoryPaths: []string{filepath.Join(root, "crds"), filepath.Join(strings.TrimSpace(string(dir)), "config/crd/standard")}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	check(t, err)
-	defer func() { check(t, env.Stop()) }()
+	t.Cleanup(func() { check(t, env.Stop()) })
 	ctx := t.Context()
+	cfg.QPS, cfg.Burst = 100, 150
 	client, err := dynamic.NewForConfig(cfg)
 	check(t, err)
 	kube, err := kubernetes.NewForConfig(cfg)
@@ -99,10 +101,16 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 		_, err := kube.CoreV1().Namespaces().Create(ctx, &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
 		check(t, err)
 	}
+	return client
+}
+func TestPolicyStatusAndRevocation(t *testing.T) {
+	ctx := t.Context()
+	client := contractCluster(t)
+	var err error
 	op := Operator{Client: client, Namespace: "agentgateway-system"}
 	policies := op.namespaced(managementPolicies)
 	for _, name := range []string{"rbac", "finops", "admins"} {
-		_, err := policies.Create(ctx, samplePolicy(t, name), metav1.CreateOptions{FieldValidation: "Strict"})
+		_, err := policies.Create(ctx, contractSample(t, name), metav1.CreateOptions{FieldValidation: "Strict"})
 		check(t, err)
 	}
 	check(t, op.reconcileGrants(ctx))
@@ -211,9 +219,9 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	api.Identity.cluster = "mgmt-cluster"
 	api.Identity.namespaces = []string{metav1.NamespaceAll}
 	check(t, api.Identity.StartPolicyWatches(bg, op))
-	elevated := samplePolicy(t, "admins")
+	elevated := contractSample(t, "admins")
 	elevated.SetNamespace("team-b")
-	elevated.Object["spec"].(fields)["principals"] = samplePolicy(t, "rbac").Object["spec"].(fields)["principals"]
+	elevated.Object["spec"].(fields)["principals"] = contractSample(t, "rbac").Object["spec"].(fields)["principals"]
 	_, err = client.Resource(managementPolicies).Namespace("team-b").Create(ctx, elevated, metav1.CreateOptions{})
 	check(t, err)
 	eventually(t, func() bool {

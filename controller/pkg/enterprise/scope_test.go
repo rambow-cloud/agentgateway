@@ -30,7 +30,7 @@ func TestScopeFailures(t *testing.T) {
 	for i := range 36 {
 		id.namespaces = append(id.namespaces, fmt.Sprintf("team-%02d", i))
 	}
-	policy := samplePolicy(t, "admins")
+	policy := contractSample(t, "admins")
 	policy.SetNamespace("team-00")
 	policy.SetGeneration(1)
 	policy.Object["status"] = fields{"observedGeneration": 1, "conditions": []any{fields{"type": "Accepted", "status": "True", "observedGeneration": 1}}}
@@ -168,7 +168,7 @@ func TestWatchRecovery(t *testing.T) {
 
 	// Events enqueue status reconciliation only. Replays cannot restore a removed
 	// namespace, duplicate a grant or bypass a fresh read of its status.
-	policy := samplePolicy(t, "admins")
+	policy := contractSample(t, "admins")
 	policy.SetNamespace("blue")
 	policy.SetGeneration(1)
 	store := client.Resource(managementPolicies).Namespace("blue")

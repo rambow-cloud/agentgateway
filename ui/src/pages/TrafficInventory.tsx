@@ -145,7 +145,7 @@ export function TrafficStatus({ status }: { status: string }) {
 	);
 }
 
-function relatedRows(
+export function relatedRows(
 	resources: ConfigResource[],
 	collection: 'routes' | 'gateways' | 'destinations'
 ) {
@@ -184,6 +184,24 @@ function relatedRows(
 	);
 }
 
+export function destinationRoutes(destination: ConfigResource, routes: ConfigResource[]) {
+	return routes.filter(
+		row =>
+			row.cluster === destination.cluster &&
+			state(row, row.value as Traffic) === 'Active' &&
+			rules(row).some(rule =>
+				rule.destinations.some(
+					t =>
+						t.name === destination.id &&
+						destination.namespace === t.namespace &&
+						t.kind === destination.resourceKind &&
+						t.group ===
+							(destination.apiVersion?.includes('/') ? destination.apiVersion.split('/')[0] : '')
+				)
+			)
+	);
+}
+
 export function TrafficDetails({ row, back }: { row: ConfigResource; back: () => void }) {
 	const gateway = row.kind === 'traffic.gateway';
 	const related = useConfigResourcesByKind(gateway ? 'traffic.route' : 'traffic.gateway', {
@@ -195,17 +213,8 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 		gateway ? attached(peer, row) : attached(row, peer)
 	);
 	const entries = gateway ? [] : rules(row);
-	const targets = state(row, v) === 'Active' ? entries.flatMap(rule => rule.destinations) : [];
 	const destinations = (backends.data?.resources ?? []).filter(
-		r =>
-			r.cluster === row.cluster &&
-			targets.some(
-				t =>
-					t.name === r.id &&
-					r.namespace === t.namespace &&
-					t.kind === r.resourceKind &&
-					t.group === r.apiVersion?.split('/')[0]
-			)
+		r => destinationRoutes(r, [row]).length
 	);
 	const listeners: Traffic['listeners'] =
 		row.source === 'managed'
