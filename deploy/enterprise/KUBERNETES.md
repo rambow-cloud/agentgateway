@@ -294,3 +294,9 @@ kubectl get "$budget" -n "$NS" -o yaml
 ```
 
 [契约测试](contracts/README.md)逐字段核对安装对象与上游 Chart，在临时 API Server 创建、修改预算并重启回读。此步骤只提供存储和校验。已有的 enterprise.agentgateway.dev 执行链不会读取这个组。请保留旧预算，在验证策略挂载、扣费与超额行为后再迁移。
+
+### 按当前用户查询预算
+
+在开启 `ui.features.costManagement` 的 OIDC 安装中，登录后读取 `GET /api/config/resources/llm.budget?namespace=team-a`。省略 namespace 会读取监听范围内的预算。资源字段 `value.budgets` 只包含可见条目。外层 partial 表示部分命名空间或授权来源不可用，单个资源的 partial 表示仅获部分访问权。两者都不能作为完整清单用于迁移。
+
+按[官方细粒度权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#default-access)，本人或本组匹配的条目默认可读。条目同时指定 user 和 group 时必须同时满足。整份预算还要求对全部条目有读取权限。仅能读部分条目的用户不能看到其他条目、批注、状态或版本。通知地址和请求头可能含凭据，只有完整授权且可由 UI 管理的资源才返回通知配置。当前查询不合成用量数据。

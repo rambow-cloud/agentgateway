@@ -268,7 +268,7 @@ func (gs grants) permits(resource, access string, facts map[string][]string) boo
 // Fine-grained resources never fall back to global.Admin. In particular,
 // legacy traffic role bindings cannot stand in for subject-owned virtual keys.
 func (a *API) managementAccess(ctx context.Context, s subject) permissionCheck {
-	a.actor = s.actor
+	a.caller = s
 	coarse := s.coarse(a.CostManagement, !a.DisableCostWrites)
 	if !a.Identity.fine {
 		return coarse

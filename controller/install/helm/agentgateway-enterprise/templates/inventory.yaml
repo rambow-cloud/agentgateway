@@ -45,6 +45,11 @@ rules:
 - apiGroups: ["discovery.k8s.io"]
   resources: ["endpointslices"]
   verbs: ["list"]
+{{- if ($ui.features).costManagement }}
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewaybudgets"]
+  verbs: ["list"]
+{{- end }}
 {{- if eq $ui.rbac.mode "fine-grained" }}
 - apiGroups: ["enterpriseagentgateway.solo.io"]
   resources: ["enterpriseagentgatewayrbacpolicies"]
