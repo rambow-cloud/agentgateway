@@ -11,6 +11,7 @@ import type {
 export function searchLogs(request: SearchLogsRequest) {
 	return requestJson<SearchLogsResponse>('/api/logs/search', {
 		method: 'POST',
+		headers: { 'X-Requested-With': 'agentgateway' },
 		body: JSON.stringify(request)
 	});
 }
@@ -18,6 +19,7 @@ export function searchLogs(request: SearchLogsRequest) {
 export function getLog(id: string) {
 	return requestJson<{ log: LogEntry | null }>('/api/logs/get', {
 		method: 'POST',
+		headers: { 'X-Requested-With': 'agentgateway' },
 		body: JSON.stringify({ id, includePayload: true })
 	});
 }

@@ -6,7 +6,7 @@ export const routes = [
 	['llm-get-started', '/llm/get-started', 'Enable LLM', 'unconfigured'],
 	['llm-guardrails', '/llm/guardrails', 'LLM Guardrails'],
 	['access-keys', '/access/api-keys', 'API Keys'],
-	['llm-logs', '/llm/logs', 'Logs'],
+	['llm-logs', '/llm/logs?view=requests', 'Logs'],
 	['llm-models', '/llm/models', 'LLM Models'],
 	['llm-playground', '/llm/playground', 'LLM Playground'],
 	['llm-policies', '/llm/policies', 'LLM Policies'],

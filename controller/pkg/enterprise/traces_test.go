@@ -3,6 +3,8 @@ package enterprise
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -125,4 +127,39 @@ func TestTraceAccess(t *testing.T) {
 	check(t, policies.Delete(ctx, p.GetName(), metav1.DeleteOptions{}))
 	call("search", list, 200, false)
 	call("get", get, 200, false)
+}
+
+func TestTracingBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_TRACING_BROWSER") != "1" {
+		t.Skip("requires disposable trace stores")
+	}
+	client := contractCluster(t)
+	p, id, direct, _ := sharedDirectory(t)
+	api := traceStore(t, "JSON")
+	api.Client = client
+	id.cluster, id.namespaces, id.fine, id.traceMetadata = "east", api.Identity.namespaces, true, api.Identity.traceMetadata
+	api.Identity = id
+	ctx := t.Context()
+	db, err := OpenDirectory(ctx, os.Getenv("AGW_TEST_DIRECTORY_WRITE_URL"))
+	check(t, err)
+	defer db.Close()
+	const attrs = `{"service.name":"agentgateway-proxy","url.path":"/openai/*","http.request.method":"POST","route":"team-a/openai","agentgateway.user":"alice","gen_ai.request.model":"gpt-4o-mini","gen_ai.provider.name":"openai","gen_ai.usage.input_tokens":"39","gen_ai.usage.output_tokens":"184"}`
+	_, err = db.Exec(ctx, `INSERT INTO request_logs(id,started_at,completed_at,duration_ms,trace_id,span_id,http_status,gen_ai_request_model,input_tokens,output_tokens,has_payload,attributes_json)
+	VALUES('agw-test',now()-interval '2.346 seconds',now(),2346,$1,'ffffffffffffffff',200,'gpt-4o-mini',39,184,true,$2::jsonb)`, traceFixture, attrs)
+	check(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO request_log_payloads VALUES ('agw-test','[{"role":"user","content":"Show the sample"}]','[{"role":"assistant","content":"Sample result"}]')`)
+	check(t, err)
+	_, err = api.Usage.ExecContext(ctx, `INSERT INTO otel_traces_json SELECT now64(9)-INTERVAL 2 SECOND,?,'ffffffffffffffff','',2346000000,
+	'{"cluster_name":"east","k8s.namespace.name":"team-a"}'::JSON,?::JSON`, traceFixture, attrs)
+	check(t, err)
+	policy := contractSample(t, "admins")
+	policy.Object["spec"].(fields)["grants"] = []any{fields{"name": "payload", "resource": tracePayloads, "accessLevel": "view"}}
+	_, err = api.namespaced(managementPolicies).Create(ctx, policy, metav1.CreateOptions{})
+	check(t, err)
+	check(t, api.reconcileGrants(ctx))
+	ui := func(groups ...string) string { return bearerUI(t, api, p.sign(fields{"Groups": groups})) }
+	out, err := exec.CommandContext(ctx, "node", "tracing.cjs", direct, ui("admins"), ui("admins", "platform-admins")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
 }

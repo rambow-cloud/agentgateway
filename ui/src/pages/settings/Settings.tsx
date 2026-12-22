@@ -66,7 +66,9 @@ export function SettingsLayout() {
 						ui?.features?.telemetry === false ? (
 							'No source configured'
 						) : (
-							<Link to="/llm/logs">View logs</Link>
+							<Link to="/llm/logs" search={{ view: 'requests' }}>
+								View logs
+							</Link>
 						)
 				},
 				{
