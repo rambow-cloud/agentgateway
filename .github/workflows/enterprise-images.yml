@@ -66,6 +66,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish tested images
+        id: publish
         if: github.event_name == 'push'
         run: deploy/enterprise/images.sh push
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -73,4 +74,20 @@ jobs:
         with:
           name: enterprise-image-digests
           path: target/enterprise/digests.txt
+          if-no-files-found: error
+      - name: Preserve tested images if publishing fails
+        id: archive
+        if: failure() && steps.publish.outcome == 'failure'
+        shell: bash
+        run: |
+          docker save "$IMAGE_PREFIX/agentgateway:$IMAGE_TAG" \
+            "$IMAGE_PREFIX/agentgateway-controller:$IMAGE_TAG" \
+            "$IMAGE_PREFIX/agentgateway-enterprise:$IMAGE_TAG" | gzip -1 > target/enterprise-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: failure() && steps.archive.outcome == 'success'
+        with:
+          name: enterprise-tested-images
+          path: target/enterprise-linux-amd64.tar.gz
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
