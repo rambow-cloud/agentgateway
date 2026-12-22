@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { Button, Checkbox, Input, Tag } from 'antd';
+import { Button, Checkbox, Input, Space, Tag } from 'antd';
 import {
 	Bot,
 	Braces,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
+import { requestApi } from '@/api/base';
 import { type McpAuth, sendChatCompletion, sendMcpJsonRpc } from '@/api/playgroundApi';
 import { claudeSubscriptionWarning } from '@/claudeSubscription';
 import {
@@ -132,12 +133,83 @@ export function PlaygroundPage() {
 			</div>
 		);
 	return (
-		<PlaygroundContent
+		<PlaygroundRoutes
 			key={JSON.stringify([llmGatewayOrigin(runtime.data), mcpGatewayUrl(runtime.data)])}
+			enabled={!!runtime.data?.ui.features?.playgroundRoutes}
 		/>
 	);
 }
-function PlaygroundContent() {
+
+type RouteChoice = { name: string; namespace: string; path: string; query: string };
+function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
+	const query = useConfigResourcesByKind('traffic.route', { enabled });
+	const [selection, setSelection] = useState('');
+	if (!enabled) return <PlaygroundContent />;
+	const choices =
+		query.error || query.forbidden
+			? []
+			: (query.data?.resources ?? []).flatMap(row =>
+					(row.playgroundPaths ?? []).map(path => ({
+						name: row.id,
+						namespace: row.namespace ?? '',
+						path,
+						query: new URLSearchParams({
+							namespace: row.namespace ?? '',
+							name: row.id,
+							uid: row.uid ?? '',
+							revision: row.resourceVersion ?? '',
+							path
+						}).toString()
+					}))
+				);
+	const route = choices.find(r => r.query === selection);
+	if (route)
+		return <PlaygroundContent key={selection} route={route} switchRoute={() => setSelection('')} />;
+	return (
+		<div className="page-stack">
+			<PageHeader title="LLM Playground" />
+			<h2>Select a Route</h2>
+			{selection && (
+				<StatusBanner state="warn" title="Route unavailable or changed">
+					Select a current route to reconnect.
+				</StatusBanner>
+			)}
+			{query.isLoading ? (
+				<StatusBanner state="loading" title="Loading routes" />
+			) : !choices.length ? (
+				<StatusBanner state="info" title="No available routes">
+					An accessible, accepted HTTPRoute with a compatible POST path is required.
+				</StatusBanner>
+			) : null}
+			{choices.map(choice => (
+				<Button key={choice.query} size="large" onClick={() => setSelection(choice.query)}>
+					<strong>{choice.name}</strong>
+					<Tag>{choice.namespace}</Tag>
+					{choice.path}
+				</Button>
+			))}
+		</div>
+	);
+}
+
+function PlaygroundContent({
+	route,
+	switchRoute
+}: {
+	route?: RouteChoice;
+	switchRoute?: () => void;
+}) {
+	const [connected, setConnected] = useState(!route);
+	const connect = useMutation({
+		mutationFn: async () => {
+			const response = await requestApi(`/api/playground/connect?${route?.query}`, {
+				method: 'POST',
+				headers: { 'X-Requested-With': 'agentgateway' }
+			});
+			if (!response.ok) throw new Error('Route unavailable or changed. Select an available route.');
+			setConnected(true);
+		}
+	});
 	const {
 		models,
 		virtualModels,
@@ -208,7 +280,7 @@ function PlaygroundContent() {
 	const [selectedKeyRef, setSelectedKeyRef] = useStoredStringState(storageKeys.selectedKey, '');
 	const [apiKey, setApiKey] = useState('');
 	const [system, setSystem] = useState('You are a concise assistant.');
-	const [systemOpen, setSystemOpen] = useState(false);
+	const [systemOpen, setSystemOpen] = useState(!!route);
 	const [prompt, setPrompt] = useState('');
 	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [error, setError] = useState<string | null>(null);
@@ -233,12 +305,12 @@ function PlaygroundContent() {
 	const selectedModelOption = modelOptions.find(item => item.value === selectedModel);
 	const selectedModelConfig =
 		selectedModelOption?.kind === 'model' ? selectedModelOption.config : undefined;
-	const displayRequestModel = playgroundRequestModel(
-		selectedModelOption,
-		selectedModel,
-		specificModel,
-		providers
-	);
+	const [routeModel, setRouteModel] = useState('');
+	const manualModel =
+		route && !modelsHidden && !modelOptions.length && !configDataLoading && !configDataError;
+	const displayRequestModel = manualModel
+		? routeModel.trim()
+		: playgroundRequestModel(selectedModelOption, selectedModel, specificModel, providers);
 	const selectedCatalogProvider = selectedModelConfig
 		? catalogProviderName(selectedModelConfig.provider, providers)
 		: null;
@@ -306,7 +378,7 @@ function PlaygroundContent() {
 		loading,
 		displayRequestModel,
 		prompt,
-		modelOptionsCount: modelOptions.length
+		modelOptionsCount: manualModel ? 1 : modelOptions.length
 	});
 	if (configuredUrl && requiresBasicAuth)
 		sendBlockers.push(
@@ -409,7 +481,7 @@ function PlaygroundContent() {
 	]);
 	async function send() {
 		const userMessage = prompt.trim();
-		if (!userMessage || request.current || sendBlockers.length) return;
+		if (!connected || !userMessage || request.current || sendBlockers.length) return;
 		const controller = new AbortController();
 		request.current = controller;
 		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
@@ -427,12 +499,7 @@ function PlaygroundContent() {
 			{ label: 'Waiting for model response', state: 'pending' }
 		]);
 		try {
-			const requestModel = playgroundRequestModel(
-				selectedModelOption,
-				selectedModel,
-				specificModel,
-				providers
-			);
+			const requestModel = displayRequestModel;
 			let availableMcpTools = mcpTools;
 			let activeMcpSessionId = mcpSessionId;
 			if (mcpEnabled && mcpTools.length === 0) {
@@ -480,6 +547,7 @@ function PlaygroundContent() {
 				const started = performance.now();
 				const response = await sendChatCompletion({
 					baseUrl: llmBaseUrl,
+					route: route?.query,
 					model: requestModel,
 					apiKey: selectedKeyValue,
 					useSession: usingSession,
@@ -579,10 +647,108 @@ function PlaygroundContent() {
 		}
 	}
 
+	const routeBar = route && (
+		<div className="key-toolbar">
+			<Space>
+				<strong>{route.name}</strong>
+				<Tag color={connected ? 'success' : 'default'}>
+					{connected ? 'Connected' : 'Disconnected'}
+				</Tag>
+				<Tag>{route.namespace}</Tag>
+				<code>{route.path}</code>
+			</Space>
+			<Space>
+				{connected && (
+					<Button
+						onClick={() => {
+							request.current?.abort();
+							setConnected(false);
+						}}
+					>
+						Connection Settings
+					</Button>
+				)}
+				<Button onClick={switchRoute}>Switch Route</Button>
+			</Space>
+		</div>
+	);
+	if (!connected)
+		return (
+			<div className="page-stack">
+				<PageHeader title="LLM Playground" />
+				{routeBar}
+				<Panel>
+					<h3>Connection Settings</h3>
+					<Field label="Bearer Token">
+						<Input.Password
+							autoComplete="off"
+							placeholder="Optional Bearer token"
+							value={apiKey}
+							onChange={e => setApiKey(e.target.value)}
+						/>
+					</Field>
+					<p>
+						Connect checks route access. The gateway verifies your inference token when you send a
+						request.
+					</p>
+					{connect.error && <StatusBanner state="bad" title={connect.error.message} />}
+					<Button type="primary" block loading={connect.isPending} onClick={() => connect.mutate()}>
+						Connect
+					</Button>
+				</Panel>
+			</div>
+		);
+	const requestForm = (
+		<>
+			<Field label="User message">
+				<Input.TextArea
+					rows={route ? 3 : 6}
+					value={prompt}
+					onChange={event => setPrompt(event.target.value)}
+					onKeyDown={event => {
+						if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+							event.preventDefault();
+							if (sendBlockers.length === 0) void send();
+						}
+					}}
+					placeholder="Ask a test question..."
+				/>
+			</Field>
+			<div className="button-row">
+				<Button
+					type="primary"
+					icon={<Send size={16} />}
+					disabled={sendBlockers.length > 0}
+					onClick={send}
+				>
+					Send request
+				</Button>
+				{loading && <Button onClick={() => request.current?.abort()}>Cancel</Button>}
+				<Button
+					disabled={loading || messages.length === 0}
+					onClick={() => {
+						setMessages([]);
+						setRunSteps([]);
+						setPrompt('');
+					}}
+				>
+					Clear
+				</Button>
+			</div>
+			{sendBlockers.length ? (
+				<div className="playground-send-blockers">
+					{sendBlockers.map(blocker => (
+						<span key={blocker}>{blocker}</span>
+					))}
+				</div>
+			) : null}
+		</>
+	);
 	const messageKeys = contentKeys(messages.map(message => message.role));
 	return (
 		<div className="page-stack">
 			<PageHeader title="LLM Playground" description="Send test requests through the gateway." />
+			{routeBar}
 			{configDataLoading ? (
 				<StatusBanner state="loading" title="Loading LLM configuration" />
 			) : configDataError ? (
@@ -630,7 +796,7 @@ function PlaygroundContent() {
 					from the browser.
 				</StatusBanner>
 			) : null}
-			{!configDataLoading && !configDataError && modelOptions.length === 0 ? (
+			{!manualModel && !configDataLoading && !configDataError && modelOptions.length === 0 ? (
 				modelsHidden ? (
 					<StatusBanner state="info" title="Models are hidden">
 						Your access does not include viewing models.
@@ -656,32 +822,42 @@ function PlaygroundContent() {
 					{corsSaveError}
 				</StatusBanner>
 			) : null}
-			<section className="playground-shell">
+			<section className={route ? 'page-stack playground-routed' : 'playground-shell'}>
 				<Panel className="playground-config-panel">
 					<div className="section-heading">
-						<h3>Configuration</h3>
+						<h3>{route ? 'AI Request' : 'Configuration'}</h3>
 					</div>
 					<div className="playground-setup-bar">
 						<div className="playground-control-row">
-							<FieldGroup label="Model">
-								<Dropdown
-									ariaLabel="Model"
-									value={selectedModel}
-									placeholder="No models"
-									searchable
-									options={modelOptions.map(item => ({
-										value: item.value,
-										label: item.kind === 'model' ? modelLabel(item.config) : item.name,
-										description: item.description,
-										icon: item.icon,
-										searchText: item.searchText
-									}))}
-									onChange={value => {
-										setModel(value);
-										setSpecificModel('');
-									}}
-								/>
-							</FieldGroup>
+							{manualModel ? (
+								<Field label="Model">
+									<Input
+										value={routeModel}
+										onChange={e => setRouteModel(e.target.value)}
+										placeholder="Enter a model name"
+									/>
+								</Field>
+							) : (
+								<FieldGroup label="Model">
+									<Dropdown
+										ariaLabel="Model"
+										value={selectedModel}
+										placeholder="No models"
+										searchable
+										options={modelOptions.map(item => ({
+											value: item.value,
+											label: item.kind === 'model' ? modelLabel(item.config) : item.name,
+											description: item.description,
+											icon: item.icon,
+											searchText: item.searchText
+										}))}
+										onChange={value => {
+											setModel(value);
+											setSpecificModel('');
+										}}
+									/>
+								</FieldGroup>
+							)}
 							{selectedModelConfig && isWildcardModelName(selectedModelConfig.name) ? (
 								<Field
 									label="Specific model"
@@ -703,67 +879,69 @@ function PlaygroundContent() {
 								<div aria-hidden="true" />
 							)}
 						</div>
-						<div className="playground-control-row">
-							<FieldGroup label="Authentication">
-								<Dropdown
-									ariaLabel="Authentication"
-									value={usingSession ? '__session__' : usingSaved ? selectedKey.ref : '__raw__'}
-									options={[
-										...(canUseSession
-											? [
-													{
-														value: '__session__',
-														label: email ? `Signed-in session (${email})` : 'Signed-in session',
-														icon: <UserRound size={16} />
-													}
-												]
-											: []),
-										...apiKeys.map(item => ({
-											value: item.ref,
-											label: item.label,
-											icon: <KeyRound size={16} />
-										})),
-										{
-											value: '__raw__',
-											label: 'Raw value',
-											icon: <TextCursorInput size={16} />
-										}
-									]}
-									onChange={next => {
-										const mode =
-											next === '__session__' ? 'session' : next === '__raw__' ? 'raw' : 'saved';
-										setAuthMode(mode);
-										localStorage.setItem(storageKeys.apiKeyMode, mode);
-										if (mode === 'saved') {
-											if (scopedKeys) {
-												setApiKey('');
-												setScopedKeyRef(next);
-											} else setSelectedKeyRef(next);
-										}
-									}}
-								/>
-							</FieldGroup>
-							{!usingSession && !usingSaved ? (
-								<Field label="Raw API key">
-									<Input
-										value={apiKey}
-										className="masked-secret-input"
-										autoComplete="off"
-										autoCorrect="off"
-										autoCapitalize="none"
-										data-1p-ignore="true"
-										data-lpignore="true"
-										data-form-type="other"
-										name="agw-playground-raw-api-key"
-										spellCheck={false}
-										onChange={event => setApiKey(event.target.value)}
-										placeholder="Optional Bearer token"
+						{!route && (
+							<div className="playground-control-row">
+								<FieldGroup label="Authentication">
+									<Dropdown
+										ariaLabel="Authentication"
+										value={usingSession ? '__session__' : usingSaved ? selectedKey.ref : '__raw__'}
+										options={[
+											...(canUseSession
+												? [
+														{
+															value: '__session__',
+															label: email ? `Signed-in session (${email})` : 'Signed-in session',
+															icon: <UserRound size={16} />
+														}
+													]
+												: []),
+											...apiKeys.map(item => ({
+												value: item.ref,
+												label: item.label,
+												icon: <KeyRound size={16} />
+											})),
+											{
+												value: '__raw__',
+												label: 'Raw value',
+												icon: <TextCursorInput size={16} />
+											}
+										]}
+										onChange={next => {
+											const mode =
+												next === '__session__' ? 'session' : next === '__raw__' ? 'raw' : 'saved';
+											setAuthMode(mode);
+											localStorage.setItem(storageKeys.apiKeyMode, mode);
+											if (mode === 'saved') {
+												if (scopedKeys) {
+													setApiKey('');
+													setScopedKeyRef(next);
+												} else setSelectedKeyRef(next);
+											}
+										}}
 									/>
-								</Field>
-							) : (
-								<div aria-hidden="true" />
-							)}
-						</div>
+								</FieldGroup>
+								{!usingSession && !usingSaved ? (
+									<Field label="Raw API key">
+										<Input
+											value={apiKey}
+											className="masked-secret-input"
+											autoComplete="off"
+											autoCorrect="off"
+											autoCapitalize="none"
+											data-1p-ignore="true"
+											data-lpignore="true"
+											data-form-type="other"
+											name="agw-playground-raw-api-key"
+											spellCheck={false}
+											onChange={event => setApiKey(event.target.value)}
+											placeholder="Optional Bearer token"
+										/>
+									</Field>
+								) : (
+									<div aria-hidden="true" />
+								)}
+							</div>
+						)}
 						{mcpServerCount > 0 ? (
 							<div className="playground-tool-cell">
 								<Checkbox
@@ -807,7 +985,11 @@ function PlaygroundContent() {
 						</summary>
 						<Field
 							label="Gateway base URL"
-							hint="Requests are sent to /v1/chat/completions under this URL."
+							hint={
+								route
+									? `The UI backend sends requests to ${route.path} on this listener.`
+									: 'Requests are sent to /v1/chat/completions under this URL.'
+							}
 						>
 							<Input
 								readOnly={managed}
@@ -821,8 +1003,10 @@ function PlaygroundContent() {
 							/>
 						</Field>
 					</details>
+					{route && requestForm}
 				</Panel>
 				<Panel className="playground-chat-panel">
+					{route && <h3>AI Response</h3>}
 					{runSteps.length ? <RunTimeline steps={runSteps} /> : null}
 					<div className="mini-chat">
 						{messages.length === 0 && !loading ? (
@@ -853,48 +1037,7 @@ function PlaygroundContent() {
 							</div>
 						) : null}
 					</div>
-					<Field label="User message">
-						<Input.TextArea
-							rows={6}
-							value={prompt}
-							onChange={event => setPrompt(event.target.value)}
-							onKeyDown={event => {
-								if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-									event.preventDefault();
-									if (sendBlockers.length === 0) void send();
-								}
-							}}
-							placeholder="Ask a test question..."
-						/>
-					</Field>
-					<div className="button-row">
-						<Button
-							type="primary"
-							icon={<Send size={16} />}
-							disabled={sendBlockers.length > 0}
-							onClick={send}
-						>
-							Send request
-						</Button>
-						{loading && <Button onClick={() => request.current?.abort()}>Cancel</Button>}
-						<Button
-							disabled={loading || messages.length === 0}
-							onClick={() => {
-								setMessages([]);
-								setRunSteps([]);
-								setPrompt('');
-							}}
-						>
-							Clear
-						</Button>
-					</div>
-					{sendBlockers.length ? (
-						<div className="playground-send-blockers">
-							{sendBlockers.map(blocker => (
-								<span key={blocker}>{blocker}</span>
-							))}
-						</div>
-					) : null}
+					{!route && requestForm}
 				</Panel>
 			</section>
 		</div>

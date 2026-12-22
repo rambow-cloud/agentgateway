@@ -70,7 +70,8 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 			"telemetry": false, "costManagement": a.CostManagement,
 			"costManagementWrites": a.CostManagement && !a.DisableCostWrites,
 			"catalog":              false, "configuration": false,
-			"playground": a.Playground != "" && permissions["llm.model"] != nil,
+			"playgroundRoutes": a.Playground != "" && a.Identity != nil,
+			"playground":       a.Playground != "" && permissions["llm.model"] != nil,
 		},
 	}
 	if a.Playground != "" {
@@ -192,6 +193,10 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 				continue
 			}
 			row := projectInventory(kind, obj, refs)
+			if kind == "traffic.route" && a.Identity != nil && a.Playground != "" {
+				row["playgroundPaths"] = playgroundPaths(obj, a.Playground, refs)
+				row["resourceVersion"] = obj.GetResourceVersion()
+			}
 			row["namespace"], row["cluster"] = obj.GetNamespace(), "mgmt-cluster"
 			if a.Identity != nil {
 				row["cluster"] = a.Identity.cluster

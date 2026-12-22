@@ -62,7 +62,7 @@ func NewUI(dist fs.FS, api API) (http.Handler, error) {
 	mux.Handle("GET /ui/favicon.svg", assets)
 	mux.HandleFunc("GET /ui/", func(w http.ResponseWriter, r *http.Request) {
 		connect := ""
-		if api.Playground != "" {
+		if api.Playground != "" && api.Identity == nil {
 			connect = " " + api.Playground
 		}
 		nonce := rand.Text()

@@ -54,6 +54,7 @@ export interface RuntimeInfo {
 			costManagement?: boolean;
 			costManagementWrites?: boolean;
 			playground?: boolean;
+			playgroundRoutes?: boolean;
 			configuration?: boolean;
 		};
 		configStoreMode: 'file' | 'hybrid' | 'readOnly';

@@ -1,5 +1,6 @@
 export async function sendChatCompletion(args: {
 	baseUrl: string;
+	route?: string;
 	model: string;
 	apiKey?: string;
 	useSession?: boolean;
@@ -11,18 +12,23 @@ export async function sendChatCompletion(args: {
 	signal?: AbortSignal;
 	headers?: Record<string, string>;
 }) {
-	const url = `${args.baseUrl.replace(/\/$/, '')}/v1/chat/completions`;
+	const url = args.route
+		? `/api/playground/chat?${args.route}`
+		: `${args.baseUrl.replace(/\/$/, '')}/v1/chat/completions`;
 	const headers: Record<string, string> = {
-		...args.headers,
+		...(args.route ? { 'X-Requested-With': 'agentgateway' } : args.headers),
 		'Content-Type': 'application/json'
 	};
-	if (args.apiKey) headers.Authorization = `Bearer ${args.apiKey}`;
+	if (args.apiKey) {
+		if (args.route) headers['X-Inference-Key'] = args.apiKey;
+		else headers.Authorization = `Bearer ${args.apiKey}`;
+	}
 	const response = await fetch(url, {
 		method: 'POST',
 		signal: args.signal,
 		redirect: 'error',
 		referrerPolicy: 'no-referrer',
-		credentials: args.useSession ? 'same-origin' : 'omit',
+		credentials: args.route || args.useSession ? 'same-origin' : 'omit',
 		headers,
 		body: JSON.stringify({
 			model: args.model,

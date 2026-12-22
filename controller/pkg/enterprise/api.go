@@ -26,15 +26,16 @@ var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "poli
 // narrowed within the configured OIDC watch scope.
 type API struct {
 	Operator
-	Identity          *Identity
-	browserSession    bool
-	partialGrants     bool
-	routeGrants       func() (grants, error)
-	Reviews           kubernetes.Interface
-	Audience          string
-	CostManagement    bool
-	DisableCostWrites bool
-	Playground        string
+	Identity            *Identity
+	browserSession      bool
+	partialGrants       bool
+	routeGrants         func() (grants, error)
+	Reviews             kubernetes.Interface
+	Audience            string
+	CostManagement      bool
+	DisableCostWrites   bool
+	Playground          string
+	playgroundTransport http.RoundTripper
 }
 
 func gitOps(o *object) bool {
@@ -170,6 +171,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if allowed == nil {
 		http.Error(w, "Access denied", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodPost && (r.URL.Path == "/api/playground/chat" || r.URL.Path == "/api/playground/connect") {
+		a.playground(ctx, w, r, allowed)
 		return
 	}
 	if r.Method == "GET" && a.console(ctx, w, r, user, allowed) {

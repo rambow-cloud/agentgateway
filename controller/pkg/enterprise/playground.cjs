@@ -47,7 +47,24 @@ async function run() {
 				await page
 					.context()
 					.addCookies([{ url: base, name: "ui_session", value: "private" }]);
+				const direct = [];
+				page.on("request", (req) => {
+					if (req.url().startsWith(gateway)) direct.push(req.url());
+				});
 				await page.goto(base + "llm/playground");
+				const choice = page.getByRole("button", {
+					name: /openai.*agentgateway-system/,
+				});
+				const key = page.getByPlaceholder("Optional Bearer token");
+				if (mode === "kubernetes") {
+					await expect(choice).toBeVisible();
+					await snap("routes");
+					await choice.click();
+					await expect(button("Connect")).toBeVisible();
+					await snap("connect");
+					await key.fill("inference-only");
+					await button("Connect").click();
+				}
 				await expect(page.locator(".playground-config-panel")).toContainText(
 					"team/fast",
 				);
@@ -57,9 +74,11 @@ async function run() {
 				else await expect(endpoint).not.toBeEditable();
 				await expect(endpoint).toHaveValue(gateway);
 				await page.getByText("Advanced", { exact: true }).click();
-				await page
-					.getByPlaceholder("Optional Bearer token")
-					.fill("inference-only");
+				if (mode === "standalone") await key.fill("inference-only");
+				await expect(page.getByText("Loading LLM configuration")).toHaveCount(
+					0,
+				);
+				await snap("request");
 				await send("hello");
 				await expect(page.getByText("First", { exact: true })).toBeVisible();
 				expect(
@@ -99,10 +118,10 @@ async function run() {
 					await page.evaluate(() =>
 						document.dispatchEvent(new Event("visibilitychange")),
 					);
-					await expect(
-						page.getByPlaceholder("Optional Bearer token"),
-					).toHaveValue("", { timeout: 13000 });
-					await expect(endpoint).toHaveValue("https://replacement.invalid");
+					await expect(choice).toBeVisible({ timeout: 13000 });
+					await choice.click();
+					await expect(key).toHaveValue("");
+					expect(direct).toEqual([]);
 					await expect(page.getByText("Request cancelled.")).toHaveCount(0);
 				}
 			} catch (err) {
