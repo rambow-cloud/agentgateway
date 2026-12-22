@@ -871,6 +871,21 @@ mod tests {
 			scopes.into_iter().collect::<BTreeMap<_, _>>()
 		};
 		let mut req = Request::default();
+		let set_route = |req: &mut Request, name: &str| {
+			crate::cel::ProxyContext::mutate(req, |ctx| {
+				ctx.route = Some(crate::cel::ProxyRouteContext {
+					namespace: "prod".into(),
+					name: name.to_owned().into(),
+					kind: None,
+					rule: None,
+				});
+			});
+		};
+		set_route(&mut req, "original");
+		req.extensions_mut().insert(crate::ui::AdminListener);
+		req
+			.extensions_mut()
+			.insert(crate::http::oidc::AuthenticatedSession { can_logout: true });
 		req
 			.headers_mut()
 			.insert("x-user", "spoofed".parse().unwrap());
@@ -911,6 +926,11 @@ mod tests {
 			json!({"sub":"jwt","email":"user@example.org","group":"jwt-group"}),
 		));
 		assert_eq!(identity(&req)["user"], "jwt");
+		req.extensions_mut().insert(apikey::Claims {
+			key: apikey::APIKey::new("hidden-key"),
+			metadata: json!({"name":"legacy"}),
+		});
+		assert!(!identity(&req).contains_key("virtualKey"));
 		let mut metadata = json!({"id":"key-id","group":"key-group"});
 		for field in ["owner", "name", "user"] {
 			metadata[field] = json!(field);
@@ -928,7 +948,9 @@ mod tests {
 			);
 		}
 		req.extensions_mut().remove::<jwt::Claims>();
-		*req.uri_mut() = "/renamed".parse().unwrap();
+		let before = identity(&req);
+		set_route(&mut req, "renamed");
+		assert_eq!(identity(&req), before);
 		assert_eq!(identity(&req)["group"], "key-group");
 		assert_eq!(identity(&req)["user"], "user");
 	}
