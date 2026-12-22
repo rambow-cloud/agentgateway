@@ -1983,15 +1983,40 @@ struct BudgetStatusQuery {
 	api_key_name: Option<String>,
 }
 
+fn private_admin_address(address: &crate::Address) -> bool {
+	use crate::Address;
+	match address {
+		Address::Off => false,
+		Address::Localhost(..) | Address::UnixSocket(_) => true,
+		Address::SocketAddr(socket) => socket.ip().is_loopback(),
+	}
+}
+
 async fn budget_status(
 	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 	Query(query): Query<BudgetStatusQuery>,
+	admin: Option<Extension<AdminListener>>,
+	stores: Option<Extension<crate::store::Stores>>,
 ) -> Result<Json<crate::http::budget::BudgetStatusResponse>, ErrorResponse> {
 	let mut status = app
 		.state
 		.budget_policy
 		.status(query.api_key_name.as_deref())?;
+	// Only the private admin listener may inspect native budgets. Configured
+	// public UI listeners and per-key queries keep their existing scope.
+	if admin.is_some()
+		&& private_admin_address(&app.state.admin_addr)
+		&& auth.permissions.is_none()
+		&& query.api_key_name.is_none()
+		&& let Some(Extension(stores)) = stores
+	{
+		let policies = stores.binds.read().budget_policies();
+		app
+			.state
+			.budget_policy
+			.append_native_status(&mut status, &policies);
+	}
 	if let Some(p) = &auth.permissions {
 		// Legacy per-key counters have no verified budget subject. Never infer
 		// ownership from the API key's display name.
@@ -2177,6 +2202,25 @@ async fn tail_logs(
 mod tests {
 	use super::*;
 	use crate::client::{self, Client};
+
+	#[test]
+	fn native_budget_status_requires_private_admin_address() {
+		for address in ["off", "0.0.0.0:15000", "[::]:15000", "10.1.2.3:15000"] {
+			assert!(!private_admin_address(
+				&crate::Address::new(true, address).unwrap()
+			));
+		}
+		for address in [
+			"localhost:15000",
+			"127.0.0.1:15000",
+			"[::1]:15000",
+			"unix:/tmp/admin.sock",
+		] {
+			assert!(private_admin_address(
+				&crate::Address::new(true, address).unwrap()
+			));
+		}
+	}
 
 	fn status_of(err: ErrorResponse) -> StatusCode {
 		err.into_response().status()

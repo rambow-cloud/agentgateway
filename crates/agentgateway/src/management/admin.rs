@@ -229,7 +229,9 @@ fn admin_router(state: Arc<AdminState>, ui_assets: &'static include_dir::Dir<'st
 		ui_assets,
 	));
 
-	router.layer(add_cors_layer())
+	router
+		.layer(axum::Extension(state.stores.clone()))
+		.layer(add_cors_layer())
 }
 
 fn add_cors_layer() -> CorsLayer {
