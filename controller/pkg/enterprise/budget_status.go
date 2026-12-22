@@ -19,9 +19,13 @@ import (
 
 func (o BudgetStatusController) syncBudgets(ctx context.Context, resources []*object, index budgetIndex, cm *object) error {
 	var keys budgetconfig.Dimensions
+	var expressions map[string]string
 	missing := cm == nil || cm.GetDeletionTimestamp() != nil
 	if !missing {
 		keys = budgetconfig.Keys(value(cm.Object, "data", dimensions.Key))
+		if o.limits != nil && keys != nil {
+			expressions = rlsExpressions(cm)
+		}
 	}
 	selected := map[types.NamespacedName][]types.NamespacedName{}
 	for id, p := range index.policies {
@@ -38,7 +42,18 @@ func (o BudgetStatusController) syncBudgets(ctx context.Context, resources []*ob
 		refs := selected[identityOf(b)]
 		accepted, enforced := budgetConditions(b, len(refs) > 0, missing, keys)
 		if o.RLS && len(refs) > 0 {
+			valid := enforced.Status == metav1.ConditionTrue
 			rlsCondition(b, &enforced)
+			if valid && o.limits != nil {
+				if spec := rateLimitSpec(b, expressions); spec != nil {
+					config, err := o.applyRateLimit(ctx, b, spec)
+					if err != nil {
+						failures = append(failures, err)
+					} else if enforced.Reason == "RateLimitConfigNotApplied" {
+						rateLimitState(config, &enforced)
+					}
+				}
+			}
 		}
 		if enforced.Status == metav1.ConditionFalse {
 			for _, id := range refs {

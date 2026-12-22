@@ -47,6 +47,12 @@ rules:
   verbs: ["update"]
 {{- end }}
 
+{{- if and (include "agentgateway.rlsBudgets" .) (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") }}
+- apiGroups: ["ratelimit.solo.io"]
+  resources: ["ratelimitconfigs"]
+  verbs: ["list", "watch", "create", "update"]
+{{- end }}
+
 # Watches agentgateway configuration resources.
 - apiGroups:
   - agentgateway.dev
