@@ -823,6 +823,139 @@ mod tests {
 	}
 
 	#[test]
+	fn kubernetes_budget_traffic_identity() {
+		use crate::http::{Request, apikey, basicauth, jwt};
+		use crate::transport::tls::{IstioIdentity, TlsInfo};
+		use crate::types::proto::agent::{BudgetEnforcement, budget_enforcement::Entry};
+		use serde_json::json;
+
+		// Exercise the shipped CEL expressions rather than copying their precedence here.
+		let values: serde_json::Value = crate::serdes::yaml::from_str(include_str!(
+			"../../../../../controller/install/helm/agentgateway-enterprise/values.yaml"
+		))
+		.unwrap();
+		let dims = &values["budgetDimensions"]["config"];
+		let mut raw = json!({});
+		for section in ["hierarchy", "attributes"] {
+			for d in dims[section].as_array().unwrap() {
+				raw[d["id"].as_str().unwrap()] = d["expression"].clone();
+			}
+		}
+		let fields =
+			crate::config::standard_attributes(Some(&serde_json::from_value(raw).unwrap())).unwrap();
+		let native = KubernetesBudgets::compile(&BudgetEnforcement {
+			entries: ["user", "group", "virtualKey"]
+				.into_iter()
+				.map(|key| Entry {
+					name: format!("team/limits/{key}"),
+					subject: [(key.to_owned(), "*".into())].into(),
+					amount: 10,
+					limit_unit: "Tokens".into(),
+					window_unit: "Day".into(),
+					alignment: "Fixed".into(),
+					on_exceeded: "Block".into(),
+					..Default::default()
+				})
+				.collect(),
+			..Default::default()
+		})
+		.unwrap();
+		let identity = |req: &Request| {
+			let scopes = native
+				.attributes
+				.resolve(Some((&native, &fields)), req, None, |_, scope| {
+					let (key, value) = scope.first_key_value().unwrap();
+					((*key).clone(), value.to_string())
+				})
+				.unwrap();
+			scopes.into_iter().collect::<BTreeMap<_, _>>()
+		};
+		let mut req = Request::default();
+		let set_route = |req: &mut Request, name: &str| {
+			crate::cel::ProxyContext::mutate(req, |ctx| {
+				ctx.route = Some(crate::cel::ProxyRouteContext {
+					namespace: "prod".into(),
+					name: name.to_owned().into(),
+					kind: None,
+					rule: None,
+				});
+			});
+		};
+		set_route(&mut req, "original");
+		req.extensions_mut().insert(crate::ui::AdminListener);
+		req
+			.extensions_mut()
+			.insert(crate::http::oidc::AuthenticatedSession { can_logout: true });
+		req
+			.headers_mut()
+			.insert("x-user", "spoofed".parse().unwrap());
+		req
+			.headers_mut()
+			.insert("authorization", "Bearer unverified".parse().unwrap());
+		assert!(identity(&req).is_empty());
+		let mut source: crate::cel::SourceContext = serde_json::from_value(json!({})).unwrap();
+		source.tls_info = Some(TlsInfo {
+			subject_cn: Some("peer".into()),
+			..Default::default()
+		});
+		req.extensions_mut().insert(source.clone());
+		assert_eq!(identity(&req)["user"], "peer");
+		source.tls_info.as_mut().unwrap().identity = Some(IstioIdentity::new(
+			"cluster.local".into(),
+			"prod".into(),
+			"chat".into(),
+		));
+		req.extensions_mut().insert(source);
+		assert_eq!(identity(&req)["user"], "prod/chat");
+		req.extensions_mut().insert(basicauth::Claims {
+			username: "basic".into(),
+		});
+		assert_eq!(identity(&req)["user"], "basic");
+		let claims = |data: serde_json::Value| jwt::Claims {
+			inner: data.as_object().unwrap().clone(),
+			jwt: "hidden-token".into(),
+		};
+		req.extensions_mut().insert(claims(
+			json!({"email":"user@example.org","group":["a","b"]}),
+		));
+		assert_eq!(
+			identity(&req),
+			BTreeMap::from([("user".into(), "user@example.org".into())])
+		);
+		req.extensions_mut().insert(claims(
+			json!({"sub":"jwt","email":"user@example.org","group":"jwt-group"}),
+		));
+		assert_eq!(identity(&req)["user"], "jwt");
+		req.extensions_mut().insert(apikey::Claims {
+			key: apikey::APIKey::new("hidden-key"),
+			metadata: json!({"name":"legacy"}),
+		});
+		assert!(!identity(&req).contains_key("virtualKey"));
+		let mut metadata = json!({"id":"key-id","group":"key-group"});
+		for field in ["owner", "name", "user"] {
+			metadata[field] = json!(field);
+			req.extensions_mut().insert(apikey::Claims {
+				key: apikey::APIKey::new("hidden-key"),
+				metadata: metadata.clone(),
+			});
+			assert_eq!(
+				identity(&req),
+				BTreeMap::from([
+					("user".into(), field.into()),
+					("group".into(), "jwt-group".into()),
+					("virtualKey".into(), "key-id".into())
+				])
+			);
+		}
+		req.extensions_mut().remove::<jwt::Claims>();
+		let before = identity(&req);
+		set_route(&mut req, "renamed");
+		assert_eq!(identity(&req), before);
+		assert_eq!(identity(&req)["group"], "key-group");
+		assert_eq!(identity(&req)["user"], "user");
+	}
+
+	#[test]
 	fn kubernetes_budget_layers_share_only_matching_counters() {
 		use crate::types::proto::agent::{BudgetEnforcement, budget_enforcement::Entry};
 		let raw = crate::serdes::yaml::from_str(
