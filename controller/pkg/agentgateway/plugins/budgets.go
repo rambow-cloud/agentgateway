@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/budgets"
 	"github.com/agentgateway/agentgateway/controller/pkg/budgets/rls"
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
+	"github.com/agentgateway/agentgateway/controller/pkg/utils/kubeutils"
 )
 
 // Keep only public service details
@@ -40,7 +42,7 @@ func NewBudgetRLS(namespace string, port uint16, ca, key []byte) *BudgetRLS {
 
 // Budget discovery can cross namespace boundaries independently of the
 // namespace filter for policy targets. Only send resolved, valid entries.
-func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
+func NewBudgetPlugin(c *AgwCollections, credentials kubeutils.CredentialResolver) AgwPlugin {
 	watch := func(resource string, filter kclient.Filter) krt.Collection[*nativeObject] {
 		inf := kclient.NewDelayedInformer[*nativeObject](c.Client, nativeGV.WithResource(resource), kubetypes.DynamicInformer, filter)
 		return krt.WrapClient(inf, c.KrtOpts.ToOptions("informer/budget/"+resource)...)
@@ -64,6 +66,9 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 				if v, ok := spec[key]; ok {
 					projected[key] = v
 				}
+			}
+			if auth, ok := traffic["apiKeyAuthentication"]; ok {
+				projected["traffic"] = map[string]any{"apiKeyAuthentication": auth, "phase": traffic["phase"]}
 			}
 			p := projectedPolicy(raw, projected)
 			if p == nil {
@@ -120,7 +125,24 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 				Inheritance: translatePolicyInheritance(p.Spec.Strategy), CreationTimestamp: max(0, p.CreationTimestamp.Unix()),
 				Kind: &api.Policy_Traffic{Traffic: &api.TrafficPolicySpec{Kind: &api.TrafficPolicySpec_BudgetEnforcement{BudgetEnforcement: snapshot}}},
 			}
-			_, out := attachPolicy(ctx, p, c, input.References, []*api.Policy{base}, nil, true)
+			// Authentication remains active even when the dimensions ConfigMap
+			// is invalid or enforcement is disabled.
+			policies := []*api.Policy{base}
+			var authErr error
+			if t := p.Spec.Traffic; t != nil && t.APIKeyAuthentication != nil {
+				auth, err := processAPIKeyAuthenticationPolicy(PolicyCtx{Krt: ctx, Collections: c, CredentialResolver: credentials}, t.APIKeyAuthentication, t.Phase, "enterprise/"+getTrafficPolicyName(p.Namespace, p.Name), id)
+				authErr = err
+				auth.Name, auth.Inheritance, auth.CreationTimestamp = base.Name, base.Inheritance, base.CreationTimestamp
+				// Keep plaintext credentials out of shared policy snapshots and xDS.
+				for _, key := range auth.GetTraffic().GetApiKeyAuth().ApiKeys {
+					if key.Key != "" {
+						key.KeyHash = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(key.Key)))
+						key.Key = ""
+					}
+				}
+				policies = append(policies, auth)
+			}
+			_, out := attachPolicy(ctx, p, c, input.References, policies, authErr, true)
 			return out
 		}, c.KrtOpts.ToOptions("policies/BudgetEnforcement")...)
 	}
