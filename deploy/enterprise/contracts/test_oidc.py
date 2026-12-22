@@ -143,12 +143,12 @@ class OIDC(unittest.TestCase):
         self.assertNotIn("AGW_DIRECTORY_URL", str(resource(docs, "Deployment", "test-access")))
 
     def test_budget_discovery_permissions(self):
-        for enabled in (False, True):
+        for enabled, writes in ((False, True), (True, False), (True, True)):
             docs = render("-f", HERE / "oidc.yaml", "--set",
-                          f"ui.features.costManagement={str(enabled).lower()}")
+                          f"ui.features.costManagement={str(enabled).lower()},ui.features.costManagementWrites={str(writes).lower()}")
             rules = [r for d in docs if d["kind"] in ("Role", "ClusterRole")
                      for r in d["rules"] if r["apiGroups"] == ["enterpriseagentgateway.solo.io"]
                      and "enterpriseagentgatewaybudgets" in r["resources"]]
             self.assertEqual(bool(rules), enabled)
             for rule in rules:
-                self.assertEqual(rule["verbs"], ["list"])
+                self.assertEqual(rule["verbs"], ["list","get","create","update","delete"] if writes else ["list"])

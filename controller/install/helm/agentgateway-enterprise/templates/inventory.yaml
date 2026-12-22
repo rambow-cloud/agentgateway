@@ -48,7 +48,11 @@ rules:
 {{- if ($ui.features).costManagement }}
 - apiGroups: ["enterpriseagentgateway.solo.io"]
   resources: ["enterpriseagentgatewaybudgets"]
+  {{- if $ui.features.costManagementWrites }}
+  verbs: ["list","get","create","update","delete"]
+  {{- else }}
   verbs: ["list"]
+  {{- end }}
 {{- end }}
 {{- if eq $ui.rbac.mode "fine-grained" }}
 - apiGroups: ["enterpriseagentgateway.solo.io"]

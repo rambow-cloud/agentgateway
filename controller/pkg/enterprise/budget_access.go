@@ -84,6 +84,15 @@ func (b budgetAccess) project(o *object) fields {
 	return row
 }
 
+func (a *API) budgetAccess(ctx context.Context) (budgetAccess, error) {
+	access := budgetAccess{caller: a.caller, fine: a.Identity.fine, writes: !a.DisableCostWrites}
+	var err error
+	if access.fine {
+		access.grants, err = a.grantsFor(ctx, a.caller)
+	}
+	return access, err
+}
+
 func (a *API) listBudgets(ctx context.Context, w http.ResponseWriter, ns string) {
 	if a.Identity == nil || !a.CostManagement || a.caller.user == "" {
 		http.Error(w, "Resource unavailable", http.StatusForbidden)
@@ -97,14 +106,10 @@ func (a *API) listBudgets(ctx context.Context, w http.ResponseWriter, ns string)
 		}
 		scope = []string{ns}
 	}
-	access := budgetAccess{caller: a.caller, fine: a.Identity.fine, writes: !a.DisableCostWrites}
-	if access.fine {
-		gs, err := a.grantsFor(ctx, a.caller)
-		if err != nil {
-			http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
-			return
-		}
-		access.grants = gs
+	access, err := a.budgetAccess(ctx)
+	if err != nil {
+		http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
+		return
 	}
 	lists, partial := a.scopedLists(ctx, enterpriseBudgets, scope, metav1.ListOptions{})
 	if len(lists) == 0 {
@@ -115,6 +120,9 @@ func (a *API) listBudgets(ctx context.Context, w http.ResponseWriter, ns string)
 	for _, list := range lists {
 		for i := range list.Items {
 			if row := access.project(&list.Items[i]); row != nil {
+				row["cluster"] = a.Identity.cluster
+				row["apiVersion"] = enterpriseBudgets.GroupVersion().String()
+				row["resourceKind"] = "EnterpriseAgentgatewayBudget"
 				rows = append(rows, row)
 			}
 		}
