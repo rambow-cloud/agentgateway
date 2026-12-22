@@ -14,7 +14,7 @@ import {
 	User,
 	UserRound
 } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import { type McpAuth, sendChatCompletion, sendMcpJsonRpc } from '@/api/playgroundApi';
 import { claudeSubscriptionWarning } from '@/claudeSubscription';
@@ -131,7 +131,7 @@ export function PlaygroundPage() {
 				</StatusBanner>
 			</div>
 		);
-	return <PlaygroundContent />;
+	return <PlaygroundContent key={runtime.data?.user?.subject} />;
 }
 function PlaygroundContent() {
 	const {
@@ -148,6 +148,7 @@ function PlaygroundContent() {
 		error: configDataError
 	} = useLlmClientData();
 	const runtime = useRuntimeInfo();
+	const managed = runtime.data?.ui.gatewayMode === 'managed';
 	const hybrid = runtime.data?.ui.configStoreMode === 'hybrid';
 	const llmPolicyQuery = useConfigResourcesByKind('llm.policy');
 	const mcp = useMcpEndpoints();
@@ -198,7 +199,7 @@ function PlaygroundContent() {
 	});
 	const email = runtime.data?.user?.email?.trim();
 	const canUseSession = Boolean(
-		configuredUrl && runtime.data?.user && llmSameOrigin && acceptsSession
+		!managed && configuredUrl && runtime.data?.user && llmSameOrigin && acceptsSession
 	);
 	const [selectedKeyRef, setSelectedKeyRef] = useStoredStringState(storageKeys.selectedKey, '');
 	const [apiKey, setApiKey] = useState('');
@@ -207,6 +208,8 @@ function PlaygroundContent() {
 	const [prompt, setPrompt] = useState('');
 	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [error, setError] = useState<string | null>(null);
+	const [partial, setPartial] = useState('');
+	const request = useRef<AbortController | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [runSteps, setRunSteps] = useState<RunStep[]>([]);
 	// Tools come from the first MCP endpoint: the top-level targets when there are any.
@@ -240,9 +243,7 @@ function PlaygroundContent() {
 	const selectedKey = scopedKeys
 		? apiKeys.find(item => item.ref === scopedKeyRef)
 		: (apiKeys.find(item => item.ref === selectedKeyRef) ?? apiKeys[0]);
-	const usingSession =
-		canUseSession &&
-		(authMode === null || authMode === 'session' || (authMode === 'saved' && !selectedKey));
+	const usingSession = canUseSession && authMode === 'session';
 	const usingSaved = !usingSession && (authMode === null || authMode === 'saved') && selectedKey;
 	const selectedKeyValue = usingSession ? '' : usingSaved ? selectedKey.key : apiKey;
 	const mcpAccess = useMcpClientAuth(firstMcpEndpoint);
@@ -313,6 +314,7 @@ function PlaygroundContent() {
 				? 'Select a key or your signed-in session.'
 				: 'Select a key or enter a bearer token.'
 		);
+	if (configDataLoading || configDataError) sendBlockers.push('Waiting for LLM configuration.');
 	if (!llmBaseUrl) sendBlockers.push('Enter a gateway base URL');
 	if (configuredUrl && (applyCors.isPending || applyCors.isError))
 		sendBlockers.push('Waiting for the LLM CORS policy.');
@@ -375,9 +377,31 @@ function PlaygroundContent() {
 		return { tools, sessionId };
 	}
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset the conversation whenever its destination or identity changes.
+	useEffect(() => {
+		setMessages([]);
+		setPartial('');
+		setError(null);
+		setLoading(false);
+		setRunSteps([]);
+		return () => {
+			request.current?.abort();
+			request.current = null;
+		};
+	}, [
+		llmBaseUrl,
+		selectedModel,
+		displayRequestModel,
+		selectedKeyValue,
+		usingSession,
+		runtime.data?.user?.subject
+	]);
 	async function send() {
 		const userMessage = prompt.trim();
-		if (!userMessage) return;
+		if (!userMessage || request.current || sendBlockers.length) return;
+		const controller = new AbortController();
+		request.current = controller;
+		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
 		const userChatMessage: ChatMessage = { role: 'user', content: userMessage };
 		const outboundMessages: ChatMessage[] = [
 			...(system.trim() ? [{ role: 'system' as const, content: system.trim() }] : []),
@@ -408,6 +432,7 @@ function PlaygroundContent() {
 					{ label: 'Waiting for model response', state: 'pending' }
 				]);
 				const loaded = await loadMcpTools();
+				signal.throwIfAborted();
 				availableMcpTools = loaded.tools;
 				activeMcpSessionId = loaded.sessionId;
 				if (availableMcpTools.length === 0) {
@@ -447,10 +472,17 @@ function PlaygroundContent() {
 					model: requestModel,
 					apiKey: selectedKeyValue,
 					useSession: usingSession,
+					signal,
+					onText: tools
+						? undefined
+						: text => {
+								if (!signal.aborted) setPartial(text);
+							},
 					messages: toOpenAiMessages(conversationMessages),
 					tools,
 					headers: selectedModelConfig && modelMatchHeaders(selectedModelConfig)
 				});
+				signal.throwIfAborted();
 				const meta = responseMeta(
 					response,
 					requestModel,
@@ -491,6 +523,7 @@ function PlaygroundContent() {
 					mcpAuth,
 					setMcpSessionId
 				);
+				signal.throwIfAborted();
 				activeMcpSessionId = executionResult.sessionId;
 				const assistantMessage: ChatMessage = {
 					role: 'assistant',
@@ -511,12 +544,26 @@ function PlaygroundContent() {
 				conversationMessages = [...conversationMessages, assistantMessage, ...toolMessages];
 			}
 		} catch (err) {
+			if (request.current !== controller) return;
+			setMessages([]);
 			setRunSteps(current =>
 				current.map(step => (step.state === 'active' ? { ...step, state: 'error' } : step))
 			);
-			setError(err instanceof Error ? err.message : 'Request failed');
+			setError(
+				controller.signal.aborted
+					? 'Request cancelled.'
+					: signal.aborted
+						? 'Request timed out.'
+						: err instanceof Error
+							? err.message
+							: 'Request failed'
+			);
 		} finally {
-			setLoading(false);
+			if (request.current === controller) {
+				request.current = null;
+				setLoading(false);
+				setPartial('');
+			}
 		}
 	}
 
@@ -751,6 +798,7 @@ function PlaygroundContent() {
 							hint="Requests are sent to /v1/chat/completions under this URL."
 						>
 							<Input
+								readOnly={managed}
 								value={baseUrlTouched ? baseUrlOverride : derivedLlmBaseUrl}
 								onChange={event => {
 									setBaseUrlTouched(true);
@@ -772,7 +820,16 @@ function PlaygroundContent() {
 								<ChatMessageView message={message} key={messageKeys[index]} />
 							))
 						)}
-						{loading ? (
+						{partial ? (
+							<div className="chat-message assistant">
+								<div className="chat-avatar">
+									<Bot size={16} />
+								</div>
+								<div className="chat-bubble" aria-live="polite">
+									{partial}
+								</div>
+							</div>
+						) : loading ? (
 							<div className="chat-message user pending">
 								<div className="chat-avatar">
 									<User size={16} />
@@ -805,8 +862,11 @@ function PlaygroundContent() {
 							disabled={sendBlockers.length > 0}
 							onClick={send}
 						>
-							Send
+							Send request
 						</Button>
+						{loading && !mcpEnabled && (
+							<Button onClick={() => request.current?.abort()}>Cancel</Button>
+						)}
 						<Button
 							disabled={loading || messages.length === 0}
 							onClick={() => {
