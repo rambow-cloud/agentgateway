@@ -152,7 +152,8 @@ ui:
 	api := API{Identity: id, Operator: Operator{Namespace: "red"}}
 	managed := bearerUI(t, api, token)
 	member := bearerUI(t, api, p.sign(fields{"sub": "dev", "exp": time.Now().Add(3 * time.Minute).Unix()}))
-	if out, err := exec.CommandContext(t.Context(), "node", "directory.cjs", direct.URL, managed, member).CombinedOutput(); err != nil {
+	provisioner := bearerUI(t, api, p.sign(fields{"sub": "sync-north", "exp": time.Now().Add(3 * time.Minute).Unix()}))
+	if out, err := exec.CommandContext(t.Context(), "node", "directory.cjs", direct.URL, managed, member, provisioner).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 }

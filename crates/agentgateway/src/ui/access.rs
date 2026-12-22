@@ -1,5 +1,6 @@
 //! Dedicated scoped API. The generic config and telemetry APIs remain platform-only.
 pub(super) mod scim;
+mod sync;
 use super::*;
 use crate::config_store::{self, ConfigResourceKind as Kind};
 use crate::http::apikey::TenantScope;
@@ -38,16 +39,7 @@ pub(super) fn authenticate(
 	req: &crate::http::Request,
 ) -> Result<Principal, ErrorResponse> {
 	if req.extensions().get::<AdminListener>().is_some() {
-		return Ok(Principal {
-			subject: None,
-			issued_at: None,
-			platform_admin: true,
-			audit: true,
-			audit_export: true,
-			audit_delete: false,
-			own_logs: false,
-			own_budgets: false,
-		});
+		return Ok(Principal::admin_listener());
 	}
 	// Consume verified claims only. Neither request headers nor the editable
 	// standardAttributes mapping can promote a caller to an administrator.
@@ -120,6 +112,19 @@ pub(super) fn authenticate(
 }
 
 impl Principal {
+	fn admin_listener() -> Self {
+		Principal {
+			subject: None,
+			issued_at: None,
+			platform_admin: true,
+			audit: true,
+			audit_export: true,
+			audit_delete: false,
+			own_logs: false,
+			own_budgets: false,
+		}
+	}
+
 	pub(super) fn check_session(&self, dir: &Directory) -> Result<(), ErrorResponse> {
 		let Some(id) = &self.subject else {
 			return Ok(());
@@ -297,6 +302,7 @@ impl Principal {
 			.collect();
 		json!({
 				"principal": self,
+				"sync":sync::view(dir,self,admins),
 				"archived": dir.archived.iter().filter(|a|self.platform_admin || (a.workspace.is_some() && p.org_admin(&a.organization))).collect::<Vec<_>>(),
 								"reviews":dir.reviews.iter().filter(|r|p.org_admin(&r.binding.scope.organization)).collect::<Vec<_>>(),
 								"exclusions":dir.exclusions.iter().filter(|s|p.org_admin(&s.organization)).collect::<Vec<_>>(),
@@ -404,6 +410,13 @@ fn issuance_enabled(app: &App) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Change {
+	StageSync {
+		value: sync::Page,
+	},
+	ApplySync {
+		organization: String,
+		batch: u64,
+	},
 	ReviewAccess {
 		scope: TenantScope,
 		keep: bool,
@@ -486,6 +499,23 @@ impl Change {
 	fn audit(&self) {
 		use Change::*;
 		match self {
+			StageSync { value } => audit::target(
+				"stageSync",
+				"directorySync",
+				&value.batch.to_string(),
+				&value.organization,
+				"",
+			),
+			ApplySync {
+				organization,
+				batch,
+			} => audit::target(
+				"applySync",
+				"directorySync",
+				&batch.to_string(),
+				organization,
+				"",
+			),
 			ReviewAccess { scope, keep } => audit::target(
 				if *keep {
 					"certifyAccess"
@@ -828,6 +858,9 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			}
 			let existing = dir.organizations.iter().find(|o| o.id == value.id);
 			if let Some(old) = existing {
+				if old.provisioner != value.provisioner {
+					dir.sync.retain(|b| b.organization != value.id);
+				}
 				if !old.admins.is_empty()
 					&& old.admins != value.admins
 					&& !value.admins.iter().any(|id| !dir.suspended.contains(id))
@@ -1082,7 +1115,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			audit::summary(format!("Direct role {:?} → none", direct.role));
 			dir.bindings.retain(|b| b.scope != scope);
 		},
-		IssueKey { .. } | RevokeKey { .. } => unreachable!(),
+		StageSync { .. } | ApplySync { .. } | IssueKey { .. } | RevokeKey { .. } => unreachable!(),
 	}
 	dir
 		.validate()
@@ -1353,6 +1386,36 @@ pub(super) async fn update(
 	let mut delete = None;
 	let mut writes = Vec::new();
 	match change {
+		Change::StageSync { value } => {
+			sync::stage(&mut dir, &who, value)?;
+			sync::check_capacity(
+				&dir,
+				&snap,
+				&app.state.rbac.as_ref().ok_or_else(denied)?.admins,
+			)?;
+			writes.push(directory_write(&dir)?);
+		},
+		Change::ApplySync {
+			organization,
+			batch,
+		} => {
+			require(who.platform_admin)?;
+			let admins = &app.state.rbac.as_ref().ok_or_else(denied)?.admins;
+			require(
+				!dir
+					.organizations
+					.iter()
+					.any(|o| o.id == organization && o.provisioner.as_deref().is_some_and(|id| who.is(id))),
+			)?;
+			sync::apply(&mut dir, &organization, batch, admins)?;
+			dir
+				.validate()
+				.map_err(|_| conflict("Resolve the conflicting assignments before retrying."))?;
+			sync::check_capacity(&dir, &snap, admins)?;
+			revoked = orphan_keys(&dir, &snap, &organization);
+			audit::summary(format!("Revoked {} managed keys", revoked.len()));
+			writes.push(directory_write(&dir)?);
+		},
 		Change::IssueKey { scope, name } => {
 			require(issuance_enabled(&app) && who.permissions(&dir).can_issue(&scope))?;
 			if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {

@@ -159,6 +159,8 @@ pub(crate) struct Directory {
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub provisioned: Vec<Provisioned>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub sync: Vec<SyncBatch>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub pending: Vec<AccessRequest>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub reviews: Vec<AccessReview>,
@@ -171,6 +173,34 @@ pub(crate) struct Directory {
 	pub resolved: Option<Vec<Binding>>,
 	#[serde(skip)]
 	pub inherited: HashSet<TenantScope>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SyncUser {
+	pub user_name: String,
+	pub display_name: String,
+	pub active: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SyncBatch {
+	pub organization: String,
+	pub batch: u64,
+	pub full: bool,
+	pub total: usize,
+	pub users: Vec<SyncUser>,
+	pub last: Option<SyncResult>,
+	pub stale: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SyncResult {
+	pub batch: u64,
+	pub changed: usize,
+	pub completed_at: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

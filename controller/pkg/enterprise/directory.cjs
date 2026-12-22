@@ -14,7 +14,7 @@ async function run() {
 		const errors = [];
 		page.on("pageerror", () => errors.push("page error"));
 		await page.addInitScript(() => localStorage.setItem("theme", "dark"));
-		const [standalone, kubernetes, member] = process.argv.slice(2);
+		const [standalone, kubernetes, member, provisioner] = process.argv.slice(2);
 		const open = async (origin) => {
 			await page.goto(origin + "/ui/access/directory");
 			await expect(
@@ -325,6 +325,83 @@ async function run() {
 			await expect(row("dev")).toContainText("Active");
 			await snap(label + "-resumed");
 		}
+		const syncSource = "sync-north";
+		await change({
+			action: "saveOrganization",
+			value: { ...north, provisioner: syncSource },
+		});
+		const stage = async (batch, offset, total, subjects) => {
+			const endpoint = provisioner + "/api/config/access";
+			const users = subjects.map(([userName, displayName]) => ({
+				userName,
+				displayName,
+				active: true,
+			}));
+			const { generation } = await (await page.request.get(endpoint)).json();
+			const res = await page.request.put(endpoint, {
+				headers: {
+					"If-Match": String(generation),
+					"X-Requested-With": "agentgateway",
+					"X-Agentgateway-Expected-Subject": encodeURIComponent(
+						JSON.stringify(syncSource),
+					),
+				},
+				data: {
+					action: "stageSync",
+					value: {
+						organization,
+						batch,
+						offset,
+						total,
+						users,
+						full: true,
+						complete: offset + users.length === total,
+					},
+				},
+			});
+			expect(res.status()).toBe(200);
+		};
+		const preview = async (name, message) => {
+			for (const [label, origin] of modes) {
+				await open(origin);
+				await page.getByRole("tab", { name: "IdP sync", exact: true }).click();
+				await expect(
+					page.getByText(message, { exact: false }).first(),
+				).toBeVisible();
+				await snap(label + "-sync-" + name);
+			}
+		};
+		const applyBatch = async () => {
+			await button("Apply batch").click();
+			await dialog
+				.getByRole("button", { name: "Apply batch", exact: true })
+				.click();
+			await expect(dialog).toHaveCount(0);
+			await expect(page.getByText("Applied", { exact: true })).toBeVisible();
+		};
+		await stage(1, 0, 2, [
+			["u10", "Jordan Lee"],
+			["u20", "Taylor Wu"],
+		]);
+		await open(kubernetes);
+		await page.getByRole("tab", { name: "IdP sync", exact: true }).click();
+		await applyBatch();
+		await change({
+			action: "saveUser",
+			value: { id: "u30", name: "Local profile" },
+		});
+		await stage(2, 0, 2, [["u10", "Jordan Lin"]]);
+		await preview("partial", "resume at offset 1");
+		await stage(2, 1, 2, [["u30", "Morgan Davis"]]);
+		await preview("conflict", "Existing local or external account");
+		await expect(button("Apply batch")).toHaveCount(0);
+		await change({ action: "removeUser", id: "u30" });
+		await button("Retry preview").click();
+		await expect(button("Apply batch")).toBeVisible();
+		await preview("ready", "Ready for review");
+		await expect(row("u20")).toContainText("Deactivate");
+		await applyBatch();
+		await preview("applied", "Batch 2 · 3 changes");
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();

@@ -202,7 +202,7 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 	Ok(current)
 }
 
-fn sync_user(
+pub(super) fn sync_user(
 	dir: &mut Directory,
 	org: usize,
 	entry: &Provisioned,
@@ -610,6 +610,13 @@ pub(in crate::ui) async fn serve(
 	audit::target(action, &target.kind, &entry.id, &entry.organization, "");
 	if user {
 		sync_user(&mut dir, index, &entry, &data, &method)?;
+		if let Some(b) = dir
+			.sync
+			.iter_mut()
+			.find(|b| b.organization == entry.organization && !b.users.is_empty())
+		{
+			b.stale = true;
+		}
 	} else {
 		sync_group(
 			&mut dir,

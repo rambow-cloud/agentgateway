@@ -57,6 +57,22 @@ export interface ArchivedScope {
 	archivedAt: number;
 }
 export interface Directory {
+	sync?: {
+		organization: string;
+		batch: number;
+		total: number;
+		received: number;
+		full: boolean;
+		stale: boolean;
+		last: { batch: number; changed: number; completedAt: number } | null;
+		changes: {
+			userName: string;
+			displayName: string;
+			active: boolean;
+			action: string;
+			reason: string | null;
+		}[];
+	}[];
 	archived?: ArchivedScope[];
 	reviews?: { binding: Binding; reviewer: string | null; reviewedAt: number }[];
 	exclusions?: Scope[];
@@ -83,6 +99,7 @@ export interface Directory {
 }
 
 export type Change =
+	| { action: 'applySync'; organization: string; batch: number }
 	| { action: 'reviewAccess'; scope: Scope; keep: boolean }
 	| { action: 'restoreInheritance'; scope: Scope }
 	| { action: 'confirmExit'; value: Exit }
