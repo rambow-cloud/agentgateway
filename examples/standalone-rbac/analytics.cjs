@@ -92,7 +92,7 @@ async function check() {
 		await expect(
 			page.getByRole("link", { name: "Analytics", exact: true }),
 		).toHaveCount(0);
-		await page.getByText("All virtual keys", { exact: true }).click();
+		await page.getByRole("combobox", { name: "Virtual keys" }).click();
 		await expect(
 			page.getByText("client", { exact: true }).last(),
 		).toBeVisible();

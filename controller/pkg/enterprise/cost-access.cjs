@@ -57,13 +57,16 @@ async function run() {
 				await snap(label + "-tracing");
 				await page.goto(origins[i] + "/ui/llm/analytics");
 				await expect(
-					page.getByText("Configuration is managed externally", {
+					page.getByText("Request logs are not configured", {
 						exact: true,
 					}),
 				).toBeVisible();
 				await expect(
 					page.getByRole("button", { name: "Export", exact: true }),
 				).toHaveCount(0);
+				await expect(
+					page.getByRole("link", { name: "View budgets" }),
+				).toBeVisible();
 				await snap(label + "-analytics");
 			}
 			await page.goto(origins[i] + "/ui/access/api-keys");

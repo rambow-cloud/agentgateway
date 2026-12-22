@@ -764,7 +764,9 @@ function uniqueAnalyticsDimensions(values: AnalyticsDimension[]) {
 }
 
 export function AnalyticsPage() {
-	const features = useRuntimeInfo().data?.ui.features;
+	const ui = useRuntimeInfo().data?.ui;
+	const features = ui?.features;
+	const grants = ui?.governance?.permissions;
 	if (features?.logAccess?.analytics === false)
 		return (
 			<StatusBanner state="info" title="Access unavailable">
@@ -774,7 +776,11 @@ export function AnalyticsPage() {
 	if (features?.telemetry === false)
 		return (
 			<StatusBanner state="info" title="Request logs are not configured">
-				Usage charts require stored request logs. <Link to="/llm/costs">View budgets</Link>
+				Usage charts require stored request logs.{' '}
+				{features.costManagement !== false &&
+					(!grants || grants.budgets || grants['llm.budget']) && (
+						<Link to="/llm/costs">View budgets</Link>
+					)}
 			</StatusBanner>
 		);
 	return <AnalyticsView />;
