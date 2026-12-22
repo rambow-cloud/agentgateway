@@ -193,13 +193,14 @@ func budgetBrowser(t *testing.T, live bool) {
 		items := []any{entry}
 		if live {
 			if name == "per-key-budgets" {
+				entry["limit"] = fields{"unit": "Tokens", "amount": int64(100)}
 				items = append(items, fields{"name": "daily-cost", "subject": fields{"user": "*"}, "limit": fields{"unit": "USD", "amount": int64(10)}, "window": fields{"unit": "Day"}, "onBudgetExceeded": "Audit"})
 			}
 			for _, raw := range items {
 				item := raw.(fields)
 				key := entryID(systemNS, name, item)
 				bounds := budgetWindow(time.Now(), value(item, "window", "unit"), "", "")
-				amount := map[string]string{"global": "300000", "per-key-budgets": "27", "daily-cost": "3.25", "unassigned": "1000001"}[value(item, "name")]
+				amount := map[string]string{"global": "300000", "per-key-budgets": "110", "daily-cost": "3.25", "unassigned": "1000001"}[value(item, "name")]
 				data, err := json.Marshal([]fields{{"entry": key, "event": key, "scope": key, "amount": amount, "start": bounds["start"], "end": bounds["end"]}})
 				check(t, err)
 				insert("INSERT INTO otel_logs_json SELECT now64(),toJSONString(map('cluster_name',?))::JSON,toJSONString(map('agw.ai.budgets.charges',?))::JSON", id.cluster, string(data))

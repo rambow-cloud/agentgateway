@@ -339,6 +339,7 @@ impl Permissions {
 				self.allows("logs", View, None, self.user.as_deref())
 			},
 			"/api/logs/analytics/summary" => self.allows("analytics", View, None, self.user.as_deref()),
+			"/api/budgets/reset" => !read && self.matches("llm.budget", Manage).next().is_some(),
 			"/api/config/budget-window" | "/api/budgets/status" => {
 				self.matches("llm.budget", View).next().is_some()
 			},

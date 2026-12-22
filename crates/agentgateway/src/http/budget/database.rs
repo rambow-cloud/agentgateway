@@ -14,7 +14,10 @@ use super::{
 
 const XDS_DB_TIMEOUT: Duration = Duration::from_secs(12);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
-const SQLITE_SCHEMA: &str = include_str!("sqlite_schema.sql");
+const SQLITE_SCHEMA: &str = concat!(
+	include_str!("sqlite_schema.sql"),
+	include_str!("standalone_migrations/0001_scopes.sql")
+);
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
 pub(super) const POSTGRES_UPSERT: &str = concat!(
 	"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ",
@@ -135,7 +138,8 @@ impl BudgetPolicy {
 			},
 		};
 		let _guard = self.flush_lock.lock().await;
-		let persisted = Self::read_persisted(&pool)
+		let persisted = self
+			.read_persisted(&pool)
 			.await
 			.context("failed to preload budget usage")?;
 		if self.database.set(pool).is_err() {
@@ -162,20 +166,24 @@ impl BudgetPolicy {
 	}
 
 	async fn read_persisted(
+		&self,
 		pool: &crate::database::DatabasePool,
 	) -> anyhow::Result<HashMap<String, PersistedBudgetUsage>> {
+		type Row = (String, i64, i64, Option<String>, i64, i64, Option<String>);
+		const WITH_SCOPES: &str = "SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, attribute_scope FROM budget_usage LEFT JOIN budget_attribute_scopes USING (budget_id)";
+		const NATIVE: &str = "SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, NULL::text FROM budget_usage";
 		let rows = match pool {
 			crate::database::DatabasePool::Sqlite(pool) => {
-				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64)>(
-					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at FROM budget_usage",
-				)
-				.fetch_all(pool)
-				.await?
+				sqlx::query_as::<_, Row>(WITH_SCOPES)
+					.fetch_all(pool)
+					.await?
 			},
 			crate::database::DatabasePool::Postgres(pool) => {
-				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64)>(
-					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at FROM budget_usage",
-				)
+				sqlx::query_as::<_, Row>(if self.xds_postgres {
+					NATIVE
+				} else {
+					WITH_SCOPES
+				})
 				.fetch_all(pool)
 				.await?
 			},
@@ -183,10 +191,12 @@ impl BudgetPolicy {
 		rows
 			.into_iter()
 			.map(
-				|(budget_id, window_start, window_end, unit, used_amount, updated_at)| {
+				|(budget_id, window_start, window_end, unit, used_amount, updated_at, scope)| {
+					let scope = scope.filter(|text| super::attribute_id(text) == budget_id);
 					Ok((
 						budget_id,
 						PersistedBudgetUsage {
+							scope,
 							window_start: UnixDate::from_timestamp_millis(window_start)
 								.context("budget window start is out of range")?,
 							window_end: UnixDate::from_timestamp_millis(window_end)
@@ -275,7 +285,15 @@ impl BudgetPolicy {
 			if used_amount == 0 {
 				continue;
 			}
+			// Store labels only for local attribute budgets. Native scopes and
+			// API key credentials are never written to the label column.
+			let scope = counter
+				.definition
+				.as_ref()
+				.filter(|_| !self.xds_postgres && counter.key().starts_with("attribute:"))
+				.map(|d| d.api_key_id.clone());
 			pending.push(PendingBudgetUsage {
+				scope,
 				budget_id: counter.key().clone(),
 				window_start: counter.window_start,
 				window_end: counter.window_end,
@@ -309,6 +327,10 @@ impl BudgetPolicy {
 							.bind(updated_at.timestamp_millis())
 							.execute(&mut *transaction)
 							.await?;
+						if let Some(scope) = &counter.scope {
+							sqlx::query("INSERT INTO budget_attribute_scopes (budget_id,attribute_scope) VALUES (?,?) ON CONFLICT DO NOTHING")
+								.bind(&counter.budget_id).bind(scope).execute(&mut *transaction).await?;
+						}
 					}
 					transaction.commit().await?;
 				},
@@ -332,7 +354,7 @@ impl BudgetPolicy {
 			}
 		}
 		self.acknowledge(pending);
-		let persisted = Self::read_persisted(pool).await?;
+		let persisted = self.read_persisted(pool).await?;
 		self.reconcile(persisted, Utc::now());
 		Ok(())
 	}
@@ -498,6 +520,8 @@ async fn write_counters(
 		let mut ends = Vec::new();
 		let mut units = Vec::new();
 		let mut amounts = Vec::new();
+		let mut scope_ids = Vec::new();
+		let mut scopes = Vec::new();
 		for item in chunk {
 			if item.window_end.timestamp_millis() <= now {
 				continue;
@@ -507,6 +531,10 @@ async fn write_counters(
 			ends.push(item.window_end.timestamp_millis());
 			units.push(item.unit.as_str());
 			amounts.push(item.used_amount);
+			if let Some(scope) = item.scope.as_deref() {
+				scope_ids.push(item.budget_id.as_str());
+				scopes.push(scope);
+			}
 		}
 		sqlx::query(BATCH_UPSERT)
 			.bind(ids)
@@ -517,6 +545,16 @@ async fn write_counters(
 			.bind(now)
 			.execute(&mut *conn)
 			.await?;
+		if !scopes.is_empty() {
+			sqlx::query(
+				"INSERT INTO budget_attribute_scopes (budget_id,attribute_scope)
+				SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING",
+			)
+			.bind(scope_ids)
+			.bind(scopes)
+			.execute(&mut *conn)
+			.await?;
+		}
 	}
 	Ok(())
 }
@@ -549,11 +587,22 @@ async fn migrate_postgres(pool: &sqlx::PgPool, xds: bool) -> anyhow::Result<()> 
 	// may share this database.
 	migrator.dangerous_set_table_name(POSTGRES_MIGRATIONS_TABLE);
 	let mut result = migrator.run_direct(None, &mut *connection, false).await;
-	if xds && result.is_ok() {
-		// Do not introduce an unknown migration into Standalone's history.
-		let mut receipts = sqlx_macros::migrate!("./src/http/budget/xds_migrations");
-		receipts.dangerous_set_table_name("_agentgateway_xds_budget_migrations");
-		result = receipts.run_direct(None, &mut *connection, false).await;
+	if result.is_ok() {
+		// Keep mode-specific migrations out of the shared history so earlier
+		// proxies can still connect during a rollback.
+		let (mut extra, table) = if xds {
+			(
+				sqlx_macros::migrate!("./src/http/budget/xds_migrations"),
+				"_agentgateway_xds_budget_migrations",
+			)
+		} else {
+			(
+				sqlx_macros::migrate!("./src/http/budget/standalone_migrations"),
+				"_agentgateway_standalone_budget_migrations",
+			)
+		};
+		extra.dangerous_set_table_name(table);
+		result = extra.run_direct(None, &mut *connection, false).await;
 	}
 	if let Err(err) = connection.close().await {
 		tracing::warn!(target: "budget", ?err, "failed to close budget database migration connection");
@@ -574,6 +623,7 @@ impl BudgetCounter {
 	fn from_persisted(row: &PersistedBudgetUsage) -> Self {
 		Self {
 			definition: None,
+			stored_scope: row.scope.clone(),
 			amount: match row.unit {
 				Some(BudgetLimitUnit::Usd) => Decimal::new(row.used_amount, 9),
 				Some(BudgetLimitUnit::Tokens) => Decimal::from(row.used_amount),

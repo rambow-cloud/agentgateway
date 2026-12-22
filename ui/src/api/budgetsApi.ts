@@ -47,3 +47,17 @@ export interface BudgetStatusResponse {
 export function getBudgetStatus() {
 	return requestJson<BudgetStatusResponse>('/api/budgets/status');
 }
+
+export function resetBudget(row: BudgetRow, status: BudgetStatus) {
+	if (!row.resetVersion || !status.subject || row.source === 'managed')
+		throw new Error('Refresh the budget before resetting usage.');
+	return requestJson('/api/budgets/reset', {
+		method: 'POST',
+		headers: { 'If-Match': row.resetVersion, 'X-Requested-With': 'agentgateway' },
+		body: JSON.stringify({
+			name: row.id,
+			subject: status.subject,
+			windowStart: status.window.start
+		})
+	});
+}

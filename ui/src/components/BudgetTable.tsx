@@ -1,7 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
-import { Button, Input, Table, Tag, Tooltip } from 'antd';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Dropdown, Input, Modal, Table, Tag, Tooltip } from 'antd';
 import {
 	Check,
+	Ellipsis,
 	Pencil,
 	Plus,
 	RefreshCw,
@@ -12,16 +13,18 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { getBudgetNamespaces } from '@/api/budgetsApi';
+import { getBudgetNamespaces, resetBudget } from '@/api/budgetsApi';
 import {
 	type BudgetEntry,
 	type BudgetFilter,
 	type BudgetRow,
+	type BudgetStatus,
 	budgetPeriod,
 	budgetState,
 	currentUsage,
 	entries,
 	filterBudgets,
+	nearLimit,
 	scope,
 	stillEditable
 } from '@/budgetRows';
@@ -45,7 +48,8 @@ function Usage({ row }: { row: BudgetRow }) {
 						</span>
 					);
 				const ratio = Number(usage.used) / Number(entry.limit.amount);
-				const label = `${entry.name} · ${usage.used} / ${entry.limit.amount} ${entry.limit.unit}`;
+				const scopeLabel = usage.subjects ? ' (highest observed scope)' : '';
+				const label = `${entry.name}${scopeLabel} · ${usage.used} / ${entry.limit.amount} ${entry.limit.unit}`;
 				return (
 					<progress
 						key={entry.name}
@@ -61,10 +65,60 @@ function Usage({ row }: { row: BudgetRow }) {
 	);
 }
 
+function ResetUsage({ row, status }: { row: BudgetRow; status: BudgetStatus }) {
+	const [open, setOpen] = useState(false);
+	const client = useQueryClient();
+	const reset = useMutation({
+		mutationFn: () => resetBudget(row, status),
+		onSuccess: () => setOpen(false),
+		onSettled: () => client.invalidateQueries({ queryKey: ['configResources', 'llm.budget'] })
+	});
+	return (
+		<>
+			<Dropdown
+				trigger={['click']}
+				menu={{
+					items: [{ key: 'reset', label: 'Reset usage', danger: true }],
+					onClick: () => {
+						reset.reset();
+						setOpen(true);
+					}
+				}}
+			>
+				<Button size="small" aria-label="Scope actions" icon={<Ellipsis size={15} />} />
+			</Dropdown>
+			<Modal
+				open={open}
+				title="Reset usage?"
+				okText="Reset usage"
+				okButtonProps={{ danger: true, disabled: reset.isError }}
+				confirmLoading={reset.isPending}
+				onOk={() => reset.mutate()}
+				onCancel={() => setOpen(false)}
+			>
+				<p>
+					{row.id} ·{' '}
+					{Object.entries(status.subject ?? {})
+						.map(([k, v]) => `${k} = ${v}`)
+						.join(', ') || 'All requests'}
+				</p>
+				<p>
+					This clears{' '}
+					{status.window.end === null ? 'lifetime usage' : 'usage in the current window'} for this
+					scope. The limit stays the same.
+				</p>
+				{reset.error && <p role="alert">{reset.error.message}</p>}
+			</Modal>
+		</>
+	);
+}
+
 function Measurement({ row, entry }: { row: BudgetRow; entry: BudgetEntry }) {
 	const usage = currentUsage(row, entry);
+	const status = row.budgetStatus;
 	if (!usage)
 		return row.enforced !== 'False' && entry.window ? <BudgetWindow window={entry.window} /> : null;
+	const near = status && nearLimit(usage.used, status.limit.amount);
 	const amount = (value: string) => (
 		<DisplayLimit entry={{ ...entry, limit: { ...entry.limit, amount: value } }} />
 	);
@@ -81,6 +135,20 @@ function Measurement({ row, entry }: { row: BudgetRow; entry: BudgetEntry }) {
 				</span>
 			)}
 			{usage.end !== null && <span>Resets {new Date(usage.end).toLocaleString()}</span>}
+			{row.source !== 'managed' && (
+				<span>
+					<Tag color={usage.exceeded ? 'error' : near ? 'warning' : 'success'}>
+						{usage.exceeded ? 'Exceeded' : near ? 'Near limit' : 'Within limit'}
+					</Tag>
+					{row.resetVersion && status?.subject && (
+						<ResetUsage
+							key={JSON.stringify([row.resetVersion, status.window.start, status.subject])}
+							row={row}
+							status={status}
+						/>
+					)}
+				</span>
+			)}
 			<span className="budget-muted">Last updated {new Date(usage.observed).toLocaleString()}</span>
 		</div>
 	);
@@ -121,32 +189,39 @@ function Details({ row }: { row: BudgetRow }) {
 					{row.reason} {reasonText(row.reason)}
 				</p>
 			)}
-			{entries(row).map(entry => (
-				<div key={entry.name}>
-					<strong>{entry.name}</strong>
-					{row.entryWarnings &&
-						Object.hasOwn(row.entryWarnings, entry.name) &&
-						row.entryWarnings[entry.name].map(text => (
-							<Tag color="warning" key={text}>
-								{text}
-							</Tag>
-						))}
-					<span>
-						{Object.keys(entry.subject ?? {}).length
-							? Object.entries(entry.subject ?? {}).map(([key, value]) => (
-									<Tag key={key}>
-										{key} = {value}
-									</Tag>
-								))
-							: 'All requests'}
-					</span>
-					<span>
-						<DisplayLimit entry={entry} /> · {budgetPeriod(entry)}
-					</span>
-					<Measurement row={row} entry={entry} />
-					<Tag>{entry.onBudgetExceeded}</Tag>
-				</div>
-			))}
+			{entries(row).flatMap(entry =>
+				(row.budgetScopes?.length ? row.budgetScopes : [row.budgetStatus]).map(status => (
+					<div key={JSON.stringify([entry.name, status?.subject])}>
+						<strong>{entry.name}</strong>
+						{row.entryWarnings &&
+							Object.hasOwn(row.entryWarnings, entry.name) &&
+							row.entryWarnings[entry.name].map(text => (
+								<Tag color="warning" key={text}>
+									{text}
+								</Tag>
+							))}
+						<span>
+							{Object.keys(entry.subject ?? {}).length
+								? Object.entries(status?.subject ?? entry.subject ?? {}).map(([key, value]) => (
+										<Tag key={key}>
+											{key} = {value}
+										</Tag>
+									))
+								: 'All requests'}
+						</span>
+						<span>
+							<DisplayLimit entry={entry} /> · {budgetPeriod(entry)}
+						</span>
+						<Measurement
+							row={
+								row.budgetScopes ? { ...row, budgetStatus: status, budgetScopes: undefined } : row
+							}
+							entry={entry}
+						/>
+						<Tag>{entry.onBudgetExceeded}</Tag>
+					</div>
+				))
+			)}
 		</div>
 	);
 }

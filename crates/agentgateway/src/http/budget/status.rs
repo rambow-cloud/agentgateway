@@ -17,6 +17,8 @@ pub struct BudgetStatusResponse {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetStatus {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub subject: Option<std::collections::BTreeMap<String, String>>,
 	/// Display name of the API key that the budget belongs to.
 	pub api_key_name: String,
 	/// Name of the budget.
@@ -107,7 +109,20 @@ impl BudgetPolicy {
 		observed_at: super::UnixDate,
 	) -> Option<BudgetStatus> {
 		let definition = counter.definition.as_ref()?;
-		let limit = definition.budget.limit.amount.decimal();
+		Some(Self::usage_snapshot(
+			counter,
+			observed_at,
+			&definition.budget,
+			&definition.api_key,
+		))
+	}
+	pub(super) fn usage_snapshot(
+		counter: &super::BudgetCounter,
+		observed_at: super::UnixDate,
+		budget: &super::Budget,
+		key: &str,
+	) -> BudgetStatus {
+		let limit = budget.limit.amount.decimal();
 		let expired = observed_at >= counter.window_end;
 		let used = if expired {
 			Decimal::ZERO
@@ -115,11 +130,12 @@ impl BudgetPolicy {
 			counter.amount
 		};
 		let remaining = (limit - used).max(Decimal::ZERO);
-		Some(BudgetStatus {
-			api_key_name: definition.api_key.clone(),
-			name: definition.budget.name.clone(),
+		BudgetStatus {
+			subject: None,
+			api_key_name: key.to_owned(),
+			name: budget.name.clone(),
 			limit: BudgetStatusLimit {
-				unit: definition.budget.limit.unit.as_str().to_owned(),
+				unit: budget.limit.unit.as_str().to_owned(),
 				amount: limit.normalize().to_string(),
 			},
 			usage: BudgetStatusUsage {
@@ -135,8 +151,8 @@ impl BudgetPolicy {
 				}),
 				expired,
 			},
-			on_budget_exceeded: definition.budget.on_budget_exceeded.as_str().to_owned(),
+			on_budget_exceeded: budget.on_budget_exceeded.as_str().to_owned(),
 			updated_at: counter.updated_at.timestamp_millis(),
-		})
+		}
 	}
 }
