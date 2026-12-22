@@ -60,14 +60,38 @@ async function run() {
 				continue;
 			}
 			if (mode === "kubernetes" || process.env.AGW_DIMENSION_BUDGET) {
-				await button(mode === "kubernetes" ? "Remove Virtual Key" : "Remove virtualKey").click();
-				await expect(page.getByText("Referenced by visible budgets")).toBeVisible();
-				await expect(page.getByText(/team-budgets.*virtualKey/).first()).toBeVisible();
+				await button(
+					mode === "kubernetes" ? "Remove Virtual Key" : "Remove virtualKey",
+				).click();
+				await expect(
+					page.getByText("Referenced by visible budgets"),
+				).toBeVisible();
+				await expect(
+					page.getByText(/team-budgets.*virtualKey/).first(),
+				).toBeVisible();
 				await snap("references");
 				await button("Save Changes").click();
 				await expect(page.getByText("Could not save dimensions")).toBeVisible();
 				await button("Discard changes").click();
 				await expect(button("Discard changes")).toHaveCount(0);
+			}
+			const openBudgetScope = async (expected) => {
+				await page.goto(base + "llm/costs");
+				const managed = mode === "kubernetes";
+				await button(managed ? "Create Budget" : "New budget").click();
+				await button(managed ? "Add subject pair" : "Add matcher").click();
+				await by("combobox", "Dimension").press("ArrowDown");
+				const menu = page.locator(".ant-select-dropdown:visible");
+				const scopes = menu
+					.locator(".ant-select-item-option-content")
+					.filter({ hasText: /^(User|Group)$/ });
+				await expect(scopes).toHaveText(expected);
+				return menu;
+			};
+			if (mode === "kubernetes") {
+				await openBudgetScope(["Group", "User"]);
+				await snap("budget-before");
+				await page.goto(base + "llm/dimensions");
 			}
 			if (mode === "kubernetes") await button("Move User up").click();
 			await button("Add attribute").click();
@@ -75,9 +99,13 @@ async function run() {
 			await field("Identifier").fill("user");
 			await field("CEL expression").fill("jwt.costCenter");
 			await expect(button("Save Changes")).toBeDisabled();
-			await expect(page.getByText(/Use each identifier only once/)).toBeVisible();
+			await expect(
+				page.getByText(/Use each identifier only once/),
+			).toBeVisible();
 			await field("Identifier").fill("provider");
-			await expect(page.getByText(/Model and provider are reserved dimensions/)).toBeVisible();
+			await expect(
+				page.getByText(/Model and provider are reserved dimensions/),
+			).toBeVisible();
 			await field("Identifier").fill("costCenter");
 			if (mode === "kubernetes")
 				await field("Display name").fill("Cost Center");
@@ -140,6 +168,13 @@ async function run() {
 			await button("Reload").click();
 			await button("Expand " + label).click();
 			await expect(field("CEL expression")).toHaveValue("jwt.external");
+			const menu = await openBudgetScope(["User", "Group"]);
+			const choice = menu.getByText(label, { exact: true }).last();
+			await choice.scrollIntoViewIfNeeded();
+			await snap("budget-options");
+			await choice.click();
+			await expect(page.locator(".budget-subjects")).toContainText(label);
+			await snap("budget-selected");
 			expect(errors).toEqual([]);
 			await page.close();
 		}
