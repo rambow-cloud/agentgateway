@@ -142,24 +142,25 @@ func (d *proxyDatabase) apply(ctx context.Context, gw *gwv1.Gateway, rendered []
 	}
 	name := gw.Name + "-agw-database"
 	version, err := d.sync(ctx, gw, name)
-	if err != nil || d.source == nil {
+	if err != nil || d.Backend == "" {
 		return err
 	}
-	env := []corev1.EnvVar{
-		{Name: "BUDGET_BACKEND", Value: d.Backend},
-		{Name: "DATABASE_URL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+	// An explicit env value also wins over envFrom after switching back to rls.
+	env := []corev1.EnvVar{{Name: "BUDGET_BACKEND", Value: d.Backend}}
+	if d.source != nil {
+		env = append(env, corev1.EnvVar{Name: "DATABASE_URL", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: "url",
-		}}},
-	}
-	if d.MaxConnections != nil {
-		env = append(env, corev1.EnvVar{Name: "DATABASE_MAX_CONNECTIONS", Value: strconv.FormatUint(uint64(*d.MaxConnections), 10)})
+		}}})
+		if d.MaxConnections != nil {
+			env = append(env, corev1.EnvVar{Name: "DATABASE_MAX_CONNECTIONS", Value: strconv.FormatUint(uint64(*d.MaxConnections), 10)})
+		}
+		AddKeyChecksum(rendered, "checksum/database", version)
 	}
 	for _, proxy := range proxies {
 		proxy.Env = slices.DeleteFunc(proxy.Env, func(v corev1.EnvVar) bool {
-			return v.Name == "DATABASE_URL" || v.Name == "BUDGET_BACKEND" || v.Name == "DATABASE_MAX_CONNECTIONS"
+			return v.Name == "BUDGET_BACKEND" || d.source != nil && (v.Name == "DATABASE_URL" || v.Name == "DATABASE_MAX_CONNECTIONS")
 		})
 		proxy.Env = append(proxy.Env, env...)
 	}
-	AddKeyChecksum(rendered, "checksum/database", version)
 	return nil
 }

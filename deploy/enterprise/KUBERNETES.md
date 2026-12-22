@@ -414,12 +414,13 @@ go test -count=1 -v ./controller/pkg/enterprise -run '^TestTrafficRoleDelivery$'
 准备只读文件 `/secure/agw-budget-url`，内容为 PostgreSQL URL，用户名及密码中的特殊字符使用百分号编码。先创建 Secret，再给上文安装命令追加 [postgres.yaml](contracts/postgres.yaml)。已有安装可以使用以下命令，保留原有镜像及配置。
 
 ```bash
-kubectl -n agw-system create secret generic agw-budget-postgres --from-file=url=/secure/agw-budget-url
+kubectl -n agw-system create secret generic agw-budget-postgres --from-file=url=/secure/agw-budget-url \
+  --dry-run=client -o yaml | kubectl apply --server-side -f -
 helm upgrade agw controller/install/helm/agentgateway -n agw-system --reuse-values \
   -f deploy/enterprise/contracts/postgres.yaml --wait
 kubectl -n "$NS" get gateway
 # 设置为实际 Gateway 名称
-GW=chat
+GW=ingress
 kubectl -n "$NS" get secret "$GW-agw-database" -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion
 kubectl -n "$NS" rollout status deployment/"$GW" --timeout=180s
 kubectl -n "$NS" logs deployment/"$GW" -c agentgateway | grep 'budget database schema is ready'

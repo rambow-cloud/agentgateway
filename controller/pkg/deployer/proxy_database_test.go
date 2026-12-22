@@ -119,9 +119,17 @@ func testProxyDatabase(t *testing.T, cli apiclient.Client) {
 	require.Eventually(t, func() bool {
 		return ownedDatabase(copies.Get(name, gw.Namespace), gw)
 	}, 3*time.Second, 10*time.Millisecond)
-	disabled := watchDatabase(cli, &Inputs{}, copies)
-	_, err = disabled.sync(ctx, gw, name)
-	require.NoError(t, err)
+	disabled := watchDatabase(cli, &Inputs{ControlPlane: ControlPlaneInfo{Database: DatabaseSettings{Backend: "rls"}}}, copies)
+	revert := &appsv1.Deployment{}
+	proxy := corev1.Container{Name: "agentgateway", Env: []corev1.EnvVar{
+		{Name: "BUDGET_BACKEND", Value: "postgres"}, {Name: "DATABASE_URL", Value: "unrelated"},
+	}}
+	revert.Spec.Template.Spec.Containers = []corev1.Container{proxy}
+	require.NoError(t, disabled.apply(ctx, gw, []common.KubeObject{revert}))
+	require.Equal(t, []corev1.EnvVar{
+		{Name: "DATABASE_URL", Value: "unrelated"}, {Name: "BUDGET_BACKEND", Value: "rls"},
+	}, revert.Spec.Template.Spec.Containers[0].Env)
+	require.Empty(t, revert.Spec.Template.Annotations)
 	_, err = dests.Get(ctx, name, metav1.GetOptions{})
 	require.True(t, apierrors.IsNotFound(err))
 	render()
