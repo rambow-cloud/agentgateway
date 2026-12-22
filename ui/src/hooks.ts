@@ -129,12 +129,16 @@ export function useConfigResourcesByKind<K extends ConfigResourceKind>(
 ) {
 	const { data } = useRuntimeInfo();
 	const scope = data?.ui.governance;
+	// A policy can hide individual routes without changing the list permission.
+	const watchRoutes = !!scope && kind === 'traffic.route';
 	const hidden = !!scope && !scope.permissions[kind]?.includes('list');
 	const query = useQuery({
 		queryKey: scope ? ['configResources', kind, scope] : ['configResources', kind],
 		queryFn: () => listConfigResourcesByKind(kind),
 		enabled: !hidden && (options?.enabled ?? true),
 		gcTime: scope ? 0 : undefined,
+		refetchInterval: watchRoutes ? 10000 : false,
+		refetchOnWindowFocus: watchRoutes ? 'always' : false,
 		retry: false
 	});
 	// Access can be granted per kind. A refused kind is hidden rather than a failure of the page,

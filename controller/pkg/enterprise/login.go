@@ -153,7 +153,7 @@ func (id *Identity) callback(w http.ResponseWriter, r *http.Request) {
 	if old, err := r.Cookie(sessionCookie); err == nil {
 		b.sessions.Remove(old.Value)
 	}
-	if user.coarse(false, false) == nil {
+	if !id.fine && user.coarse(false, false) == nil {
 		setCookie(w, sessionCookie, "", -1)
 		http.Redirect(w, r, "/ui/login?status=denied", http.StatusSeeOther)
 		return

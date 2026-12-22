@@ -91,7 +91,7 @@ func (a API) permissions(ctx context.Context, token string) (string, permissionC
 		if err != nil {
 			return "", nil
 		}
-		return sub.user, sub.coarse(a.CostManagement, !a.DisableCostWrites)
+		return sub.user, a.managementAccess(ctx, sub)
 	}
 	if a.Audience == "" {
 		return "", nil
@@ -160,7 +160,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !found {
 			return
 		}
-		user, allowed = session.user, session.coarse(a.CostManagement, !a.DisableCostWrites)
+		user, allowed = session.user, a.managementAccess(ctx, session)
 		a.browserSession = true
 	}
 	if allowed == nil {

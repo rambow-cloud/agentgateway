@@ -1,0 +1,17 @@
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayRBACPolicy
+metadata:
+  name: finops
+  namespace: agentgateway-system
+spec:
+  principals:
+  - all:
+    - attribute: groups
+      values: [finops]
+  grants:
+  - name: budgets
+    resource: agentgateway:budgets
+    accessLevel: manage
+  - name: budget-entries
+    resource: agentgateway:budgets:entries
+    accessLevel: view

@@ -293,17 +293,7 @@ func TestCostAccess(t *testing.T) {
 			}
 		}
 		if os.Getenv("AGW_TEST_BROWSER") == "1" {
-			ui, err := NewUI(os.DirFS(os.Getenv("AGW_UI_DIST")), api)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Local signed fixtures exercise the real bearer authorization path.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.Header.Set("Authorization", "Bearer "+token)
-				ui.ServeHTTP(w, r)
-			}))
-			t.Cleanup(server.Close)
-			origins = append(origins, server.URL)
+			origins = append(origins, bearerUI(t, api, token))
 		}
 	}
 	if len(origins) > 0 {
@@ -311,4 +301,19 @@ func TestCostAccess(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
+}
+
+func bearerUI(t *testing.T, api API, token string) string {
+	t.Helper()
+	ui, err := NewUI(os.DirFS(os.Getenv("AGW_UI_DIST")), api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Local signed fixtures exercise the real bearer authorization path.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+token)
+		ui.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
