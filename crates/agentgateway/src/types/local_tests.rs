@@ -3299,3 +3299,102 @@ rbac:
 			.contains("platform-admins")
 	);
 }
+
+// The bindings and tool rules are the Standalone role-based authorization
+// examples. Check the policy actually attached to the generated MCP route.
+#[tokio::test]
+async fn standalone_role_bindings_authorize_mcp_tools() {
+	use crate::http::authorization::RuleSets;
+	use crate::http::{Body, apikey, jwt};
+	use crate::mcp::{MCPInfo, ResourceId, ResourceType};
+	use serde_json::json;
+
+	let yaml = r#"
+roleBindings:
+- roles: [ai-user]
+  subjects:
+  - group: finance
+- roles: [ai-user, ai-admin]
+  subjects:
+  - group: platform
+  - user: alice
+    group: support
+- roles: [mcp-blocked]
+  subjects:
+  - user: bob
+mcp:
+  targets:
+  - name: tools
+    mcp:
+      host: localhost:8080
+  policies:
+    mcpAuthorization:
+      rules:
+      - 'ent.has_role("ai-user") && mcp.tool.name in ["echo", "get-sum"]'
+      - allow: 'ent.has_role("ai-admin")'
+      - deny: 'ent.has_role("mcp-blocked") && mcp.tool.name == "get-sum"'
+"#;
+	let cfg = normalize_test_yaml(yaml).await.unwrap();
+	assert!(cfg.runtime_config.management.is_none());
+	let rule = cfg
+		.listener_routes
+		.iter()
+		.flat_map(|(_, routes)| routes)
+		.flat_map(|r| &r.backends)
+		.flat_map(|b| &b.inline_policies)
+		.find_map(|p| match p {
+			BackendTrafficPolicy::McpAuthorization(a) => Some(a.clone().into_inner()),
+			_ => None,
+		})
+		.unwrap();
+	let rules = RuleSets::from(vec![rule]);
+	for (user, group, permissions) in [
+		("admin", "finance", [true, true, false]),
+		("bob", "platform", [true, false, true]),
+		("alice", "support", [true, true, true]),
+		("carol", "support", [false, false, false]),
+		("alice", "Finance", [false, false, false]),
+		("alice", "unknown", [false, false, false]),
+	] {
+		for key in [true, false] {
+			let mut req = ::http::Request::builder()
+				.uri("/mcp")
+				.body(Body::empty())
+				.unwrap();
+			if key {
+				req.extensions_mut().insert(apikey::Claims {
+					key: apikey::APIKey::new("test"),
+					metadata: json!({"user":user,"group":group}),
+				});
+			} else {
+				req.extensions_mut().insert(jwt::Claims {
+					inner: json!({"sub":user,"groups":[group,"platform"]})
+						.as_object()
+						.unwrap()
+						.clone(),
+					jwt: Default::default(),
+				});
+			}
+			let request = cel::snapshot_request(&mut req, true);
+			for (tool, allowed) in ["echo", "get-sum", "private"].into_iter().zip(permissions) {
+				let mcp = MCPInfo::from(&ResourceType::Tool(ResourceId::new(
+					"tools".into(),
+					tool.into(),
+				)));
+				assert_eq!(
+					rules.validate(&cel::Executor::new_mcp(Some(&request), &mcp)),
+					allowed,
+					"{user} {group} {key} {tool}"
+				);
+			}
+		}
+	}
+	let invalid = yaml.replace("group: finance", "region: finance");
+	let err = normalize_test_yaml(&invalid).await.unwrap_err();
+	assert!(
+		err
+			.to_string()
+			.contains(r#"roleBindings[0]: subject references unknown standard attribute "region""#),
+		"{err}"
+	);
+}

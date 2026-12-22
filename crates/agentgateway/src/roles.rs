@@ -127,9 +127,9 @@ impl Bindings {
 					if attributes.contains_key(name) {
 						continue;
 					}
-					let source = fields
-						.get(name)
-						.with_context(|| format!("roleBindings[{index}]: unknown standard attribute {name}"))?;
+					let source = fields.get(name).with_context(|| {
+						format!("roleBindings[{index}]: subject references unknown standard attribute {name:?}")
+					})?;
 					let expression = Expression::new_strict(source)?;
 					let flags = expression.attributes();
 					ensure!(
