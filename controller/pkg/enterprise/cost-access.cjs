@@ -59,6 +59,32 @@ async function run() {
 			else await expect(page.getByText("design-roles")).toBeVisible();
 			await snap(label + "-keys");
 		}
+		// A legacy proxy user can delete an existing budget without create.
+		// The list grant stays the same when an operator disables writes.
+		let readOnly = false;
+		await page.route("**/api/runtime", async (route) => {
+			const response = await route.fetch();
+			const json = await response.json();
+			json.ui.governance.permissions.budgets = ["list"];
+			json.ui.features.costManagementWrites = !readOnly;
+			await route.fulfill({ response, json });
+		});
+		await page.goto(origins[2] + "/ui/llm/costs");
+		const details = page.getByRole("button", { name: "Details" });
+		const del = page.getByRole("button", { name: "Delete" });
+		await details.click();
+		await expect(del).toBeVisible();
+		readOnly = true;
+		await page.evaluate(() =>
+			document.dispatchEvent(new Event("visibilitychange")),
+		);
+		await expect(
+			page.getByText("Cost management writes are disabled."),
+		).toBeVisible({ timeout: 13000 });
+		await expect(del).toHaveCount(0);
+		await details.click();
+		await expect(page.getByText(/Managed in the UI/)).toBeVisible();
+		await expect(del).toHaveCount(0);
 	} finally {
 		await browser.close();
 	}

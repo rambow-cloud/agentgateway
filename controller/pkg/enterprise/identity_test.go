@@ -250,6 +250,7 @@ func TestCostAccess(t *testing.T) {
 	} {
 		obj := &object{Object: fields{"apiVersion": Group + "/" + Version, "kind": "EnterpriseAgentgateway" + kinds[kind], "spec": spec}}
 		obj.SetName("design-" + kind)
+		obj.SetLabels(map[string]string{managedBy: uiOwner})
 		obj.SetNamespace("red")
 		if _, err := api.namespaced(resources[kind]).Create(t.Context(), obj, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)

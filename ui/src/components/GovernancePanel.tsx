@@ -133,13 +133,26 @@ export function GovernancePanel({ kind }: { kind: Kind }) {
 					Cost management writes are disabled.
 				</StatusBanner>
 			)}
-			<ResourcePanel key={JSON.stringify(session)} kind={kind} session={session} />
+			<ResourcePanel
+				key={JSON.stringify([session, readOnly])}
+				kind={kind}
+				session={session}
+				readOnly={readOnly}
+			/>
 		</>
 	);
 }
-function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
+function ResourcePanel({
+	kind,
+	session,
+	readOnly
+}: {
+	kind: Kind;
+	session: Session;
+	readOnly: boolean;
+}) {
 	const { namespace, user } = session;
-	const verbs = session.permissions[kind] ?? [];
+	const canCreate = !readOnly && session.permissions[kind]?.includes('create');
 	const query = useQuery({
 		queryKey: ['governance', namespace, user, kind],
 		queryFn: () => listResources(kind),
@@ -163,7 +176,7 @@ function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
 					>
 						Refresh
 					</Button>
-					{verbs.includes('create') && !query.isError && (
+					{canCreate && !query.isError && (
 						<Button type="primary" icon={<Plus size={16} />} onClick={() => setEditing(null)}>
 							Create {labels[kind]}
 						</Button>
@@ -223,7 +236,8 @@ function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
 			{editing !== undefined && !query.isError && (
 				<ResourceEditor
 					kind={kind}
-					verbs={verbs}
+					readOnly={readOnly}
+					session={session}
 					row={editing}
 					close={() => setEditing(undefined)}
 					reload={() => query.refetch()}
@@ -250,27 +264,33 @@ const defaults: Budget = {
 function ResourceEditor({
 	kind,
 	row,
-	verbs,
+	readOnly,
+	session,
 	close,
 	reload
 }: {
 	kind: Kind;
 	row: Resource | null;
-	verbs: string[];
+	readOnly: boolean;
+	session: Session;
 	close: () => void;
 	reload: () => void;
 }) {
 	const [form] = Form.useForm();
 	const [confirm, setConfirm] = useState(false);
 	const rights = useQuery({
-		queryKey: ['permissions', kind, row?.name],
-		enabled: !!row && !row.managed,
+		queryKey: ['permissions', session.namespace, session.user, kind, row?.name],
+		enabled: !readOnly && !!row && !row.managed,
+		refetchInterval: 10000,
 		queryFn: () =>
 			requestJson<{ update: boolean; delete: boolean }>(`/api/${kind}/${row?.name}?permissions`),
 		gcTime: 0,
 		retry: false
 	});
-	const writable = row ? !row.managed && rights.data?.update === true : verbs.includes('create');
+	const rightsKnown = !readOnly && !rights.isError && !row?.managed;
+	const writable =
+		rightsKnown &&
+		(row ? rights.data?.update === true : session.permissions[kind]?.includes('create') === true);
 	const save = useMutation({
 		mutationFn: ({ name, spec }: { name: string; spec?: Spec }) =>
 			saveResource(kind, name, row?.resourceVersion, spec),
@@ -293,7 +313,7 @@ function ResourceEditor({
 			}
 			footer={
 				<>
-					{row && !row.managed && rights.data?.delete && (
+					{row && rightsKnown && rights.data?.delete && (
 						<Button danger disabled={save.isPending} onClick={() => setConfirm(true)}>
 							Delete
 						</Button>
