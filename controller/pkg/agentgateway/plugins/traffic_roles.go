@@ -184,13 +184,17 @@ func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, roleReferences) {
 	if phase, ok, _ := unstructured.NestedString(spec, "traffic", "phase"); ok && projected["traffic"] != nil {
 		_ = unstructured.SetNestedField(projected, phase, "traffic", "phase")
 	}
+	return projectedPolicy(raw, projected), requested
+}
+
+func projectedPolicy(raw *nativeObject, projected map[string]any) *agw.AgentgatewayPolicy {
 	p := &agw.AgentgatewayPolicy{}
 	p.Name, p.Namespace, p.Generation, p.CreationTimestamp = raw.GetName(), raw.GetNamespace(), raw.GetGeneration(), raw.GetCreationTimestamp()
 	data, err := json.Marshal(projected)
 	if err != nil || json.Unmarshal(data, &p.Spec) != nil {
-		return nil, roleReferences{}
+		return nil
 	}
-	return p, requested
+	return p
 }
 
 func trafficSnapshot(cm *core.ConfigMap, bindings []*nativeObject, requested roleReferences) *api.TrafficRoleBindings {

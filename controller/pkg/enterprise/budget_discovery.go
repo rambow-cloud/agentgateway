@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"slices"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
+
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+
+	budgetdiscovery "github.com/agentgateway/agentgateway/controller/pkg/budgets"
 )
 
 const gatewayGroup = "gateway.networking.k8s.io"
@@ -44,40 +45,7 @@ func identityOf(o *object) types.NamespacedName {
 }
 
 func budgetNamespaces(ns string, config fields, namespaces []*object) (sets.Set[string], error) {
-	raw, found, err := unstructured.NestedMap(config, "discovery", "namespaces")
-	if err != nil {
-		return nil, err
-	}
-	if !found || raw["from"] == "Same" {
-		return sets.New(ns), nil
-	}
-	var selector labels.Selector
-	switch raw["from"] {
-	case "All":
-		selector = labels.Everything()
-	case "Selector":
-		data, ok := raw["selector"].(fields)
-		if !ok {
-			return nil, fmt.Errorf("missing namespace selector")
-		}
-		var spec metav1.LabelSelector
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructuredWithValidation(data, &spec, true); err != nil {
-			return nil, err
-		}
-		selector, err = metav1.LabelSelectorAsSelector(&spec)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("unknown budget namespace discovery mode")
-	}
-	result := sets.New[string]()
-	for _, item := range namespaces {
-		if item.GetDeletionTimestamp() == nil && selector.Matches(labels.Set(item.GetLabels())) {
-			result.Insert(item.GetName())
-		}
-	}
-	return result, nil
+	return budgetdiscovery.Namespaces(ns, config, namespaces)
 }
 
 func managedGateways(classes, gateways []*object) map[types.NamespacedName]*object {

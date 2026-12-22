@@ -199,9 +199,6 @@ func TranslateAgentgatewayPolicy(
 	jwksLookup jwks.Lookup,
 	credentialResolver kubeutils.CredentialResolver,
 ) (*gwv1.PolicyStatus, []AgwPolicy) {
-	var agwPolicies []AgwPolicy
-	existingStatus := policy.Status.DeepCopy()
-
 	pctx := PolicyCtx{
 		Krt:                ctx,
 		Collections:        agw,
@@ -212,10 +209,15 @@ func TranslateAgentgatewayPolicy(
 		JWKSLookup:         jwksLookup,
 		CredentialResolver: credentialResolver,
 	}
+	translated, err := TranslatePolicyToAgw(pctx, policy)
+	return attachPolicy(ctx, policy, agw, references, translated, err, false)
+}
+
+func attachPolicy(ctx krt.HandlerContext, policy *agentgateway.AgentgatewayPolicy, agw *AgwCollections, references ReferenceIndex, baseTranslatedPolicies []*api.Policy, baseErr error, requireResolved bool) (*gwv1.PolicyStatus, []AgwPolicy) {
+	var agwPolicies []AgwPolicy
+	existingStatus := policy.Status.DeepCopy()
 	var ancestors []gwv1.PolicyAncestorStatus
 	var attachmentErrors []string
-	// TODO: add selectors
-	baseTranslatedPolicies, baseErr := TranslatePolicyToAgw(pctx, policy)
 	baseConds := PolicyConditionMap(baseErr, len(baseTranslatedPolicies) > 0)
 	controller := gwv1.GatewayController(agw.ControllerName)
 
@@ -243,7 +245,7 @@ func TranslateAgentgatewayPolicy(
 			// chain happens to reference the same name, which would push config for a phantom target.
 			// Gateway/route targets use direct lookup (no PolicyAttachments), so they're safe.
 			var gatewayTargets []types.NamespacedName
-			if !IsBackendLikeTarget(policyTarget) || targetErr == nil {
+			if targetErr == nil || (!requireResolved && !IsBackendLikeTarget(policyTarget)) {
 				gatewayTargets = references.LookupGatewaysForPolicyTarget(ctx, targetObject, policyTarget).UnsortedList()
 				translatedPolicies := ClonePoliciesForTarget(baseTranslatedPolicies, policyTarget)
 				for _, translatedPolicy := range translatedPolicies {
