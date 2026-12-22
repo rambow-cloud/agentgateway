@@ -50,6 +50,16 @@ async function run() {
 		await expect(account("bob")).toBeVisible();
 		await expect(page).toHaveURL(deepLink);
 		await expect(page.getByText("alice")).toHaveCount(0);
+		await account("bob").click();
+		await logout.click();
+		await login.click();
+		await expect(page.getByRole("status")).toHaveText(/no access/);
+		expect((await page.request.get(origin + "/api/runtime")).status()).toBe(
+			401,
+		);
+		await snap("unmapped");
+		await logout.click();
+		await expect(page.getByRole("status")).toHaveText("You have signed out.");
 		await page.goto(origin + "/callback?error=access_denied");
 		await expect(page.getByRole("status")).toHaveText(/cancelled/);
 		await snap("cancelled");

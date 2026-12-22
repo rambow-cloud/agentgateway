@@ -9,12 +9,14 @@ import { withBasePath } from '@/uiBase';
 const messages = new Map([
 	['failed', 'Sign-in failed or was cancelled. Please try again.'],
 	['expired', 'Your session expired. Sign in again to continue.'],
+	['denied', 'Your account has no access. Sign out to use a different account.'],
 	['logout', 'You have signed out.']
 ]);
 
 export function LoginPage() {
 	const params = new URLSearchParams(window.location.search);
-	const message = messages.get(params.get('status') ?? '');
+	const status = params.get('status') ?? '';
+	const message = messages.get(status);
 	const returnTo = withBasePath(params.get('returnTo') || '/ui', apiBase);
 	const query = new URLSearchParams({ returnTo });
 
@@ -36,9 +38,17 @@ export function LoginPage() {
 				<p role="status">
 					{message ?? 'Sign in with your organization’s identity provider to continue.'}
 				</p>
-				<Button type="primary" size="large" block href={`${apiBase}/api/auth/login?${query}`}>
-					Sign in with SSO
-				</Button>
+				{status === 'denied' ? (
+					<form method="post" action={`${apiBase}/api/auth/logout`}>
+						<Button type="primary" size="large" block htmlType="submit">
+							Sign out
+						</Button>
+					</form>
+				) : (
+					<Button type="primary" size="large" block href={`${apiBase}/api/auth/login?${query}`}>
+						Sign in with SSO
+					</Button>
+				)}
 			</section>
 		</main>
 	);

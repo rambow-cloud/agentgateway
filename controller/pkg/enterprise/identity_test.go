@@ -122,9 +122,17 @@ func (p *testIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "exchange", 400)
 			return
 		}
-		respond(w, fields{"access_token": p.sign(fields{"preferred_username": "other", "Groups": []string{}}), "token_type": "Bearer", "id_token": p.sign(fields{"aud": "browser", "nonce": p.auth.Get("nonce")})})
+		claims := fields{"aud": "browser", "nonce": p.auth.Get("nonce")}
+		if p.user == "unmapped" {
+			claims["Groups"] = []string{"none"}
+		}
+		respond(w, fields{"access_token": p.sign(fields{"preferred_username": "other", "Groups": []string{}}), "token_type": "Bearer", "id_token": p.sign(claims)})
 	case "/end":
-		p.user = "bob"
+		if p.user == "bob" {
+			p.user = "unmapped"
+		} else {
+			p.user = "bob"
+		}
 		http.Redirect(w, r, r.URL.Query().Get("post_logout_redirect_uri"), 302)
 	default:
 		http.NotFound(w, r)

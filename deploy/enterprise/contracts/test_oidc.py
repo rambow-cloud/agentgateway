@@ -56,6 +56,8 @@ class OIDC(unittest.TestCase):
         docs = render(*base)
         self.assertFalse(any(d["kind"] == "Secret" for d in docs))
         pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+        self.assertEqual(pod["containers"][0]["readinessProbe"]["httpGet"],
+                         {"scheme": "HTTPS", "port": "https", "path": "/ui/login"})
         self.assertIn({"secretName": "custom"}, [v["secret"] for v in pod["volumes"]])
         env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
         self.assertEqual(env["ADDITIONAL_OIDC_SCOPES"], "groups")
