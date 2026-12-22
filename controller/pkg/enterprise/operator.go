@@ -66,9 +66,13 @@ func (o Operator) Run(ctx context.Context) error {
 
 func (o Operator) watch(ctx context.Context, reconcile func(context.Context) error, watched ...schema.GroupVersionResource) error {
 	f := dynamicinformer.NewFilteredDynamicSharedInformerFactory(o.Client, 0, o.Namespace, nil)
+	return watchResources(ctx, f, o.Namespace, reconcile, watched...)
+}
+
+func watchResources(ctx context.Context, f dynamicinformer.DynamicSharedInformerFactory, scope string, reconcile func(context.Context) error, watched ...schema.GroupVersionResource) error {
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	defer q.ShutDown()
-	enqueue := func(any) { q.Add(o.Namespace) }
+	enqueue := func(any) { q.Add(scope) }
 	for _, gvr := range watched {
 		_, err := f.ForResource(gvr).Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, v any) { enqueue(v) }, DeleteFunc: enqueue})
 		if err != nil {
@@ -91,7 +95,7 @@ func (o Operator) watch(ctx context.Context, reconcile func(context.Context) err
 		}
 		err := reconcile(ctx)
 		if err != nil {
-			slog.Error("enterprise reconciliation failed", "namespace", o.Namespace, "error", err)
+			slog.Error("enterprise reconciliation failed", "namespace", scope, "error", err)
 			q.AddRateLimited(key)
 		} else {
 			q.Forget(key)
