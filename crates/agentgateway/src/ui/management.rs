@@ -4,21 +4,22 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::ensure;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cel::{Executor, Expression, Value};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LocalRbacConfig {
+	/// Coarse permits all authenticated users. Fine-grained enforces policies.
 	#[serde(default)]
 	mode: LocalRbacMode,
 	#[serde(default)]
 	policies: Vec<Policy>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 enum LocalRbacMode {
@@ -27,7 +28,7 @@ enum LocalRbacMode {
 	FineGrained,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Policy {
@@ -38,7 +39,7 @@ struct Policy {
 	grants: Vec<Grant>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 enum SubjectSelector {
@@ -47,7 +48,7 @@ enum SubjectSelector {
 	Expression(Arc<Expression>),
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 enum Preset {
@@ -56,16 +57,17 @@ enum Preset {
 	SelfService,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Grant {
+	#[cfg_attr(feature = "schema", schemars(schema_with = "resource_schema"))]
 	resource: String,
 	access: Access,
 	scope: Option<Scope>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Access {
@@ -74,7 +76,7 @@ pub(super) enum Access {
 	Manage,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Scope {
@@ -82,7 +84,7 @@ struct Scope {
 	owner: Option<ScopeOwner>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 enum ScopeOwner {
 	#[serde(rename = "self")]
@@ -94,6 +96,34 @@ pub(crate) struct Rules {
 	user: Expression,
 	group: Expression,
 	policies: Vec<Policy>,
+}
+
+fn resources() -> impl Iterator<Item = &'static str> {
+	use crate::config_store::ConfigResourceKind as Kind;
+	[
+		"*",
+		"llm.*",
+		"mcp.*",
+		"traffic.*",
+		"config",
+		"logs",
+		"analytics",
+		"llm.budget",
+		"identity.settings",
+		"session.key",
+	]
+	.into_iter()
+	.chain(
+		Kind::ALL
+			.into_iter()
+			.filter(|k| *k != Kind::UiSettings)
+			.map(Kind::as_str),
+	)
+}
+
+#[cfg(feature = "schema")]
+fn resource_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+	schemars::json_schema!({"type":"string","enum":resources().collect::<Vec<_>>()})
 }
 
 fn covered(pattern: &str, resource: &str) -> bool {
@@ -123,48 +153,36 @@ impl LocalRbacConfig {
 			for grant in &policy.grants {
 				let resource = grant.resource.as_str();
 				ensure!(
-					matches!(
-						resource,
-						"*"
-							| "config"
-							| "logs"
-							| "analytics"
-							| "llm.*"
-							| "mcp.*"
-							| "traffic.*"
-							| "llm.budget"
-							| "identity.settings"
-							| "session.key"
-					) || (resource != "ui.settings" && super::parse_api_kind(resource).is_ok()),
+					resources().any(|r| r == resource),
 					"invalid rbac resource {resource}"
 				);
-				if self.mode == LocalRbacMode::FineGrained {
-					if let Some(scope) = &grant.scope {
-						ensure!(
-							scope.owner.is_none()
-								|| matches!(
-									resource,
-									"llm.apiKey" | "identity.apiKey" | "llm.budget" | "logs" | "analytics"
-								),
-							"owner not supported for {resource}"
-						);
-						ensure!(
-							scope.names.is_none()
-								|| !matches!(
-									resource,
-									"config"
-										| "logs"
-										| "analytics"
-										| "modelCatalog"
-										| "frontend.policy"
-										| "session.key"
-										| "*"
-										| "llm.*"
-										| "mcp.*"
-								) && !resource.ends_with(".settings"),
-							"names not supported for {resource}"
-						);
-					}
+				if self.mode == LocalRbacMode::FineGrained
+					&& let Some(scope) = &grant.scope
+				{
+					ensure!(
+						scope.owner.is_none()
+							|| matches!(
+								resource,
+								"llm.apiKey" | "identity.apiKey" | "llm.budget" | "logs" | "analytics"
+							),
+						"owner not supported for {resource}"
+					);
+					ensure!(
+						scope.names.is_none()
+							|| !matches!(
+								resource,
+								"config"
+									| "logs"
+									| "analytics"
+									| "modelCatalog"
+									| "frontend.policy"
+									| "session.key"
+									| "*"
+									| "llm.*"
+									| "mcp.*"
+							) && !resource.ends_with(".settings"),
+						"names not supported for {resource}"
+					);
 				}
 			}
 		}
@@ -286,7 +304,7 @@ impl Permissions {
 		use Access::*;
 		let access = if read { View } else { Manage };
 		match path {
-			"/api/runtime" | "/api/auth/login" => true,
+			"/api/runtime" | "/api/auth/login" | "/api/cel" | "/cel" => true,
 			"/api/config" | "/api/config/raw" => self.allows("config", access, None, None),
 			"/api/config/resources" => read && !self.grants.is_empty(),
 			"/api/logs/search" | "/api/logs/get" | "/api/logs/tail" => {
@@ -427,5 +445,56 @@ policies:
 		);
 		key.value = json!({"scope":{"user":"other"}});
 		assert!(auth.authorize_write(&mut key, "test", Some(&prev)).is_err());
+	}
+	#[test]
+	fn scopes_use_config_names_and_keys_retain_creator() {
+		use super::super::AuthorizationContext;
+		use crate::config_store::{ConfigResourceKind::*, PreparedResource};
+		for (resource, kind, id) in [
+			("llm.model", LlmModel, "different"),
+			("mcp.target", McpTarget, "/endpoint:public"),
+			("mcp.policy", McpPolicy, "/endpoint:public"),
+		] {
+			let p = with_claims(&SAMPLE.replace("traffic.route", resource), json!([]));
+			let auth = AuthorizationContext {
+				user: p.user.clone(),
+				permissions: Some(p),
+			};
+			let old = json!({"name":"public"});
+			assert!(auth.allows(kind, id, &old, Manage));
+			if kind != McpPolicy {
+				assert!(!auth.allows(kind, "public", &json!({}), View));
+				let mut edit = PreparedResource {
+					kind,
+					id: "public".into(),
+					value: json!({"name":"private"}),
+				};
+				assert!(auth.authorize_write(&mut edit, id, Some(&old)).is_err());
+			}
+		}
+		let p = with_claims(SAMPLE, json!("platform-admins"));
+		let auth = AuthorizationContext {
+			user: p.user.clone(),
+			permissions: Some(p),
+		};
+		let mut key = PreparedResource {
+			kind: LlmApiKey,
+			id: "test".into(),
+			value: json!({"scope":{"user":"member"}}),
+		};
+		auth.authorize_write(&mut key, "test", None).unwrap();
+		assert_eq!(
+			key.value["metadata"]["agentgateway.dev/owner"],
+			"alice@example.org"
+		);
+		let previous = json!({"metadata":{"agentgateway.dev/owner":"prior"}});
+		auth
+			.authorize_write(&mut key, "test", Some(&previous))
+			.unwrap();
+		assert_eq!(key.value["metadata"]["agentgateway.dev/owner"], "prior");
+		let none = with_claims(&SAMPLE.replace("jwt.sub", "jwt.missing"), json!([]));
+		assert!(none.permits_route("/api/cel", false));
+		assert!(none.permits_route("/cel", false));
+		assert!(!none.permits_route("/api/config/resources", true));
 	}
 }

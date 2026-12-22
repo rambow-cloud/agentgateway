@@ -2,6 +2,21 @@
 
 |Field|Type|Description|
 |-|-|-|
+|`rbac`|object|Controls access to the UI and management API. The private admin listener is exempt.|
+|`rbac.mode`|enum|Coarse permits all authenticated users. Fine-grained enforces policies.<br>Possible values: `coarse`, `fine-grained`.|
+|`rbac.policies`|[]object||
+|`rbac.policies[].name`|string||
+|`rbac.policies[].subjects`|[]object||
+|`rbac.policies[].subjects[].user`|string||
+|`rbac.policies[].subjects[].group`|string||
+|`rbac.policies[].subjects[].expression`|string||
+|`rbac.policies[].preset`|enum|Possible values: `admin`, `viewer`, `self-service`.|
+|`rbac.policies[].grants`|[]object||
+|`rbac.policies[].grants[].resource`|enum|Possible values: `*`, `llm.*`, `mcp.*`, `traffic.*`, `config`, `logs`, `analytics`, `llm.budget`, `identity.settings`, `session.key`, `modelCatalog`, `llm.provider`, `llm.model`, `llm.virtualModel`, `llm.apiKey`, `llm.policy`, `mcp.target`, `mcp.policy`, `llm.settings`, `mcp.settings`, `traffic.gateway`, `identity.apiKey`, `traffic.route`, `traffic.tcpRoute`, `ui.policy`, `frontend.policy`.|
+|`rbac.policies[].grants[].access`|enum|Possible values: `view`, `propose`, `manage`.|
+|`rbac.policies[].grants[].scope`|object||
+|`rbac.policies[].grants[].scope.names`|[]string||
+|`rbac.policies[].grants[].scope.owner`|enum|Possible values: `self`.|
 |`roleBindings`|[]object|File-owned bindings used by ent.has_role in HTTP and MCP authorization rules.|
 |`roleBindings[].roles`|[]string|Traffic roles granted to a caller matching any one subject.|
 |`roleBindings[].subjects`|[]object|All standard attributes in a single subject must match.|

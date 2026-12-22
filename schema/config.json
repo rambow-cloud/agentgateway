@@ -3,6 +3,18 @@
   "title": "LocalConfig",
   "type": "object",
   "properties": {
+    "rbac": {
+      "description": "Controls access to the UI and management API. The private admin listener is exempt.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalRbacConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "roleBindings": {
       "description": "File-owned bindings used by ent.has_role in HTTP and MCP authorization rules.",
       "type": "array",
@@ -136,6 +148,211 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "LocalRbacConfig": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Coarse permits all authenticated users. Fine-grained enforces policies.",
+          "$ref": "#/$defs/LocalRbacMode",
+          "default": "coarse"
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Policy"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "LocalRbacMode": {
+      "type": "string",
+      "enum": [
+        "coarse",
+        "fine-grained"
+      ]
+    },
+    "Policy": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubjectSelector"
+          }
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Preset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Grant"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "subjects"
+      ]
+    },
+    "SubjectSelector": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "user"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "group"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expression": {
+              "$ref": "#/$defs/Expression"
+            }
+          },
+          "required": [
+            "expression"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Expression": {
+      "type": "string"
+    },
+    "Preset": {
+      "type": "string",
+      "enum": [
+        "admin",
+        "viewer",
+        "self-service"
+      ]
+    },
+    "Grant": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "enum": [
+            "*",
+            "llm.*",
+            "mcp.*",
+            "traffic.*",
+            "config",
+            "logs",
+            "analytics",
+            "llm.budget",
+            "identity.settings",
+            "session.key",
+            "modelCatalog",
+            "llm.provider",
+            "llm.model",
+            "llm.virtualModel",
+            "llm.apiKey",
+            "llm.policy",
+            "mcp.target",
+            "mcp.policy",
+            "llm.settings",
+            "mcp.settings",
+            "traffic.gateway",
+            "identity.apiKey",
+            "traffic.route",
+            "traffic.tcpRoute",
+            "ui.policy",
+            "frontend.policy"
+          ]
+        },
+        "access": {
+          "$ref": "#/$defs/Access"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "access"
+      ]
+    },
+    "Access": {
+      "type": "string",
+      "enum": [
+        "view",
+        "propose",
+        "manage"
+      ]
+    },
+    "Scope": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScopeOwner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScopeOwner": {
+      "type": "string",
+      "enum": [
+        "self"
+      ]
+    },
     "RoleBinding": {
       "type": "object",
       "properties": {
@@ -1212,7 +1429,7 @@
         "grants": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/Grant"
+            "$ref": "#/$defs/Grant2"
           }
         }
       },
@@ -1251,14 +1468,14 @@
         }
       ]
     },
-    "Grant": {
+    "Grant2": {
       "type": "object",
       "properties": {
         "resource": {
           "$ref": "#/$defs/Resource"
         },
         "access": {
-          "$ref": "#/$defs/Access"
+          "$ref": "#/$defs/Access2"
         },
         "scope": {
           "description": "Required for personal logs and budgets. Only owner: self is supported.",
@@ -1286,7 +1503,7 @@
         "llm.budget"
       ]
     },
-    "Access": {
+    "Access2": {
       "type": "string",
       "enum": [
         "view",
@@ -2937,7 +3154,7 @@
           "description": "Mark this as LLM traffic to enable LLM processing.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Policy"
+              "$ref": "#/$defs/Policy2"
             },
             {
               "type": "null"
@@ -3532,9 +3749,6 @@
       "required": [
         "status"
       ]
-    },
-    "Expression": {
-      "type": "string"
     },
     "Bytes": {
       "type": [
@@ -6561,7 +6775,7 @@
       "type": "object",
       "additionalProperties": false
     },
-    "Policy": {
+    "Policy2": {
       "type": "object",
       "properties": {
         "promptGuard": {
@@ -11888,7 +12102,7 @@
           "description": "Mark this as LLM traffic to enable LLM processing.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Policy"
+              "$ref": "#/$defs/Policy2"
             },
             {
               "type": "null"

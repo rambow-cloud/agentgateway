@@ -688,7 +688,7 @@ fn file_resource_collection(kind: ConfigResourceKind) -> Option<FileResourceColl
 }
 
 /// MCP target and policy resources in an endpoint have IDs of the form `<endpoint path>:<name>`.
-fn split_mcp_endpoint_id(id: &str) -> (Option<&str>, &str) {
+pub(crate) fn split_mcp_endpoint_id(id: &str) -> (Option<&str>, &str) {
 	match id.rsplit_once(':') {
 		Some((endpoint, name)) if id.starts_with('/') => (Some(endpoint), name),
 		_ => (None, id),

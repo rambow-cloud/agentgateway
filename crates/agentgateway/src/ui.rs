@@ -351,12 +351,15 @@ impl AuthorizationContext {
 		access: management::Access,
 	) -> bool {
 		self.permissions.as_ref().is_none_or(|p| {
-			let key = crate::config_store::is_api_key_kind(kind);
-			let name = if key {
-				value.pointer("/metadata/name").and_then(Value::as_str)
-			} else {
-				Some(id)
-			};
+			use ConfigResourceKind::*;
+			// Scope names are configuration names, not necessarily storage IDs.
+			let name = match kind {
+				LlmApiKey | IdentityApiKey => value.pointer("/metadata/name").and_then(Value::as_str),
+				LlmPolicy | UiPolicy | TrafficGateway => Some(id),
+				McpPolicy => Some(crate::config_store::split_mcp_endpoint_id(id).1),
+				_ => value.get("name").and_then(Value::as_str),
+			}
+			.filter(|name| !name.is_empty());
 			let owner = value
 				.pointer("/metadata/agentgateway.dev~1owner")
 				.and_then(Value::as_str);
@@ -387,22 +390,33 @@ impl AuthorizationContext {
 			self.require_manage(prepared.kind, old_id, old)?;
 		}
 		if crate::config_store::is_api_key_kind(prepared.kind) {
-			// Derive personal ownership from the grant, even when an
-			// administrator issues a key on behalf of a member.
-			let owner = if let Some(user) = prepared
+			// Legacy directory grants identify the member. Standalone policy
+			// ownership follows the creator and is immutable across updates.
+			let member = prepared
 				.value
 				.pointer("/scope/user")
-				.and_then(Value::as_str)
-			{
-				Some(user)
-			} else {
-				match old {
-					Some(old) => old
-						.pointer("/metadata/agentgateway.dev~1owner")
-						.and_then(Value::as_str)
-						.filter(|owner| !owner.is_empty()),
-					None => self.user.as_deref(),
+				.and_then(Value::as_str);
+			let creator = match old {
+				Some(old) => old
+					.pointer("/metadata/agentgateway.dev~1owner")
+					.and_then(Value::as_str)
+					.filter(|s| !s.is_empty()),
+				None => self.user.as_deref(),
+			};
+			let owner = if let Some(p) = &self.permissions {
+				if member.is_some()
+					&& member != self.user.as_deref()
+					&& !p.allows(
+						prepared.kind.as_str(),
+						management::Access::Manage,
+						None,
+						None,
+					) {
+					return Err(access::denied());
 				}
+				creator
+			} else {
+				member.or(creator)
 			};
 			if let Some(owner) = owner.map(str::to_owned) {
 				if !prepared.value["metadata"].is_object() {
@@ -718,7 +732,12 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 		}
 	});
 	let access = req.extensions().get::<access::Principal>().cloned();
-	let restricted = access.as_ref().is_some_and(|who| !who.platform_admin);
+	let permissions = req
+		.extensions()
+		.get::<AuthorizationContext>()
+		.and_then(|a| a.permissions.as_ref());
+	let restricted = access.as_ref().is_some_and(|who| !who.platform_admin)
+		|| permissions.is_some_and(|p| !p.allows("config", management::Access::View, None, None));
 	let model_hints = if restricted || app.state.storage.is_read_only() {
 		None
 	} else {
@@ -741,7 +760,7 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 				features: RuntimeFeatures {
 					telemetry: !restricted && crate::telemetry::log_store::enabled(),
 				},
-				audit_archive: app.state.audit_archive.is_some(),
+				audit_archive: !restricted && app.state.audit_archive.is_some(),
 				metering: !restricted && app.state.metering.is_some(),
 				fleet: if restricted {
 					None
@@ -766,7 +785,7 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			model_hints,
 			config: reload.config.clone().filter(|_| !restricted),
 			config_reload: RuntimeConfigReloadInfo {
-				applied_database_generation: reload.applied_database_generation,
+				applied_database_generation: reload.applied_database_generation.filter(|_| !restricted),
 				synchronized: reload.last_error.is_none(),
 				last_error: reload.last_error.clone().filter(|_| !restricted),
 			},
@@ -2029,6 +2048,9 @@ policies:
 		let mut runtime = RuntimeConfigInfo::default();
 		runtime.management = config.compile(None).unwrap();
 		state.config_reload_status.record_success(runtime, None);
+		state
+			.config_reload_status
+			.record_failure("sensitive reload detail".into());
 		let router = router(
 			app.state,
 			app.model_catalog,
@@ -2036,6 +2058,32 @@ policies:
 			app.resource_manager,
 			&TEST_UI_ASSETS,
 		);
+		let mut req = axum::extract::Request::builder()
+			.uri("/api/runtime")
+			.body(axum::body::Body::empty())
+			.unwrap();
+		req.extensions_mut().insert(crate::http::jwt::Claims {
+			inner: serde_json::json!({"sub":"unmapped"})
+				.as_object()
+				.unwrap()
+				.clone(),
+			jwt: "fixture".into(),
+		});
+		let response = router.clone().oneshot(req).await.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+		let bytes = axum::body::to_bytes(response.into_body(), 65536)
+			.await
+			.unwrap();
+		let data: Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(data["user"]["subject"], "unmapped");
+		for path in [
+			"/modelHints",
+			"/config",
+			"/configReload/lastError",
+			"/ui/clientSetup",
+		] {
+			assert!(data.pointer(path).is_none_or(Value::is_null), "{path}");
+		}
 		for (method, path, admin, expected) in [
 			("GET", "/api/config/resources/traffic.route", false, 200),
 			("GET", "/api/config/resources", false, 200),
