@@ -14,7 +14,10 @@ use super::{
 
 const XDS_DB_TIMEOUT: Duration = Duration::from_secs(12);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
-const SQLITE_SCHEMA: &str = include_str!("sqlite_schema.sql");
+const SQLITE_SCHEMA: &str = concat!(
+	include_str!("sqlite_schema.sql"),
+	include_str!("postgres_migrations/0003_scope.sql")
+);
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
 pub(super) const POSTGRES_UPSERT: &str = concat!(
 	"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ",
@@ -166,15 +169,15 @@ impl BudgetPolicy {
 	) -> anyhow::Result<HashMap<String, PersistedBudgetUsage>> {
 		let rows = match pool {
 			crate::database::DatabasePool::Sqlite(pool) => {
-				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64)>(
-					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at FROM budget_usage",
+				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64, Option<String>)>(
+					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, attribute_scope FROM budget_usage LEFT JOIN budget_attribute_scopes USING (budget_id)",
 				)
 				.fetch_all(pool)
 				.await?
 			},
 			crate::database::DatabasePool::Postgres(pool) => {
-				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64)>(
-					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at FROM budget_usage",
+				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64, Option<String>)>(
+					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, attribute_scope FROM budget_usage LEFT JOIN budget_attribute_scopes USING (budget_id)",
 				)
 				.fetch_all(pool)
 				.await?
@@ -183,10 +186,12 @@ impl BudgetPolicy {
 		rows
 			.into_iter()
 			.map(
-				|(budget_id, window_start, window_end, unit, used_amount, updated_at)| {
+				|(budget_id, window_start, window_end, unit, used_amount, updated_at, scope)| {
+					let scope = scope.filter(|text| super::attribute_id(text) == budget_id);
 					Ok((
 						budget_id,
 						PersistedBudgetUsage {
+							scope,
 							window_start: UnixDate::from_timestamp_millis(window_start)
 								.context("budget window start is out of range")?,
 							window_end: UnixDate::from_timestamp_millis(window_end)
@@ -275,7 +280,15 @@ impl BudgetPolicy {
 			if used_amount == 0 {
 				continue;
 			}
+			// Store labels only for local attribute budgets. Native scopes and
+			// API key credentials are never written to the label column.
+			let scope = counter
+				.definition
+				.as_ref()
+				.filter(|_| counter.key().starts_with("attribute:"))
+				.map(|d| d.api_key_id.clone());
 			pending.push(PendingBudgetUsage {
+				scope,
 				budget_id: counter.key().clone(),
 				window_start: counter.window_start,
 				window_end: counter.window_end,
@@ -309,6 +322,10 @@ impl BudgetPolicy {
 							.bind(updated_at.timestamp_millis())
 							.execute(&mut *transaction)
 							.await?;
+						if let Some(scope) = &counter.scope {
+							sqlx::query("INSERT INTO budget_attribute_scopes (budget_id,attribute_scope) VALUES (?,?) ON CONFLICT DO NOTHING")
+								.bind(&counter.budget_id).bind(scope).execute(&mut *transaction).await?;
+						}
 					}
 					transaction.commit().await?;
 				},
@@ -498,6 +515,8 @@ async fn write_counters(
 		let mut ends = Vec::new();
 		let mut units = Vec::new();
 		let mut amounts = Vec::new();
+		let mut scope_ids = Vec::new();
+		let mut scopes = Vec::new();
 		for item in chunk {
 			if item.window_end.timestamp_millis() <= now {
 				continue;
@@ -507,6 +526,10 @@ async fn write_counters(
 			ends.push(item.window_end.timestamp_millis());
 			units.push(item.unit.as_str());
 			amounts.push(item.used_amount);
+			if let Some(scope) = item.scope.as_deref() {
+				scope_ids.push(item.budget_id.as_str());
+				scopes.push(scope);
+			}
 		}
 		sqlx::query(BATCH_UPSERT)
 			.bind(ids)
@@ -517,6 +540,16 @@ async fn write_counters(
 			.bind(now)
 			.execute(&mut *conn)
 			.await?;
+		if !scopes.is_empty() {
+			sqlx::query(
+				"INSERT INTO budget_attribute_scopes (budget_id,attribute_scope)
+				SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING",
+			)
+			.bind(scope_ids)
+			.bind(scopes)
+			.execute(&mut *conn)
+			.await?;
+		}
 	}
 	Ok(())
 }
@@ -574,6 +607,7 @@ impl BudgetCounter {
 	fn from_persisted(row: &PersistedBudgetUsage) -> Self {
 		Self {
 			definition: None,
+			stored_scope: row.scope.clone(),
 			amount: match row.unit {
 				Some(BudgetLimitUnit::Usd) => Decimal::new(row.used_amount, 9),
 				Some(BudgetLimitUnit::Tokens) => Decimal::from(row.used_amount),

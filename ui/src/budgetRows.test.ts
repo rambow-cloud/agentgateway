@@ -10,6 +10,7 @@ import {
 	decimalAmount,
 	entries,
 	filterBudgets,
+	nearLimit,
 	stillEditable,
 	validateBudgetRows
 } from '#budgetRows.ts';
@@ -173,4 +174,18 @@ test('independent scope allowances are never added together', () => {
 	assert.equal(currentUsage(row, entry)?.used, '95');
 	assert.equal(budgetState(row), 'within');
 	assert.equal(budgetState({ ...row, budgetScopes: [] }), 'unknown');
+});
+
+test('scope severity uses exact decimal thresholds and large token counts', () => {
+	assert.equal(nearLimit('0.08', '0.10'), true);
+	assert.equal(nearLimit('0.079999999999999999999', '0.1'), false);
+	const row = {
+		...base,
+		source: 'file',
+		budgetScopes: [
+			{ window, usage: { used: '9007199254740992', exceeded: false } },
+			{ window, usage: { used: '9007199254740993', exceeded: true } }
+		]
+	} as unknown as BudgetRow;
+	assert.equal(budgetState(row), 'exceeded');
 });

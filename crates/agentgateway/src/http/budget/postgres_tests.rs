@@ -285,7 +285,7 @@ async fn upgrade_from_untracked_schema_keeps_rows() {
 		.fetch_one(&pool)
 		.await
 		.unwrap();
-		assert_eq!(applied, 2, "{case}: migrations not recorded");
+		assert_eq!(applied, 3, "{case}: migrations not recorded");
 		pool.close().await;
 	}
 }
@@ -601,6 +601,7 @@ async fn postgres_disconnected_proxies_recover_and_retry_unknown_commits() {
 		state.in_flight = Some((
 			batch,
 			vec![PendingBudgetUsage {
+				scope: None,
 				budget_id: id.clone(),
 				window_start: counter.window_start,
 				window_end: counter.window_end,
@@ -719,4 +720,17 @@ async fn xds_flush_makes_progress_before_blocked_batch_and_resumes() {
 	lock.rollback().await.unwrap();
 	policy.flush().await.unwrap();
 	assert_eq!(count().await, ids.len() as i64);
+}
+
+#[tokio::test]
+async fn scoped_usage_and_reset_cross_postgres_replicas() {
+	let Some(postgres) = TestPostgres::from_env() else {
+		return;
+	};
+	let database = postgres.create_database("scopes").await;
+	super::attributes::tests::check_scope_reset(
+		DatabasePool::Postgres(postgres.pool(&database, 2).await),
+		DatabasePool::Postgres(postgres.pool(&database, 2).await),
+	)
+	.await;
 }

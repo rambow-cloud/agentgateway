@@ -34,7 +34,7 @@ impl BudgetPolicy {
 			let Some(counter) = self.counters.get(&id) else {
 				return Ok(false);
 			};
-			if counter.definition.is_none()
+			if (counter.definition.is_none() && counter.stored_scope.is_none())
 				|| counter.window_start.timestamp_millis() != target.window_start
 				|| now >= counter.window_end
 			{

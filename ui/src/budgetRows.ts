@@ -135,6 +135,17 @@ export function scope(row: BudgetRow) {
 			: 'Database';
 }
 
+// The gateway uses decimal amounts with up to 28 fractional places. Compare
+// exact values even when token counts exceed Number.MAX_SAFE_INTEGER.
+function scaled(amount: string) {
+	const [whole, fraction = ''] = decimalAmount(amount).split('.');
+	return BigInt(whole + fraction.padEnd(28, '0'));
+}
+
+export function nearLimit(used: string, limit: string) {
+	return scaled(used) * 5n >= scaled(limit) * 4n;
+}
+
 export function currentUsage(row: BudgetRow, entry: BudgetEntry): EntryUsage | undefined {
 	if (row.partial || row.enforced === 'False') return;
 	// A wildcard has one allowance per resolved subject. The summary shows the
@@ -145,7 +156,7 @@ export function currentUsage(row: BudgetRow, entry: BudgetEntry): EntryUsage | u
 			(highest, s) =>
 				s.window.expired
 					? highest
-					: !highest || Number(s.usage.used) > Number(highest.usage.used)
+					: !highest || scaled(s.usage.used) > scaled(highest.usage.used)
 						? s
 						: highest,
 			undefined

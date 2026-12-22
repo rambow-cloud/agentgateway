@@ -24,6 +24,7 @@ import {
 	currentUsage,
 	entries,
 	filterBudgets,
+	nearLimit,
 	scope,
 	stillEditable
 } from '@/budgetRows';
@@ -117,7 +118,7 @@ function Measurement({ row, entry }: { row: BudgetRow; entry: BudgetEntry }) {
 	const status = row.budgetStatus;
 	if (!usage)
 		return row.enforced !== 'False' && entry.window ? <BudgetWindow window={entry.window} /> : null;
-	const near = Number(usage.used) / Number(entry.limit.amount) >= 0.8;
+	const near = status && nearLimit(usage.used, entry.limit.amount);
 	const amount = (value: string) => (
 		<DisplayLimit entry={{ ...entry, limit: { ...entry.limit, amount: value } }} />
 	);
