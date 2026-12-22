@@ -22,6 +22,15 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             compare([role, role])
 
+    def test_crd_api_version(self):
+        for obj in self.crds.values():
+            for version in (None, "v1", "apiextensions.k8s.io/v1beta1"):
+                candidate = dict(obj, apiVersion=version)
+                if version is None:
+                    del candidate["apiVersion"]
+                with self.assertRaisesRegex(ValueError, r"apiVersion"):
+                    compare([candidate], self.crds)
+
     def test_default_change(self):
         a = {"ui": {"rbac": {"mode": "coarse"}}}
         b = {"ui": {"rbac": {"mode": "fine-grained"}}}

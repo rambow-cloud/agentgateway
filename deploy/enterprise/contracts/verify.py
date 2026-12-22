@@ -40,6 +40,8 @@ def compare(objects, reference=None):
         kind = spec["names"]["kind"]
         if kind not in LOCK["spec"]:
             continue
+        if obj.get("apiVersion") != "apiextensions.k8s.io/v1":
+            raise ValueError(f"{kind}.apiVersion must be apiextensions.k8s.io/v1")
         if kind in found or obj["metadata"]["name"] != spec["names"]["plural"] + "." + spec["group"]:
             raise ValueError(f"{kind}: duplicate or invalid CRD name")
         if reference:
@@ -160,7 +162,7 @@ def main():
             redact(candidate)
             diff = first_diff(cases[name], candidate, name)
             if diff:
-                raise ValueError(f"Render mismatch at {diff}")
+                raise ValueError(f"{path}: render mismatch at {diff}")
         if args.compare:
             compare(documents(args.compare.read_bytes()), crds)
         root.rename(args.output)
