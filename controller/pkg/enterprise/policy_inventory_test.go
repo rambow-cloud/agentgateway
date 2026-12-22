@@ -23,7 +23,9 @@ func TestPolicyInventory(t *testing.T) {
 	route := ref("HTTPRoute", "chat")
 	_, err := api.namespaced(inventory["traffic.route"]).Create(ctx, &object{Object: fields{"apiVersion": gateway + "/v1", "kind": "HTTPRoute", "metadata": fields{"name": "chat"}, "spec": fields{}}}, metav1.CreateOptions{})
 	check(t, err)
-	for _, enterprise := range []bool{false, true} {
+	for i := range 3 {
+		enterprise := i == 1
+		name := "basic-auth"
 		gvr, kind, target := inventory["traffic.policy"], "AgentgatewayPolicy", ref("Gateway", "missing")
 		spec := fields{"traffic": fields{"cors": fields{"allowOrigins": []any{"https://private.example"}}}}
 		if enterprise {
@@ -32,16 +34,26 @@ func TestPolicyInventory(t *testing.T) {
 			spec["imports"] = []any{fields{"kind": "Secret", "name": "private-import"}}
 		}
 		spec["targetRefs"] = []any{target}
-		o, err := api.namespaced(gvr).Create(ctx, &object{Object: fields{"apiVersion": gvr.GroupVersion().String(), "kind": kind, "metadata": fields{"name": "basic-auth"}, "spec": spec}}, metav1.CreateOptions{FieldValidation: "Strict"})
+		if i == 2 {
+			name = "mixed"
+			spec["targetRefs"] = []any{target, ref("Gateway", "edge")}
+		}
+		o, err := api.namespaced(gvr).Create(ctx, &object{Object: fields{"apiVersion": gvr.GroupVersion().String(), "kind": kind, "metadata": fields{"name": name}, "spec": spec}}, metav1.CreateOptions{FieldValidation: "Strict"})
 		check(t, err)
 		condition := func(key, status, reason string) fields {
 			return fields{"type": key, "status": status, "reason": reason, "observedGeneration": o.GetGeneration(), "message": "private-status", "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
 		}
-		var attached = condition("Attached", "True", "Attached")
-		if !enterprise {
-			attached = condition("Attached", "False", "TargetNotFound")
+		ancestor := func(r fields, status, reason string) fields {
+			return fields{"ancestorRef": r, "controllerName": "agentgateway.dev/agentgateway", "conditions": []any{condition("Accepted", "True", "Valid"), condition("Attached", status, reason)}}
 		}
-		o.Object["status"] = fields{"ancestors": []any{fields{"ancestorRef": target, "controllerName": "agentgateway.dev/agentgateway", "conditions": []any{condition("Accepted", "True", "Accepted"), attached}}}}
+		ancestors := []any{ancestor(target, "True", "Attached")}
+		if !enterprise {
+			ancestors = []any{ancestor(fields{"group": "agentgateway.dev", "name": "StatusSummary"}, "False", "Pending")}
+		}
+		if i == 2 {
+			ancestors = append(ancestors, ancestor(ref("Gateway", "edge"), "True", "Attached"))
+		}
+		o.Object["status"] = fields{"ancestors": ancestors}
 		_, err = api.namespaced(gvr).UpdateStatus(ctx, o, metav1.UpdateOptions{FieldValidation: "Strict"})
 		check(t, err)
 	}
@@ -52,7 +64,7 @@ func TestPolicyInventory(t *testing.T) {
 		w := httptest.NewRecorder()
 		local.listConfig(ctx, w, "traffic.policy", "", local.managementAccess(ctx, reader))
 		body := w.Body.String()
-		if w.Code != 200 || strings.Contains(body, "private") || !strings.Contains(body, "TargetNotFound") || strings.Contains(body, "chat") == fine || strings.Count(body, `"id":"basic-auth"`) != 2 {
+		if w.Code != 200 || strings.Contains(body, "private") || strings.Count(body, "StatusSummary") != 2 || strings.Contains(body, "chat") == fine || strings.Count(body, `"id":"basic-auth"`) != 2 {
 			t.Fatal(body)
 		}
 	}

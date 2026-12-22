@@ -192,7 +192,16 @@ UI 和 API 由同一服务提供。每次操作检查 TokenReview、SubjectAcces
 | Tracing | 集群后端尚未接入流量日志，页面明确提示未配置，Dashboard 不生成模拟数据。 |
 | Users & roles、Settings | 核对命名空间、主体和实际管理授权。组织人员目录依赖 Standalone 的 PostgreSQL，集群授权由 Kubernetes 或 GitOps 维护。本地编辑器位于 Settings。 |
 
-原生 OIDC 会话、全局角色映射、更多资源类型和完整遥测分析分别跟踪在 #30–#33。
+### OIDC 资源清单
+
+以上代理样例保留原来的命名空间和授权范围。使用原生 OIDC 时，升级同一 Helm release 以更新清单只读权限。按[官方 CRD 契约](contracts/README.md)检查两个 API 组。登录具有 global.Reader 的账号，打开 Policies，按名称搜索。使用以下命令核实同名对象的来源、命名空间和状态。
+
+```bash
+kubectl -n "$NS" get agentgatewaypolicies.agentgateway.dev
+kubectl -n "$NS" get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io
+```
+
+策略详情可跳转到有权查看且实际存在的 Gateway、HTTPRoute、Service、AgentgatewayBackend 和 EnterpriseAgentgatewayBackend。没有独立清单授权的类型（如 GRPCRoute、ListenerSet、InferencePool）不提供跳转。细粒度模式按对象授权 HTTPRoute，隐藏未授权的引用和无法逐项鉴权的路由选择器。JSON Viewer 仅给出脱敏投影，省略凭据、导入名称、描述、原始条件消息和策略参数值。控制器的 StatusSummary 表示未解析的附着目标，列表用 Partial 区分同时包含成功和失败目标的策略。
 
 ### 界面截图
 

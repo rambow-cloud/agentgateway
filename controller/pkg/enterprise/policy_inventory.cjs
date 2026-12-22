@@ -27,9 +27,10 @@ async function run() {
 		const button = (name) => by("button", name);
 		const go = async (url) => {
 			await page.goto(url + "/ui/traffic/policies");
+			await expect(by("cell", "Partial")).toBeVisible();
 			await by("textbox", "Search policies").fill("basic-auth");
 			await expect(button("basic-auth")).toHaveCount(2);
-			await expect(by("cell", "Rejected")).toBeVisible();
+			await expect(by("cell", "Not attached")).toBeVisible();
 		};
 		const open = async (kind) =>
 			page
@@ -41,7 +42,7 @@ async function run() {
 		await expect(by("cell", "Active")).toBeVisible();
 		await snap("policy-list");
 		await open("AgentgatewayPolicy");
-		await expect(by("cell", "TargetNotFound")).toBeVisible();
+		await expect(by("cell", "Attachment summary")).toBeVisible();
 		await snap("policy-missing");
 		await button("Back to list").click();
 		await open("EnterpriseAgentgatewayPolicy");

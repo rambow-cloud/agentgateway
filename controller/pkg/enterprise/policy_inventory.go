@@ -74,7 +74,13 @@ func policyDetails(o *object, spec, status fields, scope visibility) fields {
 	var ancestors []fields
 	for _, a := range objects(status, "ancestors") {
 		ref, _ := a["ancestorRef"].(fields)
-		if r := target(ref, false); r != nil {
+		r := target(ref, false)
+		// The native controller groups all unresolved attachments in a synthetic
+		// StatusSummary. The API server may default its kind to Gateway.
+		if ref["group"] == "agentgateway.dev" && ref["name"] == "StatusSummary" && value(ref, "namespace") == "" {
+			r = fields{"group": "agentgateway.dev", "name": "StatusSummary"}
+		}
+		if r != nil {
 			ancestors = append(ancestors, fields{"ancestorRef": r, "controllerName": a["controllerName"], "conditions": observed(a, o.GetGeneration())})
 		}
 	}

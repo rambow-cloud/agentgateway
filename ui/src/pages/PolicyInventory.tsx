@@ -31,6 +31,7 @@ type Policy = {
 const layers = ['frontend', 'traffic', 'backend'] as const;
 const targets = (p: Policy) => [...(p.spec.targetRefs ?? []), ...(p.spec.targetSelectors ?? [])];
 function label(r: Ref) {
+	if (r.group === 'agentgateway.dev' && r.name === 'StatusSummary') return 'Attachment summary';
 	return [
 		r.kind,
 		r.name ?? `Selector ${JSON.stringify(r.matchLabels ?? {})}`,
@@ -41,6 +42,7 @@ function label(r: Ref) {
 		.join(' · ');
 }
 function state({ conditions: c }: Ancestor) {
+	if (c.Attached === 'False' && c.AttachedReason === 'Pending') return 'Not attached';
 	if (c.Accepted === 'False' || c.Attached === 'False' || c.ResolvedRefs === 'False')
 		return 'Rejected';
 	if (c.AcceptedReason === 'PartiallyValid') return 'Partial';
@@ -155,7 +157,10 @@ export function PolicyDetails({ row, back }: { row: ConfigResource; back: () => 
 				columns={[
 					{
 						title: 'Ancestor',
-						render: (_, a) => `${a.ancestorRef.namespace} / ${label(a.ancestorRef)}`
+						render: (_, a) =>
+							a.ancestorRef.namespace
+								? `${a.ancestorRef.namespace} / ${label(a.ancestorRef)}`
+								: label(a.ancestorRef)
 					},
 					{ title: 'Controller', dataIndex: 'controllerName' },
 					{ title: 'Status', render: (_, a) => <TrafficStatus status={state(a)} /> },
