@@ -369,6 +369,9 @@ pub struct NormalizedLocalConfig {
 
 #[apply(schema_de!)]
 pub struct LocalConfig {
+	/// Controls access to the UI and management API. The private admin listener is exempt.
+	#[serde(default)]
+	rbac: Option<crate::ui::management::LocalRbacConfig>,
 	/// File-owned bindings used by ent.has_role in HTTP and MCP authorization rules.
 	#[serde(default)]
 	#[allow(dead_code)]
@@ -3484,6 +3487,7 @@ async fn convert(
 	validate_local_listener_ports(&i)?;
 	let LocalConfig {
 		role_bindings: _,
+		rbac,
 		config: local_runtime_config,
 		mut frontend_policies,
 		binds,
@@ -3560,6 +3564,12 @@ async fn convert(
 		&gateway_refs,
 	);
 	runtime_config.client_setup = client_setup;
+	if let Some(rbac) = rbac {
+		if config.rbac.is_some() {
+			bail!("choose either top-level rbac or legacy config.rbac")
+		}
+		runtime_config.management = rbac.compile(raw_attributes.as_ref())?;
+	}
 	for b in binds {
 		let (bind_name, bind_port) = b.key_and_port()?;
 		let is_udp = b.is_udp();

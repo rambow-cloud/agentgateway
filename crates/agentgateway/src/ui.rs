@@ -33,6 +33,7 @@ mod accounting;
 pub(crate) mod archive;
 mod audit;
 pub(crate) mod client_setup;
+pub(crate) mod management;
 mod model_hints;
 mod releases;
 #[derive(Clone, Copy)]
@@ -316,17 +317,75 @@ async fn wait_for_reload(
 
 #[derive(Clone, Default)]
 struct AuthorizationContext {
+	permissions: Option<management::Permissions>,
 	user: Option<String>,
 }
 
 impl AuthorizationContext {
+	// Apply the owner predicate before pagination and aggregation. Never trust a
+	// caller-supplied filter to narrow a self-service query.
+	fn limit_logs(
+		&self,
+		resource: &str,
+		filters: &mut crate::telemetry::log_store::LogFilters,
+	) -> Result<(), ErrorResponse> {
+		if let Some(p) = &self.permissions
+			&& !p.allows(resource, management::Access::View, None, None)
+		{
+			let user = p.user.as_deref().ok_or_else(access::denied)?;
+			if !p.allows(resource, management::Access::View, None, Some(user)) {
+				return Err(access::denied());
+			}
+			filters
+				.attributes
+				.insert("agentgateway.user".into(), Value::String(user.into()));
+		}
+		Ok(())
+	}
+
+	fn allows(
+		&self,
+		kind: ConfigResourceKind,
+		id: &str,
+		value: &Value,
+		access: management::Access,
+	) -> bool {
+		self.permissions.as_ref().is_none_or(|p| {
+			let key = crate::config_store::is_api_key_kind(kind);
+			let name = if key {
+				value.pointer("/metadata/name").and_then(Value::as_str)
+			} else {
+				Some(id)
+			};
+			let owner = value
+				.pointer("/metadata/agentgateway.dev~1owner")
+				.and_then(Value::as_str);
+			p.allows(kind.as_str(), access, name, owner)
+		})
+	}
+	fn require_manage(
+		&self,
+		kind: ConfigResourceKind,
+		id: &str,
+		value: &Value,
+	) -> Result<(), ErrorResponse> {
+		if self.allows(kind, id, value, management::Access::Manage) {
+			Ok(())
+		} else {
+			Err(access::denied())
+		}
+	}
+
 	/// Prepares ownership metadata before a management resource write is persisted.
 	fn authorize_write(
 		&self,
 		prepared: &mut PreparedResource,
-		_old_id: &str,
+		old_id: &str,
 		old: Option<&Value>,
 	) -> Result<(), ErrorResponse> {
+		if let Some(old) = old {
+			self.require_manage(prepared.kind, old_id, old)?;
+		}
 		if crate::config_store::is_api_key_kind(prepared.kind) {
 			// Derive personal ownership from the grant, even when an
 			// administrator issues a key on behalf of a member.
@@ -352,7 +411,7 @@ impl AuthorizationContext {
 				prepared.value["metadata"]["agentgateway.dev/owner"] = owner.into();
 			}
 		}
-		Ok(())
+		self.require_manage(prepared.kind, &prepared.id, &prepared.value)
 	}
 }
 
@@ -410,8 +469,31 @@ async fn authorize_route(
 			cel::Value::String(value) if !value.is_empty() => Some(value.to_string()),
 			_ => None,
 		});
+	let rules = if request.extensions().get::<AdminListener>().is_none() && app.state.rbac.is_none() {
+		let reload = app.state.config_reload_status.state.read().unwrap();
+		if reload.config.is_none() && app.state.xds.local_config.is_some() {
+			return Err(ErrorResponse::Status(
+				StatusCode::SERVICE_UNAVAILABLE,
+				"Waiting for local configuration".into(),
+			));
+		}
+		reload.config.as_ref().and_then(|c| c.management.clone())
+	} else {
+		None
+	};
+	let permissions = rules.map(|r| r.resolve(&executor));
+	let user = if let Some(p) = &permissions {
+		if !p.permits_route(request.uri().path(), request.method().is_safe()) {
+			return Err(access::denied());
+		}
+		p.user.clone()
+	} else {
+		user
+	};
 	let (mut parts, body) = request.into_parts();
-	parts.extensions.insert(AuthorizationContext { user });
+	parts
+		.extensions
+		.insert(AuthorizationContext { user, permissions });
 	Ok(
 		next
 			.run(axum::extract::Request::from_parts(
@@ -926,21 +1008,24 @@ async fn write_validated_config(
 }
 
 async fn list_config_resources(
+	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
-	list_resources(&app, None).await.map(Json)
+	list_resources(&app, &auth, None).await.map(Json)
 }
 
 async fn list_config_resources_by_kind(
+	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 	Path(kind): Path<String>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
 	let kind = parse_api_kind(&kind)?;
-	list_resources(&app, Some(kind)).await.map(Json)
+	list_resources(&app, &auth, Some(kind)).await.map(Json)
 }
 
 async fn list_resources(
 	app: &App,
+	auth: &AuthorizationContext,
 	kind: Option<ConfigResourceKind>,
 ) -> Result<UiConfigResourcesResponse, ErrorResponse> {
 	let mut resources = Vec::new();
@@ -980,6 +1065,7 @@ async fn list_resources(
 				.map(UiConfigResource::from),
 		);
 	}
+	resources.retain(|r| auth.allows(r.kind, &r.id, &r.value, management::Access::View));
 	Ok(UiConfigResourcesResponse { resources })
 }
 
@@ -1389,6 +1475,7 @@ fn remove_file_owned_settings(
 }
 
 async fn delete_config_resource(
+	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 	Path((kind, id)): Path<(String, String)>,
 	headers: HeaderMap,
@@ -1398,6 +1485,9 @@ async fn delete_config_resource(
 	let if_match = parse_if_match(&headers)?;
 	if app.state.storage.mode == ConfigStoreMode::File {
 		let mut config = read_file_config(&app).await?;
+		if let Some(old) = crate::config_store::file_config_resource(&config, kind, &id) {
+			auth.require_manage(kind, &id, old)?;
+		}
 		if !crate::config_store::delete_file_config_resource(&mut config, kind, &id)
 			.map_err(resource_api_error)?
 		{
@@ -1424,6 +1514,7 @@ async fn delete_config_resource(
 			))));
 		};
 		audit::version(Some(snapshot.generation));
+		auth.require_manage(kind, &id, &old.value)?;
 		audit::resource("delete", kind, &id, &old.value);
 		ensure_revision(if_match, kind, &id, Some(old))?;
 		let candidate = crate::config_store::apply_delete(snapshot.resources, kind, &id);
@@ -1630,15 +1721,22 @@ struct BudgetStatusQuery {
 }
 
 async fn budget_status(
+	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 	Query(query): Query<BudgetStatusQuery>,
 ) -> Result<Json<crate::http::budget::BudgetStatusResponse>, ErrorResponse> {
-	Ok(Json(
-		app
-			.state
-			.budget_policy
-			.status(query.api_key_name.as_deref())?,
-	))
+	let mut status = app
+		.state
+		.budget_policy
+		.status(query.api_key_name.as_deref())?;
+	if let Some(p) = &auth.permissions {
+		// Legacy per-key counters have no verified budget subject. Never infer
+		// ownership from the API key's display name.
+		status
+			.budgets
+			.retain(|b| p.allows("llm.budget", management::Access::View, Some(&b.name), None));
+	}
+	Ok(Json(status))
 }
 
 #[derive(serde::Deserialize)]
@@ -1705,8 +1803,10 @@ async fn handle_cel(Json(request): Json<CelRequest>) -> Response {
 }
 
 async fn search_logs(
-	Json(request): Json<crate::telemetry::log_store::SearchRequest>,
+	Extension(auth): Extension<AuthorizationContext>,
+	Json(mut request): Json<crate::telemetry::log_store::SearchRequest>,
 ) -> Result<Json<crate::telemetry::log_store::SearchResponse>, ErrorResponse> {
+	auth.limit_logs("logs", &mut request.filters)?;
 	crate::telemetry::log_store::search(request)
 		.await
 		.map(Json)
@@ -1714,17 +1814,30 @@ async fn search_logs(
 }
 
 async fn get_log(
+	Extension(auth): Extension<AuthorizationContext>,
 	Json(request): Json<crate::telemetry::log_store::GetRequest>,
 ) -> Result<Json<crate::telemetry::log_store::GetResponse>, ErrorResponse> {
-	crate::telemetry::log_store::get(request)
+	let mut result = crate::telemetry::log_store::get(request)
 		.await
-		.map(Json)
-		.map_err(ErrorResponse::Anyhow)
+		.map_err(ErrorResponse::Anyhow)?;
+	if let Some(p) = &auth.permissions {
+		result.log = result.log.filter(|row| {
+			let owner = row
+				.attributes
+				.as_ref()
+				.and_then(|a| a.get("agentgateway.user"))
+				.and_then(Value::as_str);
+			p.allows("logs", management::Access::View, None, owner)
+		});
+	}
+	Ok(Json(result))
 }
 
 async fn analytics_summary(
-	Json(request): Json<crate::telemetry::log_store::AnalyticsSummaryRequest>,
+	Extension(auth): Extension<AuthorizationContext>,
+	Json(mut request): Json<crate::telemetry::log_store::AnalyticsSummaryRequest>,
 ) -> Result<Json<crate::telemetry::log_store::AnalyticsSummaryResponse>, ErrorResponse> {
+	auth.limit_logs("analytics", &mut request.filters)?;
 	crate::telemetry::log_store::analytics_summary(request)
 		.await
 		.map(Json)
@@ -1732,8 +1845,10 @@ async fn analytics_summary(
 }
 
 async fn tail_logs(
+	Extension(auth): Extension<AuthorizationContext>,
 	Json(mut request): Json<crate::telemetry::log_store::TailRequest>,
 ) -> Result<Sse<ReceiverStream<Result<Event, std::convert::Infallible>>>, ErrorResponse> {
+	auth.limit_logs("logs", &mut request.filters)?;
 	if !crate::telemetry::log_store::enabled() {
 		return Err(ErrorResponse::String(
 			crate::telemetry::log_store::STORE_DISABLED.to_string(),
@@ -1882,6 +1997,7 @@ mod tests {
 			};
 			AuthorizationContext {
 				user: Some("operator".into()),
+				..Default::default()
 			}
 			.authorize_write(&mut key, "id", previous)
 			.unwrap();
@@ -1889,9 +2005,85 @@ mod tests {
 		}
 	}
 
+	#[tokio::test]
+	async fn management_filters_collections_and_mutations() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("config.yaml");
+		fs_err::write(&path, "routes:\n- name: private\n- name: public\n").unwrap();
+		let mut app = test_app(false);
+		let state = Arc::get_mut(&mut app.state).unwrap();
+		state.xds.local_config = Some(ConfigSource::File(path.clone()));
+		let config: management::LocalRbacConfig = crate::yaml::from_str(
+			r#"
+mode: fine-grained
+policies:
+- name: tenant
+  subjects: [{user: alice}]
+  grants:
+  - resource: traffic.route
+    access: manage
+    scope: {names: [public]}
+"#,
+		)
+		.unwrap();
+		let mut runtime = RuntimeConfigInfo::default();
+		runtime.management = config.compile(None).unwrap();
+		state.config_reload_status.record_success(runtime, None);
+		let router = router(
+			app.state,
+			app.model_catalog,
+			None,
+			app.resource_manager,
+			&TEST_UI_ASSETS,
+		);
+		for (method, path, admin, expected) in [
+			("GET", "/api/config/resources/traffic.route", false, 200),
+			("GET", "/api/config/resources", false, 200),
+			("GET", "/api/config/resources/llm.apiKey", false, 403),
+			("GET", "/api/config/raw", false, 403),
+			(
+				"DELETE",
+				"/api/config/resources/traffic.route/private",
+				false,
+				403,
+			),
+			("GET", "/api/config/resources/traffic.route", true, 200),
+		] {
+			let mut req = axum::extract::Request::builder()
+				.method(method)
+				.uri(path)
+				.body(axum::body::Body::empty())
+				.unwrap();
+			if admin {
+				req.extensions_mut().insert(AdminListener);
+			}
+			req.extensions_mut().insert(crate::http::jwt::Claims {
+				inner: serde_json::json!({"sub":"alice"})
+					.as_object()
+					.unwrap()
+					.clone(),
+				jwt: "fixture".into(),
+			});
+			let response = router.clone().oneshot(req).await.unwrap();
+			assert_eq!(response.status().as_u16(), expected, "{method} {path}");
+			if expected == 200 {
+				let body = axum::body::to_bytes(response.into_body(), 8192)
+					.await
+					.unwrap();
+				let body = String::from_utf8(body.to_vec()).unwrap();
+				assert!(body.contains("public"), "{body}");
+				assert_eq!(body.contains("private"), admin, "{body}");
+			}
+		}
+		assert!(fs_err::read_to_string(path).unwrap().contains("private"));
+	}
+
 	fn test_app(read_only: bool) -> App {
 		let mut config =
 			crate::config::parse_config("{}".to_string(), None).expect("parse default config");
+		config
+			.config_reload_status
+			.record_success(RuntimeConfigInfo::default(), None);
 		if read_only {
 			config.storage.mode = ConfigStoreMode::ReadOnly;
 		}
