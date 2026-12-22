@@ -190,6 +190,7 @@ pub fn select_best_route(
 				hostnames: vec![],
 				matches: vec![],
 				inline_policies: vec![],
+				resource_uid: None,
 				llm_router: None,
 				backends: vec![RouteBackendReference {
 					weight: 1,

@@ -339,6 +339,7 @@ mod tests {
 				started_ms: chrono::DateTime::parse_from_rfc3339("2026-02-28T16:00:00Z")?
 					.timestamp_millis(),
 				completed_ms: 0,
+				attribution: None,
 				scope: Some(TenantScope {
 					organization: "a".into(),
 					workspace: "eng".into(),

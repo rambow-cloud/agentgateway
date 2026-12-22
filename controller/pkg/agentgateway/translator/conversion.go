@@ -45,8 +45,9 @@ func ConvertHTTPRouteToAgw(ctx RouteContext, r gwv1.HTTPRouteRule,
 ) (*api.Route, *reporter.RouteCondition) {
 	res := &api.Route{
 		// unique for route rule
-		Key:  internalRouteRuleKey(obj, pos),
-		Name: utils.RouteName(wellknown.HTTPRouteKind, obj.Namespace, obj.Name, r.Name),
+		Key:         internalRouteRuleKey(obj, pos),
+		Name:        utils.RouteName(wellknown.HTTPRouteKind, obj.Namespace, obj.Name, r.Name),
+		ResourceUid: string(obj.UID),
 		// filled in later
 		ListenerKey: "",
 	}

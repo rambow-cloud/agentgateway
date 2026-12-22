@@ -204,3 +204,7 @@ GRANT EXECUTE ON FUNCTION agw_directory_resolve TO usage_reader;
 请求开始时调用 `agw_directory_resolve(current_schema(), 'east', 'uid-red', 'gateway.networking.k8s.io/v1', 'HTTPRoute', 'red', 'chat')`。成功返回归属及映射版本，未命中或查询不可用时按未解析处理，不回退到名称或上一个版本。历史请求保留当次结果。同步前发生的集群变动有传播延迟，清单不能作为授权依据。
 
 在 K8s UI 后端以 Secret 注入单独的 `AGW_MAPPING_URL`（inventory_writer 连接串）。要求已启用 OIDC、成本管理，`AGW_DIRECTORY_URL` 指向同一目录，`LOCAL_CLUSTER_NAME` 为唯一的稳定集群名。所有 UI 副本必须使用相同监听范围。首次运行和每 20 秒按 WATCH_NAMESPACES 读取 HTTPRoute 及控制平面维度 ConfigMap，仅登记未处于删除过程的 HTTPRoute。沿用原有 RBAC，无须添加集群写权限。一次扫描最长 15 秒，读取不全会放弃续租。范围切换时先停止旧副本，等租约到期后再启动新副本。撤除扩展时同时移除代理的查询配置。
+
+在启用 xDS PostgreSQL 计量的代理中，通过 Secret 注入 `AGW_DIRECTORY_LOOKUP_URL`（usage_reader 连接串），将 `AGW_DIRECTORY_CLUSTER` 设置为 UI 后端使用的 LOCAL_CLUSTER_NAME。两项同时留空时保持原有归属规则。启用时每次 AI 请求在原生预算准入后，按控制器通过内部 xDS 提供的最终 HTTPRoute UID 和完整名称查询一次。没有 UID、身份不匹配、超时（250 ms）或查不到归属时记为未分配。指定用户代表费用归属，不改变请求主体、标准维度和授权。MCP 不使用此查询。
+
+运行库的 `agw_usage_attributions` 用 event_id 关联 `agw_usage_events.id`。snapshot 保存本次查到的集群、UID 和归属（含维度与版本），assignment 为空表示未解析。按费用明细保护与保留快照。先升级控制器与计量代理，再开启归属查询，避免新旧代理混跑导致统计口径不一致。回滚到不支持归属的代理前停止入口流量，确认所有副本的 outbox 已完全投递，备份账本。代理不得使用目录所有者或清单写入凭据。
