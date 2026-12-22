@@ -168,7 +168,7 @@ func TestBudgetDelivery(t *testing.T) {
 	keys := admin.Resource(secrets).Namespace("team-a")
 	secret := &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "metadata": fields{"name": "llm-api-keys", "labels": fields{labelKey: "demo"}}, "type": "Opaque", "stringData": fields{
 		"alice": `{"key":"test-virtual-key","metadata":{"id":"alice","user":"alice","group":"platform"}}`,
-		"bob":   `{"key":"test-virtual-key-b","metadata":{"id":"bob","user":"bob","group":"sales"}}`,
+		"bob":   `{"key":"test-virtual-key-b","metadata":{"id":"bob","user":"bob","group":"sales","team":"current","custom":{"team":"old","department":"west"}}}`,
 	}}}
 	_, err = admin.Resource(secrets).Namespace("team-b").Create(ctx, secret.DeepCopy(), metav1.CreateOptions{})
 	check(t, err)
@@ -217,7 +217,7 @@ func TestBudgetDelivery(t *testing.T) {
 	revoked := waitAuth(0, 1)
 	secret.SetLabels(map[string]string{labelKey: "demo"})
 	delete(secret.Object["data"].(fields), "alice")
-	_, err = keys.Update(ctx, secret, metav1.UpdateOptions{})
+	secret, err = keys.Update(ctx, secret, metav1.UpdateOptions{})
 	check(t, err)
 	remaining := waitAuth(1, 1)
 	require.Equal(t, "bob", remaining.GetTraffic().GetApiKeyAuth().ApiKeys[0].Metadata.AsMap()["id"])
@@ -247,6 +247,12 @@ func TestBudgetDelivery(t *testing.T) {
 		check(t, json.Unmarshal(write("POST", "", 200).Body.Bytes(), &issued))
 		return issued.Key
 	}
+	// Update Bob in place before growing the set. Both following snapshots
+	// must carry migrated metadata and still accept his original credential.
+	original := change
+	change.ID, change.Metadata, change.IDs = "", nil, []string{"bob"}
+	write("PATCH", secret.GetResourceVersion(), 204)
+	change = original
 	alice := issue()
 	change.ID = "second"
 	change.Metadata = map[string]string{"user": "carol", "group": "finance"}
@@ -256,6 +262,11 @@ func TestBudgetDelivery(t *testing.T) {
 	for _, key := range added.GetTraffic().GetApiKeyAuth().ApiKeys {
 		meta := key.Metadata.AsMap()
 		users[meta["id"].(string)] = meta["user"]
+		if meta["id"] == "bob" {
+			require.Equal(t, "current", meta["team"])
+			require.Equal(t, "west", meta["department"])
+			require.Equal(t, "old", meta["custom"].(fields)["team"])
+		}
 		if meta["id"] == "second" {
 			require.Equal(t, "finance", meta["group"])
 		}

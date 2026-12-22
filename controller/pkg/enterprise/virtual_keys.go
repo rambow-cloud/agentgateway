@@ -1,6 +1,7 @@
 package enterprise
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,7 +26,8 @@ type keyChange struct {
 	Cluster   string            `json:"cluster"`
 	Namespace string            `json:"namespace"`
 	KeySet    string            `json:"keySet"`
-	ID        string            `json:"id"`
+	ID        string            `json:"id,omitempty"`
+	IDs       []string          `json:"ids,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
@@ -51,6 +53,44 @@ func reservedKeyField(field string) bool {
 		return true
 	}
 	return false
+}
+
+// Only explicit managers can introduce new top-level CEL attributes.
+func (a *API) managesMetadata(g grants, ns, user string) bool {
+	return user != "" && (!a.Identity.fine || g.permits(virtualKeys, "manage", map[string][]string{"namespace": {ns}, "user": {user}}))
+}
+
+func promoteCustom(meta fields) bool {
+	custom, _ := meta["custom"].(fields)
+	changed := false
+	for name, v := range custom {
+		if _, exists := meta[name]; exists || reservedKeyField(name) || name == "user" || name == "group" {
+			continue
+		}
+		meta[name] = v
+		changed = true
+	}
+	return changed
+}
+
+// Re-read the validated entry with UseNumber to preserve numeric custom values.
+func upgradeKey(text string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		return "", err
+	}
+	var record fields
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&record); err != nil {
+		return "", err
+	}
+	meta, _ := record["metadata"].(fields)
+	if !promoteCustom(meta) {
+		return text, nil
+	}
+	encoded, err := json.Marshal(record)
+	return base64.StdEncoding.EncodeToString(encoded), err
 }
 
 // Do not serialize the Secret, key material or untyped nested metadata to the UI.
@@ -80,8 +120,7 @@ func keyMetadata(o *object, id string, encoded any) (map[string]string, bool) {
 			out[field] = v
 		}
 	}
-	_, legacy := entry.Metadata["custom"].(fields)
-	return out, legacy
+	return out, promoteCustom(entry.Metadata)
 }
 
 func (a *API) listVirtualKeys(ctx context.Context, w http.ResponseWriter, g grants) {
@@ -104,10 +143,11 @@ func (a *API) listVirtualKeys(ctx context.Context, w http.ResponseWriter, g gran
 				if !a.permitsKey(g, "view", ns, meta["user"]) {
 					continue
 				}
+				editable := !a.DisableCostWrites && writableSet(o) && a.permitsKey(g, "manage", ns, meta["user"])
 				rows = append(rows, fields{
 					"namespace": ns, "keySet": o.GetName(), "id": id, "metadata": meta, "legacy": legacy,
 					"resourceVersion": o.GetResourceVersion(),
-					"editable":        !a.DisableCostWrites && writableSet(o) && a.permitsKey(g, "manage", ns, meta["user"]),
+					"editable":        editable, "upgradable": legacy && editable && a.managesMetadata(g, ns, meta["user"]),
 				})
 			}
 		}
@@ -135,7 +175,8 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 	create := r.Method == http.MethodPost
-	if !create && r.Method != http.MethodDelete {
+	upgrade := r.Method == http.MethodPatch
+	if !create && !upgrade && r.Method != http.MethodDelete {
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
@@ -144,10 +185,18 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 	var change keyChange
-	raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
+	limit := int64(16384)
+	if upgrade {
+		limit = 1 << 20
+	} // IDs for a full Secret, without the entries.
+	raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	issues, err := kjson.UnmarshalStrict(raw, &change)
 	ns, set, id := change.Namespace, change.KeySet, change.ID
-	if readErr != nil || err != nil || len(issues) != 0 || len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(set)) > 0 || len(validation.IsConfigMapKey(id)) > 0 {
+	validTarget := len(change.IDs) == 0 && len(validation.IsConfigMapKey(id)) == 0
+	if upgrade {
+		validTarget = id == "" && len(change.IDs) > 0 && len(change.Metadata) == 0
+	}
+	if readErr != nil || err != nil || len(issues) != 0 || len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(set)) > 0 || !validTarget {
 		http.Error(w, "Invalid namespace, key set or key ID", 400)
 		return
 	}
@@ -167,7 +216,7 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 				return
 			}
 		}
-		if a.Identity.fine && !g.permits(virtualKeys, "manage", map[string][]string{"namespace": {ns}, "user": {meta["user"]}}) {
+		if !a.managesMetadata(g, ns, meta["user"]) {
 			// A self-issued credential cannot assert arbitrary CEL authorization
 			// claims or borrow a cluster-wide role via another set's virtualKey.
 			actor := a.caller.actor
@@ -201,7 +250,40 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 	}
 	data, _ := o.Object["data"].(fields)
 	var key string
-	if create {
+	if upgrade {
+		if r.Header.Get("If-Match") != o.GetResourceVersion() {
+			conflict()
+			return
+		}
+		changed := false
+		seen := map[string]bool{}
+		for _, name := range change.IDs {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			current, legacy := keyMetadata(o, name, data[name])
+			user := current["user"]
+			if !a.managesMetadata(g, ns, user) || !a.permitsKey(g, "view", ns, user) {
+				deny()
+				return
+			}
+			if !legacy {
+				continue
+			}
+			next, err := upgradeKey(data[name].(string))
+			if err != nil {
+				conflict()
+				return
+			}
+			data[name] = next
+			changed = true
+		}
+		if !changed {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	} else if create {
 		if _, exists := data[id]; exists {
 			conflict()
 			return

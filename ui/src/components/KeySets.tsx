@@ -16,6 +16,7 @@ type KeyRow = {
 	id: string;
 	metadata: Record<string, string>;
 	legacy: boolean;
+	upgradable: boolean;
 	resourceVersion: string;
 	editable: boolean;
 };
@@ -113,6 +114,25 @@ function KeyListPage({
 	}, [canReveal, canDelete]);
 	const target = { actor: session.user, cluster: data.cluster };
 	const legacy = data.items.filter(row => row.legacy).length;
+	const upgrades = data.items.filter(row => row.upgradable);
+	async function upgrade() {
+		const sets = new Map<string, KeyRow[]>();
+		for (const row of upgrades) {
+			const name = row.namespace + '/' + row.keySet;
+			const entries = sets.get(name) ?? [];
+			entries.push(row);
+			sets.set(name, entries);
+		}
+		for (const rows of sets.values()) {
+			const { namespace, keySet, resourceVersion } = rows[0];
+			await requestText(endpoint, {
+				method: 'PATCH',
+				headers: { ...headers, 'If-Match': resourceVersion },
+				body: JSON.stringify({ ...target, namespace, keySet, ids: rows.map(row => row.id) })
+			});
+		}
+		return undefined;
+	}
 	const mayBind = !!session.permissions.roles;
 	const message = error && <StatusBanner state="bad" title={error} />;
 	function back() {
@@ -206,6 +226,7 @@ function KeyListPage({
 						{writable && (
 							<Button
 								type="primary"
+								disabled={busy}
 								icon={<Plus size={16} />}
 								onClick={() => {
 									setError('');
@@ -244,8 +265,18 @@ function KeyListPage({
 			{legacy > 0 && (
 				<StatusBanner
 					state="warn"
-					title={`${legacy} ${legacy === 1 ? 'key uses' : 'keys use'} an older format, so their custom fields don't reach traces or budgets. Contact an administrator.`}
-				/>
+					title={`${legacy} ${legacy === 1 ? 'key uses' : 'keys use'} an older format, so their custom fields don't reach traces or budgets.`}
+					action={
+						writable && upgrades.length > 0 ? (
+							<Button loading={busy} onClick={() => void mutate(upgrade)}>
+								{upgrades.length === 1 ? 'Update key' : 'Update keys'}
+							</Button>
+						) : undefined
+					}
+				>
+					{(!writable || upgrades.length < legacy) &&
+						'Contact an administrator to update keys you cannot manage.'}
+				</StatusBanner>
 			)}
 			<Input
 				allowClear
@@ -284,6 +315,7 @@ function KeyListPage({
 												type="text"
 												aria-label={`Delete ${row.id}`}
 												icon={<Trash2 size={15} />}
+												disabled={busy}
 												onClick={() => setRemove(row)}
 											/>
 										)

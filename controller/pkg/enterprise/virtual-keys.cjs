@@ -64,6 +64,24 @@ async function run() {
 			await expect(by("heading", "Virtual API Keys")).toBeVisible();
 			await expect(carol).toBeVisible();
 			await expect(dave).toHaveCount(mode === "self" ? 0 : 1);
+			const legacy = page.getByText(/2 keys use an older format/);
+			if (mode === "reader") {
+				await expect(legacy).toBeVisible();
+				await expect(page.getByText(/Contact an administrator/)).toBeVisible();
+				await expect(button("Update keys")).toHaveCount(0);
+			}
+			if (mode === "kubernetes") {
+				await expect(legacy).toBeVisible();
+				await snap("legacy");
+				await button("Update keys").click();
+				await expect(legacy).toHaveCount(0);
+				await field("Search virtual keys").fill("carol-team");
+				await expect(carol).toBeVisible();
+				await expect(dave).toHaveCount(0);
+				await snap("upgraded");
+				await field("Search virtual keys").fill("");
+			}
+
 			await snap("list");
 			if (mode === "reader") {
 				await expect(create).toHaveCount(0);
