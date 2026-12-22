@@ -96,6 +96,29 @@ async function run() {
 			await expect(cell("12.0 ms")).toBeVisible();
 			await expect(page.locator(".route-metrics .recharts-surface")).toHaveCount(3);
 			await snap("gateway-trends");
+			const plot = page.locator(".route-metrics .recharts-surface").first();
+			const points = plot.locator(".recharts-area-dot");
+			const count = await points.count();
+			const box = await plot.boundingBox();
+			const move = (x) => page.mouse.move(box.x + x * box.width, box.y + 60, { steps: 8 });
+			const zoom = async (from, to) => {
+				await move(from);
+				await page.mouse.down();
+				await move(to);
+				await page.mouse.up();
+			};
+			await zoom(0.86, 0.56);
+			await expect(button("Reset zoom")).toBeVisible();
+			await expect.poll(() => points.count()).toBeLessThan(count);
+			expect(await points.count()).toBeGreaterThan(1);
+			await expect(totals).toContainText("99");
+			await snap("gateway-zoom");
+			await plot.dblclick();
+			await expect(button("Reset zoom")).toHaveCount(0);
+			await expect(points).toHaveCount(count);
+			await zoom(0.53, 0.84);
+			await button("Reset zoom").click();
+			await expect(points).toHaveCount(count);
 		} else {
 			await expect(page.locator(".route-metrics")).toHaveCount(0);
 			await snap("gateway-no-telemetry");

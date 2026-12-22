@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Button } from 'antd';
 import { AlignLeft, BarChart2, Clock, RefreshCw, Route, TriangleAlert } from 'lucide-react';
+import { useState } from 'react';
 import {
 	Area,
 	AreaChart,
 	CartesianGrid,
+	ReferenceArea,
 	ResponsiveContainer,
 	Tooltip,
 	XAxis,
@@ -85,14 +87,6 @@ export function RouteMetrics({
 	const { enabled, stats, metrics, gateway, names } = query;
 	if (!enabled) return query.limitReason && <small>{query.limitReason}</small>;
 	const data = metrics?.data[gateway ? 'total' : names[0]];
-	const { from = 0, to = 0 } = metrics ?? {};
-	// Preserve the query window and leave gaps between nonadjacent samples.
-	const step = Math.max(1, Math.ceil((to - from) / 30));
-	const points = new Map(data?.series?.map(p => [p.at, p]));
-	const timeline = Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => {
-		const at = from + i * step;
-		return points.get(at) ?? { at };
-	});
 	const errorRate = [
 		TriangleAlert,
 		'Error Rate',
@@ -134,53 +128,14 @@ export function RouteMetrics({
 					</Panel>
 				))}
 			</div>
-			{data?.series?.length ? (
-				<div className="route-metrics">
-					{charts.map(([field, title, color]) => (
-						<Panel key={field}>
-							<strong>{title}</strong>
-							<ResponsiveContainer width="100%" height={180}>
-								<AreaChart data={timeline} margin={{ top: 14, right: 12 }}>
-									<CartesianGrid vertical={false} strokeOpacity={0.2} />
-									<YAxis
-										width={50}
-										tickLine={false}
-										axisLine={false}
-										fontSize={11}
-										allowDecimals={field === 'p95Ms'}
-										unit={field === 'p95Ms' ? 'ms' : ''}
-									/>
-									<XAxis
-										dataKey="at"
-										type="number"
-										domain={[from, to]}
-										tickFormatter={v =>
-											to - from > 86400000
-												? new Date(v).toLocaleDateString()
-												: new Date(v).toLocaleTimeString()
-										}
-										minTickGap={36}
-										fontSize={11}
-									/>
-									<Tooltip
-										labelFormatter={v => new Date(Number(v)).toLocaleString()}
-										contentStyle={{ background: 'var(--surface)' }}
-									/>
-									<Area
-										name={title}
-										dataKey={field}
-										unit={field === 'p95Ms' ? ' ms' : undefined}
-										stroke={color}
-										fill={color}
-										fillOpacity={0.08}
-										dot={{ r: 1.6 }}
-										isAnimationActive={false}
-									/>
-								</AreaChart>
-							</ResponsiveContainer>
-						</Panel>
-					))}
-				</div>
+			{metrics && data?.series?.length ? (
+				<Trends
+					key={`${metrics.from}-${metrics.to}`}
+					from={metrics.from}
+					to={metrics.to}
+					series={data.series}
+					zoomable={!!gateway}
+				/>
 			) : null}
 			<small>
 				{stats.isError
@@ -193,6 +148,115 @@ export function RouteMetrics({
 							? 'Loading route statistics…'
 							: 'No route statistics available.'}
 			</small>
+		</>
+	);
+}
+
+type Bounds = [number, number];
+
+function Trends({
+	from,
+	to,
+	series,
+	zoomable
+}: {
+	from: number;
+	to: number;
+	series: NonNullable<Stats[string]['series']>;
+	zoomable: boolean;
+}) {
+	const [drag, setDrag] = useState<Bounds>();
+	const [zoom, setZoom] = useState<Bounds>();
+	// Preserve the query window and leave gaps between nonadjacent samples.
+	const step = Math.max(1, Math.ceil((to - from) / 30));
+	const points = new Map(series.map(p => [p.at, p]));
+	const timeline = Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => {
+		const at = from + i * step;
+		return points.get(at) ?? { at };
+	});
+
+	const visible = zoom ? timeline.filter(p => p.at >= zoom[0] && p.at <= zoom[1]) : timeline;
+	return (
+		<>
+			<div className="route-metrics">
+				{charts.map(([field, title, color]) => (
+					<Panel key={field}>
+						<strong>{title}</strong>
+						<ResponsiveContainer width="100%" height={180}>
+							<AreaChart
+								data={visible}
+								margin={{ top: 14, right: 12 }}
+								style={zoomable ? { cursor: 'crosshair', userSelect: 'none' } : undefined}
+								onMouseDown={({ activeLabel }, event) => {
+									if (zoomable && event.button === 0 && typeof activeLabel === 'number')
+										setDrag([activeLabel, activeLabel]);
+								}}
+								onMouseMove={({ activeLabel }) => {
+									if (drag && typeof activeLabel === 'number') setDrag([drag[0], activeLabel]);
+								}}
+								onMouseUp={() => {
+									if (drag && drag[0] !== drag[1]) setZoom([Math.min(...drag), Math.max(...drag)]);
+									setDrag(undefined);
+								}}
+								onMouseLeave={() => setDrag(undefined)}
+								onDoubleClick={() => setZoom(undefined)}
+							>
+								{drag && (
+									<ReferenceArea
+										x1={Math.min(...drag)}
+										x2={Math.max(...drag)}
+										fill={color}
+										fillOpacity={0.2}
+									/>
+								)}
+								<CartesianGrid vertical={false} strokeOpacity={0.2} />
+								<YAxis
+									width={50}
+									tickLine={false}
+									axisLine={false}
+									fontSize={11}
+									allowDecimals={field === 'p95Ms'}
+									unit={field === 'p95Ms' ? 'ms' : ''}
+								/>
+								<XAxis
+									dataKey="at"
+									type="number"
+									domain={zoom ?? [from, to]}
+									tickFormatter={v =>
+										(zoom ? zoom[1] - zoom[0] : to - from) > 86400000
+											? new Date(v).toLocaleDateString()
+											: new Date(v).toLocaleTimeString()
+									}
+									minTickGap={36}
+									fontSize={11}
+								/>
+								<Tooltip
+									labelFormatter={v => new Date(Number(v)).toLocaleString()}
+									contentStyle={{ background: 'var(--surface)' }}
+								/>
+								<Area
+									name={title}
+									dataKey={field}
+									unit={field === 'p95Ms' ? ' ms' : undefined}
+									stroke={color}
+									fill={color}
+									fillOpacity={0.08}
+									dot={{ r: 1.6 }}
+									isAnimationActive={false}
+								/>
+							</AreaChart>
+						</ResponsiveContainer>
+					</Panel>
+				))}
+			</div>
+			{zoom && (
+				<div className="key-toolbar">
+					<small>Charts zoomed. Totals cover the selected period.</small>
+					<Button size="small" onClick={() => setZoom(undefined)}>
+						Reset zoom
+					</Button>
+				</div>
+			)}
 		</>
 	);
 }
