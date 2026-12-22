@@ -35,6 +35,12 @@ async function run() {
 			await page.goto(origin + "/ui/llm/costs");
 			const row = (name) => page.getByRole("row").filter({ hasText: name });
 			const action = page.getByRole("button", { name: "Scope actions" });
+			const link = (name) => page.getByRole("link", { name, exact: true });
+			await expect(link("Cost Management")).toBeVisible();
+			await expect(link("Dimensions")).toHaveCount(user === "operator" ? 1 : 0);
+			await expect(link("Virtual Keys")).toBeVisible();
+			await expect(row("personal")).toBeVisible();
+			await snap("budgets");
 			await row("personal").click();
 			await expect(
 				page.getByText("Used 110 tokens · Remaining 0 tokens"),
@@ -76,6 +82,16 @@ async function run() {
 				await expect(page.locator(".budget-details")).toHaveCount(0);
 				await snap("revoked");
 			}
+			await link("Virtual Keys").click();
+			await expect(
+				page.getByRole("heading", { name: "No API keys", exact: true }),
+			).toBeVisible();
+			const createKey = page.getByRole("button", {
+				name: /^New (global )?key$/i,
+			});
+			if (user === "reader") await expect(createKey).toHaveCount(0);
+			else await expect(createKey).toBeEnabled();
+			await snap("keys");
 			expect(errors).toEqual([]);
 			await page.close();
 		}
