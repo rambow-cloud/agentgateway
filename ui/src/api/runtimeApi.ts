@@ -70,6 +70,7 @@ export interface RuntimeInfo {
 			};
 			budgetDatabase?: boolean;
 			playground?: boolean;
+			connectors?: boolean;
 			playgroundRoutes?: boolean;
 			configuration?: boolean;
 		};

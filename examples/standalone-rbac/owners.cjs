@@ -97,6 +97,17 @@ async function run() {
 				await expect(project).toHaveCount(0);
 				await expect(client).toBeVisible();
 			}
+			if (user === "alice") {
+				await page.setViewportSize({ width: 1440, height: 900 });
+				await page.goto(origin + "/ui/connectors");
+				await expect(
+					page.getByText("Connectors are not enabled"),
+				).toBeVisible();
+				await expect(
+					page.getByRole("link", { name: "Connectors", exact: true }),
+				).toHaveCount(0);
+				await snap("connectors-off");
+			}
 			await expect(errors).toEqual([]);
 			await page.close();
 		}

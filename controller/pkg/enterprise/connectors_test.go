@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -123,5 +125,45 @@ func TestConnectorAPI(t *testing.T) {
 	check("DELETE", "grants/"+grant, alice, 204)
 	if check("GET", "grants", "", 200) != "[]" || check("GET", "grants", bob, 200) == "[]" {
 		t.Fatal("cross-user revocation")
+	}
+}
+
+func TestConnectorBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		t.Skip("requires UI and Playwright")
+	}
+	p, id := testIdentity(t)
+	api := API{Identity: id, Operator: Operator{Namespace: "red"}}
+	token := p.sign(nil)
+	off := bearerUI(t, api, token)
+	// The browser uses a signed test identity and the real UI service. Only
+	// Identity Service is replaced here, using targets from the public guide.
+	issuer, on := testIdentity(t)
+	api.Identity = on
+	on.connectors = &connectorService{host: "identity.shared.svc:7778", transport: rateTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/connectors/v1/targets":
+			var rows []fields
+			for _, item := range [][3]string{{"GitHub", "dev-tools", "github"}, {"Jira", "dev-tools", "jira"}, {"Petstore", "petstore", "pets"}, {"Wiki", "wiki-mcp", "pages"}, {"Wiki", "wiki-mcp", "search"}} {
+				rows = append(rows, fields{
+					"audience":  "solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/ai-platform/" + item[1] + "/" + item[2],
+					"connector": fields{"displayName": item[0]},
+					"target":    fields{"namespace": "ai-platform", "name": item[1], "kind": "EnterpriseAgentgatewayBackend", "section": item[2]},
+					"grant":     fields{"status": "unauthorized"},
+				})
+			}
+			respond(w, rows)
+		case "/connectors/v1/grants":
+			io.WriteString(w, "[]")
+		default:
+			w.WriteHeader(404)
+		}
+		return w.Result(), nil
+	})}
+	origin := bearerUI(t, api, issuer.sign(nil))
+	cmd := exec.CommandContext(t.Context(), "node", "connectors.cjs", off, origin)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }

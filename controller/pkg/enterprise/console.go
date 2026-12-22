@@ -77,7 +77,8 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 		"gatewayMode": "managed", "configStoreMode": "readOnly",
 		"governance": governance,
 		"features": fields{
-			"telemetry": false, "costManagement": a.CostManagement,
+			"connectors": a.Identity != nil && a.Identity.connectors != nil,
+			"telemetry":  false, "costManagement": a.CostManagement,
 			"dimensions":           a.CostManagement && a.Identity != nil && a.caller.coarse(true, false) != nil,
 			"costManagementWrites": a.CostManagement && !a.DisableCostWrites,
 			"catalog":              false, "configuration": false,

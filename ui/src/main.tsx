@@ -19,6 +19,7 @@ import { AccountingPage } from '@/pages/Accounting';
 import { AuditPage } from '@/pages/Audit';
 import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
+import { ConnectorsPage } from '@/pages/Connectors';
 import { CostsPage } from '@/pages/Costs';
 import { DimensionsPage } from '@/pages/Dimensions';
 import { FleetPage } from '@/pages/Fleet';
@@ -144,6 +145,12 @@ const providersRoute = createRoute({
 						: ''
 		});
 	}
+});
+
+const connectorsRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/connectors',
+	component: ConnectorsPage
 });
 
 const logsRoute = createRoute({
@@ -364,6 +371,7 @@ const router = createRouter({
 			costsRoute,
 			dimensionsRoute,
 			logsRoute,
+			connectorsRoute,
 			analyticsRoute,
 			legacyKeysRoute,
 			directoryRoute,

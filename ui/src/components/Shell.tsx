@@ -18,6 +18,7 @@ import {
 	Moon,
 	Network,
 	Play,
+	Plug,
 	Route,
 	ScrollText,
 	ShieldCheck,
@@ -324,6 +325,7 @@ function navigationGroups(
 				label: 'Tracing',
 				icon: ScrollText
 			},
+		!dumpMode && features?.connectors && { to: '/connectors', label: 'Connectors', icon: Plug },
 		!dumpMode &&
 			features?.costManagement !== false &&
 			(!grants || !!grants.budgets || !!grants['llm.budget']) && {
