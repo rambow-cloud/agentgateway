@@ -3541,11 +3541,12 @@ async fn convert(
 		.cloned()
 		.map(serde_json::from_value)
 		.transpose()?;
-	let raw_attributes = local_runtime_config
+	let attributes = local_runtime_config
 		.as_ref()
 		.as_ref()
 		.and_then(|config| config.get("standardAttributes"))
-		.filter(|value| !value.is_null())
+		.filter(|value| !value.is_null());
+	let raw_attributes = attributes
 		.cloned()
 		.map(serde_json::from_value::<crate::RawStandardAttributes>)
 		.transpose()?;
@@ -3594,6 +3595,13 @@ async fn convert(
 		&gateway_refs,
 	);
 	runtime_config.client_setup = client_setup;
+	// Compare the effective file with the applied revision without exposing CEL or credentials.
+	if let Some(map) = attributes.and_then(|value| value.as_object()) {
+		let sorted = map.iter().collect::<std::collections::BTreeMap<_, _>>();
+		runtime_config.standard_attributes_revision = Some(hex::encode(crate::crypto::digest::sha256(
+			&serde_json::to_vec(&sorted)?,
+		)));
+	}
 	if let Some(rbac) = rbac {
 		if config.rbac.is_some() {
 			bail!("choose either top-level rbac or legacy config.rbac")

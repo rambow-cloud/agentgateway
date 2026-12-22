@@ -13,6 +13,8 @@ use crate::ui::client_setup::ClientSetup;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeConfigInfo {
 	#[serde(skip)]
+	pub(crate) standard_attributes_revision: Option<String>,
+	#[serde(skip)]
 	pub(crate) management: Option<std::sync::Arc<crate::ui::management::Rules>>,
 	pub(crate) llm: bool,
 	mcp: bool,
@@ -97,6 +99,7 @@ impl RuntimeConfigInfo {
 		Self {
 			client_setup: None,
 			management: None,
+			standard_attributes_revision: None,
 			llm: llm.is_some(),
 			mcp: mcp.is_some(),
 			ui: ui.is_some(),

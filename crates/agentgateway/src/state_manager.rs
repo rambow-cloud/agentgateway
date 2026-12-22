@@ -300,13 +300,6 @@ impl LocalClient {
 			.model_catalog
 			.unwrap_or_else(|| self.config.model_catalog.sources.clone());
 		self.model_catalog.replace_sources(model_catalog).await?;
-		self
-			.config
-			.logging
-			.standard_attributes
-			.store(config.standard_attributes);
-		self.config.logging.session.store(config.session_attribute);
-		info!("loaded config from {:?}", self.cfg);
 
 		// Sync binds first, but always run discovery sync even when a new bind cannot open.
 		// Propagating bind errors before discovery sync would skip workload/service state.
@@ -330,6 +323,14 @@ impl LocalClient {
 			.config
 			.budget_policy
 			.apply_registration(config.budget_registration)?;
+		// Publish identity expressions only after every fallible reload step.
+		self
+			.config
+			.logging
+			.standard_attributes
+			.store(config.standard_attributes);
+		self.config.logging.session.store(config.session_attribute);
+		info!("loaded config from {:?}", self.cfg);
 		self
 			.config
 			.config_reload_status
@@ -761,6 +762,33 @@ frontendPolicies:
 				.reload_config(PreviousState::default())
 				.await
 				.is_err()
+		);
+		// Valid CEL can also be rejected later, while opening the listener.
+		let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = occupied.local_addr().unwrap().port();
+		let blocked = format!(
+			"{}\ngateways:\n  test:\n    port: {port}\n    bindAddress: 127.0.0.1\nroutes:\n- name: test\n  gateways: test\n  backends: [{{host: example.org:443}}]\n",
+			local_config("blocked")
+		);
+		fs_err::tokio::write(&path, blocked).await.unwrap();
+		let result = local_client.reload_config(PreviousState::default()).await;
+		assert!(
+			result
+				.err()
+				.unwrap()
+				.to_string()
+				.contains("failed to start bind listener")
+		);
+		let applied = config.config_reload_status.state.read().unwrap();
+		let expected = hex::encode(crate::crypto::digest::sha256(br#"{"user":"\"third\""}"#));
+		assert_eq!(
+			applied
+				.config
+				.as_ref()
+				.unwrap()
+				.standard_attributes_revision
+				.as_ref(),
+			Some(&expected)
 		);
 		let retained = config.logging.standard_attributes.load_full();
 		let expression = retained

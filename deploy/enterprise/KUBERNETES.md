@@ -295,6 +295,17 @@ kubectl -n "$NS" get cm ingress -o go-template='{{index .data "config.yaml"}}' |
 
 使用本仓库构建的控制器和代理。列表会整段替换，因此示例保留 virtualKey。控制器将表达式合入每个托管网关的 config.yaml。网关参数 `spec.rawConfig.config.standardAttributes.user: jwt.email` 仅覆盖 user。单独修改系统维度不改变 Pod 模板校验和，等待 kubelet 刷新挂载文件，代理会重新解析。同一 ConfigMap 更新时，语法错误会记录诊断并保留进程内上次有效的维度。冷启动或删除重建时，若存在维度配置但从未读取到有效版本，会暂停下发并报告 DeploymentFailed，修复后恢复。检查网关配置并验证实际流量后再启用依赖新字段的策略。分离安装时 Helm 不负责删除单独应用的清单。
 
+要核对各副本生效的表达式，先记录源 ConfigMap 的版本，再比较网关渲染结果和每个代理最近一次成功加载的摘要。两个 ConfigMap 的 resourceVersion 各自独立。以下操作需要 Python 3、PyYAML 和 jq。在单独终端运行 `kubectl -n "$NS" port-forward pod/"$POD" 15000:15000`，管理端口仅供本机使用，不要公开或保存完整配置转储。
+
+```bash
+kubectl -n agw-system get cm agentgateway-enterprise-budget-dimensions -o jsonpath='{.metadata.resourceVersion}{"\n"}'
+applied=$(curl -fsS http://127.0.0.1:15000/config_dump | jq -er .standardAttributesRevision) &&
+  kubectl -n "$NS" get cm ingress -o json |
+  python3 deploy/enterprise/contracts/attributes.py --applied "$applied"
+```
+
+摘要使用按键排序的紧凑 UTF-8 JSON 对象 `config.standardAttributes` 计算 SHA-256。工具还原控制器转义的 `$$`，遇到自定义环境变量引用会退出。未配置该对象时代理不报告摘要。若持续不匹配，依次检查网关参数覆盖、挂载刷新和对应 Pod 的重载错误。摘要一致只确认该映射已加载，不能证明请求提供了所需声明。
+
 Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costCenter: jwt.costCenter`，详见[官方标准属性](https://docs.solo.io/agentgateway/standalone/latest/documentation/configuration/security/authorization/role-based/about/)。它有自己的默认身份解析顺序。
 
 ## 安装多条目预算 CRD

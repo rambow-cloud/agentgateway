@@ -102,6 +102,8 @@ pub struct AdminService {
 #[derive(serde::Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigDump {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	standard_attributes_revision: Option<String>,
 	#[serde(flatten)]
 	stores: crate::store::Stores,
 	version: BuildInfo,
@@ -541,6 +543,15 @@ async fn handle_config_dump(
 	AxumState(state): AxumState<Arc<AdminState>>,
 ) -> Result<Response, AdminError> {
 	let dump = ConfigDump {
+		standard_attributes_revision: state
+			.config
+			.config_reload_status
+			.state
+			.read()
+			.unwrap()
+			.config
+			.as_ref()
+			.and_then(|s| s.standard_attributes_revision.clone()),
 		stores: state.stores.clone(),
 		version: BuildInfo::new(),
 		config: state.config.clone(),
