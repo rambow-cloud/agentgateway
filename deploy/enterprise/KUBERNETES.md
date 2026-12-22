@@ -340,6 +340,8 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A -o 
 
 [创建预算](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/#solo-ui)前，OIDC 控制台可用 GET `/api/config/budget-namespaces` 查询可选空间。在启用 costManagement 和 costManagementWrites 时，UI 账户仅按 watchNamespaces 中的名称 get Namespace（含控制器和发布空间）。监听全集群时才授予 list。返回的 covered 表示监听范围内有策略在当前代已挂载并通过 Same、Selector 或 All 发现该空间。外部空间的策略不可见，需将策略所在空间也纳入监听范围。partial 表示查询不完整。该接口不返回标签、网关或策略内容。命名空间候选只检查管理授权中的空间条件，保存时还会按条目名称、主体和当前授权重新校验。
 
+[官方说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/dashboard/)规定每日参考汇率及美元存储，未指定服务商。本实现选用[欧洲央行日汇率](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml)。OIDC 控制台启用 costManagement 后，用户请求 `GET /api/costs/reference-rates` 时后端按需访问该固定 HTTPS 地址。只发送公共文件请求，不转发登录信息或预算数据。每个进程缓存成功结果一小时，失败后等待一分钟再取。七天以上的报价会被拒绝。集群禁止公网访问时可继续使用美元和 Tokens。请按本地策略决定是否允许 UI 后端访问 www.ecb.europa.eu 的 443 端口。
+
 ## 通过管理 API 维护预算维度
 
 开启 OIDC 和 `ui.features.costManagement`。如果 UI 与控制面部署在不同的空间，将 `ui.controller.namespace` 设置为控制面所在的空间，并确认其中存在 `agentgateway-enterprise-budget-dimensions` ConfigMap。UI 服务账号仅对这个维度 ConfigMap 获得 get 权限，打开 `ui.features.costManagementWrites` 时额外授予 update。应用按[全局角色](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)控制访问。
