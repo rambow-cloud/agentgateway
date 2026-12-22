@@ -180,6 +180,26 @@ export function relatedRows(
 	);
 }
 
+export function mcpRouteId(route: ConfigResource, backend: ConfigResource) {
+	if (
+		!route.mcpPath ||
+		!route.uid ||
+		!route.resourceVersion ||
+		!backend.uid ||
+		!backend.resourceVersion ||
+		backend.resourceKind !== 'EnterpriseAgentgatewayBackend' ||
+		(backend.value as { type?: string }).type !== 'entMcp'
+	)
+		return;
+	const entries = rules(route);
+	if (
+		entries.length === 1 &&
+		entries[0].destinations.length === 1 &&
+		entries[0].matches.length === 1 &&
+		destinationRoutes(backend, [route]).length
+	)
+		return [route.uid, route.resourceVersion, backend.uid, backend.resourceVersion].join(':');
+}
 export function destinationRoutes(destination: ConfigResource, routes: ConfigResource[]) {
 	if (destination.source !== 'managed') {
 		if (destination.resourceKind !== 'Backend') return [];

@@ -1,0 +1,59 @@
+.managed-mcp h2,
+.managed-mcp h3 {
+	margin: 0;
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	overflow-wrap: anywhere;
+}
+.managed-mcp .panel {
+	border-radius: 16px;
+	min-width: 0;
+}
+.managed-mcp .ant-btn,
+.managed-mcp .ant-tag,
+.managed-mcp .ant-input-affix-wrapper {
+	border-radius: 22px;
+}
+.managed-mcp .ant-btn-primary {
+	background: linear-gradient(
+		100deg,
+		var(--accent),
+		color-mix(in srgb, var(--accent) 58%, var(--surface))
+	);
+}
+.managed-tools {
+	display: grid;
+	grid-template-columns: minmax(200px, 24%) minmax(0, 1fr);
+	gap: 16px;
+	min-height: 52vh;
+}
+.managed-tools button[aria-pressed] {
+	display: grid;
+	gap: 5px;
+	width: 100%;
+	background: none;
+	color: inherit;
+	border: 0;
+	border-top: 1px solid var(--line);
+	padding: 15px 6px;
+	text-align: left;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+.managed-tools button[aria-pressed='true'],
+.managed-tools button[aria-pressed]:hover {
+	background: var(--bg);
+}
+.managed-tools h3 {
+	padding-bottom: 12px;
+}
+.managed-tools small,
+.managed-tools .page-stack > span {
+	color: var(--muted);
+}
+@media (max-width: 760px) {
+	.managed-tools {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

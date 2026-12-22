@@ -1,17 +1,26 @@
-import { Button, Checkbox, Input, InputNumber, Tag } from 'antd';
+import { Button, Checkbox, Input, InputNumber, Modal, Select, Space, Tag } from 'antd';
 import {
+	ArrowLeft,
 	Cable,
 	CheckCircle2,
 	ChevronDown,
+	Download,
 	KeyRound,
 	Play,
 	RotateCcw,
 	Server,
+	Settings,
 	TextCursorInput,
-	UserRound
+	UserRound,
+	Wrench
 } from 'lucide-react';
-import { type KeyboardEvent, useEffect, useState } from 'react';
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 
+import { apiBase } from '@/api/base';
+import { CopyButton } from '@/components/CopyButton';
+import { SecretInput } from '@/components/SecretInput';
+import { downloadText } from '@/download';
+import '@/pages/ManagedMcp.css';
 import { type McpAuth, sendMcpJsonRpc } from '@/api/playgroundApi';
 import { EnumSelector } from '@/components/EnumSelector';
 import { MiniMonacoEditor } from '@/components/MiniMonacoEditor';
@@ -38,7 +47,14 @@ import {
 	useStoredStringState,
 	useUpsertPolicyResource
 } from '@/hooks';
-import { extractMcpTools, mcpEndpointLabel, nextRpcId, sendInitializedNotification } from '@/mcp';
+import {
+	extractMcpTools,
+	initializeMcpSession,
+	type McpTool,
+	mcpEndpointLabel,
+	nextRpcId,
+	sendInitializedNotification
+} from '@/mcp';
 
 type JsonSchema = {
 	type?: string | string[];
@@ -581,12 +597,12 @@ function ToolArgumentsForm(props: {
 						<FieldGroup label={label} key={name}>
 							<EnumSelector
 								ariaLabel={name}
-								value={value === undefined ? String(property.enum[0] ?? '') : String(value)}
+								value={JSON.stringify(value === undefined ? property.enum[0] : value)}
 								options={property.enum.map(option => ({
-									value: String(option),
+									value: JSON.stringify(option),
 									label: String(option)
 								}))}
-								onChange={next => props.onChange({ ...props.values, [name]: next })}
+								onChange={next => props.onChange({ ...props.values, [name]: JSON.parse(next) })}
 							/>
 							{property.description ? <small>{property.description}</small> : null}
 						</FieldGroup>
@@ -632,11 +648,11 @@ function ToolArgumentsForm(props: {
 						<FieldGroup label={label} hint={property.description} key={name}>
 							<MiniMonacoEditor
 								language="json"
-								value={value === undefined ? '' : JSON.stringify(value, null, 2)}
+								value={typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
 								onChange={next =>
 									props.onChange({
 										...props.values,
-										[name]: parseJsonDraft(next)
+										[name]: next
 									})
 								}
 								onSubmit={props.onSubmit}
@@ -690,7 +706,7 @@ function defaultArgumentsFromSchema(schema: unknown) {
 			continue;
 		}
 		if (property.enum?.length) {
-			values[name] = String(property.enum[0]);
+			values[name] = property.enum[0];
 			continue;
 		}
 		const type = schemaType(property);
@@ -708,16 +724,17 @@ function argumentsFromForm(schema: unknown, values: Record<string, unknown>) {
 	for (const [name, property] of Object.entries(schema.properties ?? {})) {
 		const value = values[name];
 		const type = schemaType(property);
-		if (value === '' || value === undefined) continue;
-		if (
-			(type === 'number' || type === 'integer') &&
-			typeof value === 'number' &&
-			Number.isFinite(value)
-		) {
+		if (value === undefined || (value === '' && !property.enum?.includes(''))) continue;
+		if (type === 'object' || type === 'array') {
+			const parsed = typeof value === 'string' ? parseJsonDraft(value) : value;
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== (type === 'array'))
+				throw Error(`Enter a JSON ${type} for ${name}.`);
+			next[name] = parsed;
+		} else if (
+			(type !== 'integer' && type !== 'number') ||
+			(typeof value === 'number' && Number.isFinite(value))
+		)
 			next[name] = value;
-		} else if (type !== 'number' && type !== 'integer') {
-			next[name] = value;
-		}
 	}
 	return next;
 }
@@ -834,4 +851,256 @@ function ContentBlock(props: { block: unknown }) {
 
 function responsePayload(body: unknown) {
 	return Array.isArray(body) ? body[0] : body;
+}
+
+// Tool descriptions and form fields are supplied by an external server.
+function validToolForm(tool: McpTool) {
+	const schema = tool.inputSchema as JsonSchema | undefined;
+	return (
+		(!tool.description || typeof tool.description === 'string') &&
+		schema?.type === 'object' &&
+		(!schema.required ||
+			(Array.isArray(schema.required) && schema.required.every(k => typeof k === 'string'))) &&
+		Object.values(schema.properties ?? {}).every(
+			p =>
+				p &&
+				typeof p === 'object' &&
+				(!p.description || typeof p.description === 'string') &&
+				(!p.enum || Array.isArray(p.enum))
+		)
+	);
+}
+
+export function ManagedMcpPlayground({
+	route,
+	switchRoute
+}: {
+	route: { name: string; gateway?: string; port?: number; query: string };
+	switchRoute: () => void;
+}) {
+	const [token, setToken] = useState('');
+	const [session, setSession] = useState<{ id: string; tools: McpTool[] }>();
+	const [tool, select] = useState<McpTool>();
+	const [values, setValues] = useState<Record<string, unknown>>({});
+	const [schema, showSchema] = useState(false);
+	const [result, setResult] = useState<{
+		isError?: boolean;
+		content?: unknown;
+		structuredContent?: unknown;
+	}>();
+	const [error, setError] = useState('');
+	const [busy, setBusy] = useState(false);
+	const pending = useRef<AbortController | null>(null);
+	useEffect(() => () => pending.current?.abort(), []);
+	function choose(next?: McpTool) {
+		select(next);
+		setValues(defaultArgumentsFromSchema(next?.inputSchema));
+		setResult(undefined);
+		setError('');
+	}
+	async function submit() {
+		if (pending.current) return;
+		const controller = new AbortController();
+		pending.current = controller;
+		const auth = { bearerToken: token, routeQuery: route.query };
+		const request = { baseUrl: apiBase, auth, signal: controller.signal };
+		setBusy(true);
+		setError('');
+		setResult(undefined);
+		try {
+			if (!session) {
+				const id = await initializeMcpSession(
+					apiBase,
+					'agentgateway-playground',
+					'',
+					auth,
+					controller.signal
+				);
+				const response = await sendMcpJsonRpc({
+					...request,
+					sessionId: id,
+					body: { jsonrpc: '2.0', id: nextRpcId(), method: 'tools/list', params: {} }
+				});
+				const tools = extractMcpTools(response.body);
+				if (tools.some(t => !validToolForm(t))) throw Error('Invalid MCP tool definition.');
+				setSession({ id, tools });
+			} else if (tool) {
+				const args = argumentsFromForm(tool.inputSchema, values);
+				const required = (tool.inputSchema as JsonSchema | undefined)?.required ?? [];
+				if (required.some(k => !Object.hasOwn(args, k)))
+					throw Error('Provide all required parameters.');
+				const response = await sendMcpJsonRpc({
+					...request,
+					sessionId: session.id,
+					body: {
+						jsonrpc: '2.0',
+						id: nextRpcId(),
+						method: 'tools/call',
+						params: { name: tool.name, arguments: args }
+					}
+				});
+				setResult((response.body as { result: typeof result }).result);
+			}
+		} catch (e) {
+			setError(e instanceof Error ? e.message : 'MCP request failed.');
+		} finally {
+			pending.current = null;
+			setBusy(false);
+		}
+	}
+	const response = result?.structuredContent ?? result?.content ?? result;
+	const json = JSON.stringify(response, null, 2);
+	return (
+		<div className="page-stack managed-mcp">
+			<div>Playground　/　Details</div>
+			<Space wrap>
+				<Button
+					aria-label="Back to routes"
+					shape="circle"
+					icon={<ArrowLeft size={16} />}
+					onClick={switchRoute}
+				/>
+				<h2>{route.name}</h2>
+				<Tag color={session ? 'success' : 'error'}>{session ? 'Connected' : 'Disconnected'}</Tag>
+				{route.gateway && <Tag>Gateway: {route.gateway}</Tag>}
+				{route.port && <Tag>Port: {route.port}</Tag>}
+				<Tag>1 destination</Tag>
+				<Tag>MCP</Tag>
+			</Space>
+			<Space style={{ alignSelf: 'flex-end' }}>
+				{session && (
+					<Button
+						disabled={busy}
+						icon={<Settings size={16} />}
+						onClick={() => {
+							setSession(undefined);
+							choose();
+						}}
+					>
+						Connection Settings
+					</Button>
+				)}
+				<Button onClick={switchRoute}>Switch Route</Button>
+			</Space>
+			{error && (
+				<StatusBanner state="bad" title="MCP request failed">
+					{error}
+				</StatusBanner>
+			)}
+			{!session ? (
+				<Panel className="page-stack">
+					<h3>
+						<Settings size={18} /> Connection Settings
+					</h3>
+					<Field label="Route Bearer Token">
+						<Select
+							value="custom"
+							options={[{ value: 'custom', label: 'Use custom route token' }]}
+						/>
+					</Field>
+					<Field label="Custom Bearer Token">
+						<SecretInput
+							disabled={busy}
+							autoComplete="off"
+							placeholder="Enter route token if required"
+							value={token}
+							onChange={e => setToken(e.target.value)}
+							onPressEnter={submit}
+						/>
+					</Field>
+					<Button type="primary" loading={busy} onClick={submit}>
+						Connect
+					</Button>
+				</Panel>
+			) : (
+				<div className="managed-tools">
+					<Panel>
+						<h3>
+							<Wrench size={17} /> Available Tools
+						</h3>
+						{!session.tools.length && <p>No available tools.</p>}
+						{session.tools.map(t => (
+							<button
+								type="button"
+								disabled={busy}
+								aria-pressed={t === tool}
+								key={t.name}
+								onClick={() => choose(t)}
+							>
+								<strong>{t.name}</strong>
+								<small>{t.description}</small>
+							</button>
+						))}
+					</Panel>
+					<Panel className="page-stack">
+						{!tool ? (
+							<p>Select a tool to view its parameters and run it.</p>
+						) : (
+							<>
+								<h3>
+									<Play size={17} /> {tool.name}
+								</h3>
+								<span>{tool.description}</span>
+								<strong>→ Tool Call Request</strong>
+								{schemaHasSimpleProperties(tool.inputSchema) &&
+								Object.keys(tool.inputSchema.properties ?? {}).length ? (
+									<ToolArgumentsForm
+										schema={tool.inputSchema}
+										values={values}
+										onChange={setValues}
+										onSubmit={submit}
+									/>
+								) : (
+									<span>No parameters required for this tool</span>
+								)}
+								<div className="button-row">
+									<Button onClick={() => showSchema(true)}>View Expected Schema</Button>
+									<Button
+										style={{ flex: 1 }}
+										icon={<Play size={15} />}
+										type="primary"
+										loading={busy}
+										onClick={submit}
+									>
+										Run Tool
+									</Button>
+								</div>
+								<Modal
+									open={schema}
+									title="Expected Schema"
+									onCancel={() => showSchema(false)}
+									footer={null}
+								>
+									<JsonBlock value={tool.inputSchema} />
+								</Modal>
+								{result && (
+									<>
+										<div className="key-toolbar">
+											<strong>
+												← Tool Call Response{' '}
+												<Tag color={result.isError ? 'error' : 'success'}>
+													{result.isError ? 'Error' : 'Success'}
+												</Tag>
+											</strong>
+											<Space>
+												<Button
+													aria-label="Download response"
+													icon={<Download size={15} />}
+													onClick={() =>
+														downloadText(json, 'tool-response.json', 'application/json')
+													}
+												/>
+												<CopyButton value={json} />
+											</Space>
+										</div>
+										<JsonBlock value={response} />
+									</>
+								)}
+							</>
+						)}
+					</Panel>
+				</div>
+			)}
+		</div>
+	);
 }

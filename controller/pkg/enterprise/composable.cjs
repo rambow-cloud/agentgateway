@@ -16,9 +16,17 @@ async function run() {
 		});
 		page.setDefaultTimeout(7500);
 		const errors = [],
-			writes = [];
+			writes = [],
+			rpc = [];
 		page.on("pageerror", (e) => errors.push(e.message));
 		page.on("request", (r) => {
+			if (
+				new URL(r.url()).pathname === "/api/playground/mcp" &&
+				r.method() === "POST"
+			) {
+				rpc.push(r.postDataJSON().method);
+				return;
+			}
 			if (["POST", "PUT", "PATCH", "DELETE"].includes(r.method()))
 				writes.push(r.url());
 		});
@@ -139,12 +147,14 @@ async function run() {
 					.click();
 				await expect(yaml).toContainText("petstore-route-cors");
 				expect(loadAll(await yaml.innerText())).toEqual(expected.slice(2));
+				const next = page.getByRole("link", { name: "Continue", exact: true });
 				const view = page.getByRole("link", { name: "View route" });
 				if (index) {
 					await expect(
 						page.getByText(/Waiting for the route and policy/),
 					).toBeVisible();
 					await expect(view).toHaveCount(0);
+					await expect(next).toHaveCount(0);
 					await snap("restricted");
 				} else {
 					await expect(view).toBeVisible();
@@ -157,7 +167,49 @@ async function run() {
 					await expect(view).toHaveCount(0);
 					await page.unroute(gatewayURL);
 					await expect(view).toBeVisible({ timeout: 20000 });
-					await view.click();
+					const inventory = await view.getAttribute("href");
+					await next.click();
+					await expect(button("Connect")).toBeVisible();
+					await snap("playground");
+					await page
+						.getByPlaceholder("Enter route token if required")
+						.fill("inference-only");
+					await button("Connect").click();
+					await page
+						.getByRole("button", { name: /get-pet-by-id_get-pet-by-id/ })
+						.click();
+					await button("Run Tool").click();
+					await expect(
+						page.getByText("Provide all required parameters."),
+					).toBeVisible();
+					await page
+						.getByRole("button", { name: /get-inventory_get-inventory/ })
+						.click();
+					await button("View Expected Schema").click();
+					await expect(page.getByRole("dialog")).toContainText("object");
+					await page.keyboard.press("Escape");
+					await button("Run Tool").click();
+					await expect(page.locator(".managed-tools pre")).toContainText("138");
+					await snap("playground-test");
+					const [download] = await Promise.all([
+						page.waitForEvent("download"),
+						button("Download response").click(),
+					]);
+					expect(
+						JSON.parse(fs.readFileSync(await download.path(), "utf8")),
+					).toEqual({ approved: 138, placed: 85 });
+					expect(
+						await page.evaluate(() =>
+							JSON.stringify([localStorage, sessionStorage, location.href]),
+						),
+					).not.toMatch(/inference-only|fixture-session/);
+					await button("Switch Route").click();
+					await page.getByRole("button", { name: /petstore-route/ }).click();
+					await expect(
+						page.getByPlaceholder("Enter route token if required"),
+					).toHaveValue("");
+					await checkToolForm(page, button);
+					await page.goto(new URL(inventory, origin).href);
 					await expect(
 						page.getByRole("heading", { name: "petstore-route" }),
 					).toBeVisible();
@@ -169,9 +221,83 @@ async function run() {
 		}
 		expect(errors).toEqual([]);
 		expect(writes).toEqual([]);
+		expect(rpc).toEqual([
+			"initialize",
+			"notifications/initialized",
+			"tools/list",
+			"tools/call",
+			"initialize",
+			"notifications/initialized",
+			"tools/list",
+			"tools/call",
+			"tools/call",
+		]);
 	} finally {
 		await browser.close();
 	}
+}
+// Reuse one Monaco editor across two tools with identical argument names.
+async function checkToolForm(page, button) {
+	const calls = [];
+	const tools = ["edit-first", "edit-second"].map((name) => ({
+		name,
+		inputSchema: {
+			type: "object",
+			properties: {
+				count: { type: "integer", enum: [1, 2] },
+				enabled: { type: "boolean", enum: [true, false] },
+				body: { type: "object" },
+			},
+			required: ["count", "enabled", "body"],
+		},
+	}));
+	await page.route("**/api/playground/mcp?*", async (route) => {
+		const { method, id, params } = route.request().postDataJSON();
+		if (method === "notifications/initialized")
+			return route.fulfill({ status: 202 });
+		if (method === "tools/call") calls.push(params);
+		await route.fulfill({
+			json: {
+				jsonrpc: "2.0",
+				id,
+				result: method === "tools/list" ? { tools } : { content: [] },
+			},
+		});
+	});
+	await button("Connect").click();
+	await button("edit-first").click();
+	const editor = page.locator(".mini-monaco-editor .monaco-editor").first();
+	await expect(editor).toBeVisible();
+	await button("Run Tool").click();
+	await expect(page.getByText("Success", { exact: true })).toBeVisible();
+	await button("edit-second").click();
+	for (const [name, option] of [
+		["count", "2"],
+		["enabled", "false"],
+	]) {
+		await page
+			.getByRole("combobox", { name, exact: true })
+			.click({ force: true });
+		await page
+			.locator(".custom-select-menu:visible")
+			.getByText(option, { exact: true })
+			.click();
+	}
+	await editor.click();
+	await page.keyboard.press("Control+a");
+	await page.context().grantPermissions(["clipboard-write", "clipboard-read"]);
+	await page.evaluate(() => navigator.clipboard.writeText('{"value":42}'));
+	await page.keyboard.press("Control+v");
+	await expect(editor.locator(".view-lines")).toHaveText('{"value":42}');
+	await page.keyboard.press("Control+Enter");
+	await expect(page.getByText("Success", { exact: true })).toBeVisible();
+	expect(calls).toEqual([
+		{ name: "edit-first", arguments: { count: 1, enabled: true, body: {} } },
+		{
+			name: "edit-second",
+			arguments: { count: 2, enabled: false, body: { value: 42 } },
+		},
+	]);
 }
 run().catch((e) => {
 	console.error(e);
