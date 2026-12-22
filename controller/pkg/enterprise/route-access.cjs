@@ -10,6 +10,20 @@ async function run() {
 		const page = await browser.newPage({
 			viewport: { width: 1360, height: 1000 },
 		});
+		if (process.argv[3] === "partial") {
+			await page.goto(process.argv[2] + "/ui/inventory/routes");
+			await expect(page.getByText("Partial results")).toBeVisible({
+				timeout: 12000,
+			});
+			await expect(page.getByText("team-01", { exact: true })).toBeVisible();
+			if (process.env.AGW_SCREENSHOTS)
+				await page.screenshot({
+					path: path.join(process.env.AGW_SCREENSHOTS, "partial.png"),
+					fullPage: true,
+					animations: "disabled",
+				});
+			return;
+		}
 		if (process.argv[3]) return await verifyScope(page);
 		for (const i of [0, 1]) {
 			if (!i) await page.goto(process.argv[2] + "/ui/inventory/routes");

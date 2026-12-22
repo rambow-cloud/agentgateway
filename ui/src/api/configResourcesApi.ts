@@ -90,6 +90,7 @@ export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKin
 
 export interface ConfigResourcesResponse<K extends ConfigResourceKind = ConfigResourceKind> {
 	resources: ConfigResource<K>[];
+	partial?: boolean;
 }
 
 /** The shared (`default`) settings from the file and the database; file fields win. */

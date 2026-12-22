@@ -39,6 +39,11 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 	if err != nil {
 		return err
 	}
+	// A dashboard can request several inventories at once. Keep an aggregate
+	// limit across all UI requests, independent of the controller client.
+	if ui != "" {
+		cfg.QPS, cfg.Burst = 50, 100
+	}
 	client, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return err

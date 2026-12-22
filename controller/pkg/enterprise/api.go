@@ -28,6 +28,8 @@ type API struct {
 	Operator
 	Identity          *Identity
 	browserSession    bool
+	partialGrants     bool
+	grantError        error
 	Reviews           kubernetes.Interface
 	Audience          string
 	CostManagement    bool
@@ -78,7 +80,7 @@ func granted(p *object, user authn.UserInfo, kind, verb string) bool {
 
 // Build the permission check once per request. The UI uses the same checks
 // for navigation that the API repeats on each operation.
-func (a API) permissions(ctx context.Context, token string) (string, permissionCheck) {
+func (a *API) permissions(ctx context.Context, token string) (string, permissionCheck) {
 	if token == "" || len(validation.IsDNS1123Label(a.Namespace)) != 0 {
 		return "", nil
 	}

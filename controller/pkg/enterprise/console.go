@@ -143,7 +143,7 @@ func refNames(spec fields, key, namespace string) []string {
 	return names
 }
 
-func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namespace string, allowed permissionCheck) {
+func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namespace string, allowed permissionCheck) {
 	gvr, ok := inventory[kind]
 	if !ok || !allowed(kind, "list", "") {
 		http.Error(w, "Resource unavailable", http.StatusForbidden)
@@ -161,12 +161,12 @@ func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namesp
 		scope = []string{namespace}
 	}
 	rows := []fields{}
-	for _, ns := range scope {
-		list, err := a.Client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
-			return
-		}
+	lists, partial := a.scopedLists(ctx, gvr, scope)
+	if len(lists) == 0 || ctx.Err() != nil {
+		http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
+		return
+	}
+	for _, list := range lists {
 		for i := range list.Items {
 			obj := &list.Items[i]
 			key := obj.GetNamespace() + "/" + obj.GetName()
@@ -183,10 +183,14 @@ func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namesp
 			rows = append(rows, row)
 		}
 	}
-	respond(w, fields{"resources": rows})
+	if a.grantError != nil {
+		http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
+		return
+	}
+	respond(w, fields{"resources": rows, "partial": partial || (kind == "traffic.route" && a.partialGrants)})
 }
 
-func (a API) console(ctx context.Context, w http.ResponseWriter, r *http.Request, user string, allowed permissionCheck) bool {
+func (a *API) console(ctx context.Context, w http.ResponseWriter, r *http.Request, user string, allowed permissionCheck) bool {
 	path := r.URL.Path
 	switch {
 	case path == "/api/runtime":
