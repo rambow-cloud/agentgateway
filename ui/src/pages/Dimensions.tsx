@@ -313,7 +313,6 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 				<div style={{ height: 380 }}>
 					<Diff
 						modelPath="dimensions.yaml"
-						keepModels={false}
 						original={toYamlText(current.value)}
 						modified={toYamlText(value)}
 					/>
