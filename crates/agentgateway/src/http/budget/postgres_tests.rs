@@ -601,6 +601,7 @@ async fn postgres_disconnected_proxies_recover_and_retry_unknown_commits() {
 		state.in_flight = Some((
 			batch,
 			vec![PendingBudgetUsage {
+				scope: None,
 				budget_id: id.clone(),
 				window_start: counter.window_start,
 				window_end: counter.window_end,
@@ -689,7 +690,12 @@ async fn xds_flush_makes_progress_before_blocked_batch_and_resumes() {
 	usage.total_tokens = Some(2);
 	let mut ids = Vec::new();
 	for i in 0..=super::database::BATCH_SIZE {
-		let group = calendar_group(&format!("ns-{i}"), "UTC");
+		let mut group = calendar_group(&format!("ns-{i}"), "UTC");
+		// Locally configured attribute budgets can share this xDS pool.
+		// The first batch must commit without the Standalone scope table.
+		if i == 0 {
+			group.kubernetes_window = None;
+		}
 		policy.register_scope(&group).unwrap();
 		policy.settle(&group, &usage);
 		ids.push(group.id(&group.budgets[0]));
@@ -719,4 +725,17 @@ async fn xds_flush_makes_progress_before_blocked_batch_and_resumes() {
 	lock.rollback().await.unwrap();
 	policy.flush().await.unwrap();
 	assert_eq!(count().await, ids.len() as i64);
+}
+
+#[tokio::test]
+async fn scoped_usage_and_reset_cross_postgres_replicas() {
+	let Some(postgres) = TestPostgres::from_env() else {
+		return;
+	};
+	let database = postgres.create_database("scopes").await;
+	super::attributes::tests::check_scope_reset(
+		DatabasePool::Postgres(postgres.pool(&database, 2).await),
+		DatabasePool::Postgres(postgres.pool(&database, 2).await),
+	)
+	.await;
 }

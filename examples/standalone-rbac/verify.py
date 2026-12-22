@@ -94,6 +94,10 @@ def verify(tmp):
             }
         )
     )
+    if "--budgets" in sys.argv:
+        import budget_check
+
+        return budget_check.check(tmp, binary, issuer, jwks, auth, port)
     if "--owners" in sys.argv:
         import owner_check
 
