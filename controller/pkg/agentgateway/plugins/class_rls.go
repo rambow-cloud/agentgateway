@@ -68,7 +68,7 @@ func (b *BudgetRLS) Bind(ctx krt.HandlerContext, id types.NamespacedName, snapsh
 			return
 		}
 		snapshot.Rls = nil
-		snapshot.Rollout = false
+		snapshot.RlsUnavailable = true
 		for _, entry := range snapshot.Entries {
 			entry.RlsDomain = ""
 		}

@@ -65,7 +65,7 @@ func (c *ExtensionController) Start(ctx context.Context) error {
 				plan, err = c.Templates.Render(class, params)
 				if err == nil {
 					err = c.applyClass(ctx, class, plan)
-					if err == nil && plan.Identity != "" {
+					if err == nil && plan.CountersConfigured {
 						applied[class.GetUID()] = class.GetGeneration()
 					}
 				}

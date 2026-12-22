@@ -97,7 +97,7 @@ func TestClassBudgetSigning(t *testing.T) {
 		for _, item := range signed.List() {
 			if item.Gateway.Name == "a" {
 				b := item.Resource.GetPolicy().GetTraffic().GetBudgetEnforcement()
-				return !b.Rollout && b.Rls == nil && b.BlockUnmatched && len(b.Entries) == 1 && b.Entries[0].RlsDomain == ""
+				return b.Rollout && b.RlsUnavailable && b.Rls == nil && b.BlockUnmatched && len(b.Entries) == 1 && b.Entries[0].RlsDomain == ""
 			}
 		}
 		return false
