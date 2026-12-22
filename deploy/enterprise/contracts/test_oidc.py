@@ -116,6 +116,16 @@ class OIDC(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 render(*base, "--set-json", "ui.kubernetes.watchNamespaces=" + bad)
 
+    def test_key_set_scope(self):
+        args = ["-f", HERE / "oidc.yaml", "--namespace", "ui", "--set", "ui.features.costManagement=true"]
+        for writes, verbs in [("false", ["list"]), ("true", ["list", "get", "create", "update"])]:
+            docs = render(*args, "--set", "ui.features.costManagementWrites=" + writes,
+                          "--set-json", 'ui.kubernetes.watchNamespaces=["team-a"]')
+            grants = {d["metadata"].get("namespace"): r["verbs"] for d in docs
+                      if d["kind"] in ("Role", "ClusterRole") and d["metadata"]["name"] == "ui-test-inventory"
+                      for r in d["rules"] if "secrets" in r["resources"]}
+            self.assertEqual(grants, {"ui": verbs, "team-a": verbs})
+
     def test_upgrade_without_cluster(self):
         for mode in ("coarse", "fine-grained"):
             docs = render("-f", HERE / "oidc.yaml", "--set", f"ui.cluster=null,ui.rbac.mode={mode}")

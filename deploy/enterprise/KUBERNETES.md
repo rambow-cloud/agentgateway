@@ -314,6 +314,14 @@ Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costC
 
 每个条目单独保存一份包含 key 和 metadata 的 JSON。metadata.id、user、group 分别标识虚拟密钥、用户和组。控制器将原始值转换成摘要再下发到代理，Secret 本身仍需使用 Kubernetes RBAC 和静态加密保护。移除条目或移除匹配标签会触发重新下发。Strict 模式下零匹配时，原有凭据应返回 401。维度配置故障不会关闭密钥认证。此处说明预算插件支持的 Gateway、HTTPRoute 目标。
 
+### 键集的权限范围
+
+开启 OIDC 与 `ui.features.costManagement` 后，UI 服务账号需要在监听范围内列举 Secret。允许写入时还需要 get、create、update。删除单个密钥只更新 data，不删除整个 Secret。Kubernetes RBAC 无法限制 Secret 标签，list 可以读取全部数据。生产环境请显式设置 `ui.kubernetes.watchNamespaces`，仅纳入受信任的专用命名空间。Chart 会同时加入 UI 和已指定的控制器命名空间。留空意味着整个集群。不要把 UI 服务账号交给终端用户。
+
+[官方权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)规定粗粒度仅 global.Admin 管理密钥。细粒度按用户归属与 agentgateway:virtual-keys 授权判断，global.Admin 不自动越权。本实现对内建本人签发增加一项保护，group 必须出现在已验证的 IdP 组中。代其他用户签发需要显式 manage 授权。自定义元数据由签发人填写，不应用作高权限授权凭据。
+
+仅管理带有上述非空标签、类型为 Opaque 的键集。新建时标签值取 Secret 名称，已有 Secret 的标签保持不变。请让 Secret 中的数据项名称与 metadata.id 一致。新密钥只在成功响应中返回一次，勿记录响应体或将明文放进截图。遗失后撤销并重新签发。GitOps、受控和不可变 Secret 只读。
+
 ## 安装多条目预算 CRD
 
 新安装的企业 Chart 同时携带 [Solo v2026.12.2 多条目预算](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/) 与现有单额度资源。两者使用不同 API 组。始终用完整资源名，避免 kubectl 选择错误的同名 Kind。Helm 升级不会更新 crds 目录中的对象。在现有集群先核对版本和所有者，不要覆盖其他控制器管理的 CRD。
