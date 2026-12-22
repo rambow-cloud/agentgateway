@@ -56,7 +56,7 @@ func TestScopedDirectory(t *testing.T) {
 	// Matching sub and username at a different verified issuer do not identify u.
 	get("kind=members", token, 403)
 	login := func(sub string) {
-		id.browser.sessions.Add("fixture", browserSession{subject: subject{actor: directoryActor{"https://idp.example", sub}, user: "u", roles: []string{"global.Reader"}}, expires: time.Now().Add(time.Minute)})
+		id.browser.sessions.Add("fixture", browserSession{subject: subject{actor: directoryActor{issuer: "https://idp.example", sub: sub}, user: "u", roles: []string{"global.Reader"}}, expires: time.Now().Add(time.Minute)})
 	}
 	login("u")
 	require.JSONEq(t, `{"items":[{"id":"v","name":"Alice","admin":false,"suspended":true,"organization":"a"}],"total":2}`, get("kind=members&organization=a&limit=1&offset=1", "", 200))

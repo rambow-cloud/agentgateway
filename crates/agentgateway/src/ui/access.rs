@@ -15,6 +15,8 @@ use std::collections::HashSet;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Principal {
 	pub(super) subject: Option<String>,
+	#[serde(skip)]
+	issued_at: Option<i64>,
 	pub(super) audit: bool,
 	pub(super) audit_export: bool,
 	pub(super) audit_delete: bool,
@@ -38,6 +40,7 @@ pub(super) fn authenticate(
 	if req.extensions().get::<AdminListener>().is_some() {
 		return Ok(Principal {
 			subject: None,
+			issued_at: None,
 			platform_admin: true,
 			audit: true,
 			audit_export: true,
@@ -100,6 +103,7 @@ pub(super) fn authenticate(
 	}
 	Ok(Principal {
 		subject: Some(sub.into()),
+		issued_at: claims.inner.get("iat").and_then(Value::as_i64),
 		audit,
 		audit_export,
 		audit_delete,
@@ -110,6 +114,29 @@ pub(super) fn authenticate(
 }
 
 impl Principal {
+	pub(super) fn check_session(&self, dir: &Directory) -> Result<(), ErrorResponse> {
+		let Some(id) = &self.subject else {
+			return Ok(());
+		};
+		if dir.suspended.contains(id) {
+			return Err(ErrorResponse::Status(
+				StatusCode::FORBIDDEN,
+				"Account suspended".into(),
+			));
+		}
+		if let Some(cutoff) = dir.revoked_through.get(id)
+			&& !self
+				.issued_at
+				.is_some_and(|iat| iat > *cutoff && iat <= Utc::now().timestamp())
+		{
+			return Err(ErrorResponse::Status(
+				StatusCode::FORBIDDEN,
+				"Session revoked. Sign in again with a newly issued token.".into(),
+			));
+		}
+		Ok(())
+	}
+
 	fn can_read_activity(&self, dir: &Directory, scope: &TenantScope) -> bool {
 		(self.own_logs || self.own_budgets)
 			&& self.is(&scope.user)
@@ -924,7 +951,9 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			}
 			if resume {
 				require(!dir.exits.iter().any(|e| e.user == id))?;
-				dir.suspended.remove(&id);
+				if dir.suspended.remove(&id) {
+					dir.revoked_through.insert(id, Utc::now().timestamp());
+				}
 			} else {
 				dir.suspended.insert(id.clone());
 				dir
@@ -1199,7 +1228,7 @@ pub(super) async fn directory(
 		)
 	};
 	let fetch = sqlx::query_scalar::<_, Option<Value>>(
-		"SELECT agw_directory_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8)",
+		"SELECT agw_directory_session_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8,$9)",
 	)
 	.bind(&cfg.issuer)
 	.bind(subject)
@@ -1209,6 +1238,7 @@ pub(super) async fn directory(
 	.bind(query.q)
 	.bind(limit)
 	.bind(query.offset)
+	.bind(who.issued_at)
 	.fetch_one(&pool);
 	let result = tokio::time::timeout(Duration::from_secs(10), fetch)
 		.await
@@ -1277,12 +1307,7 @@ pub(super) async fn update(
 			"Access settings changed. Refresh before saving.".into(),
 		));
 	}
-	require(
-		who
-			.subject
-			.as_ref()
-			.is_none_or(|id| !dir.suspended.contains(id)),
-	)?;
+	who.check_session(&dir)?;
 	let mut revoked = Vec::new();
 	if let Change::SuspendUser { id } | Change::ResumeUser { id } | Change::OffboardUser { id } =
 		&change
@@ -1500,6 +1525,7 @@ mod tests {
 	fn actor(id: &str) -> Principal {
 		Principal {
 			subject: Some(id.into()),
+			issued_at: None,
 			platform_admin: false,
 			audit: false,
 			audit_export: false,
@@ -1669,6 +1695,46 @@ mod tests {
 	}
 
 	#[test]
+	fn resuming_requires_fresh_claims_and_does_not_restore_removed_grants() {
+		let mut d = directory();
+		let root = Principal {
+			platform_admin: true,
+			..actor("root")
+		};
+		let mut user = actor("member");
+		let id = "member".to_string();
+		let scope = TenantScope {
+			organization: "a".into(),
+			workspace: "same".into(),
+			user: id.clone(),
+		};
+		edit(&mut d, &root, Change::SuspendUser { id: id.clone() }).unwrap();
+		assert!(user.check_session(&d).is_err());
+		assert!(actor("reader").check_session(&d).is_ok());
+		edit(
+			&mut d,
+			&root,
+			Change::RemoveBinding {
+				scope: scope.clone(),
+			},
+		)
+		.unwrap();
+		edit(&mut d, &root, Change::ResumeUser { id: id.clone() }).unwrap();
+		assert!(!d.effective().iter().any(|b| b.scope == scope));
+		assert!(
+			d.effective()
+				.iter()
+				.any(|b| b.scope.user == id && b.scope.organization == "b")
+		);
+		assert!(user.check_session(&d).is_err());
+		user.issued_at = Some(d.revoked_through[&id]);
+		assert!(user.check_session(&d).is_err());
+		d.revoked_through.insert(id, 1);
+		user.issued_at = Some(2);
+		assert!(user.check_session(&d).is_ok());
+	}
+
+	#[test]
 	fn transfer_organization_before_removing_the_last_admin() {
 		let mut d = directory();
 		let root = Principal {
@@ -1827,6 +1893,7 @@ mod tests {
 		);
 		let root = Principal {
 			subject: None,
+			issued_at: None,
 			platform_admin: true,
 			audit: true,
 			audit_export: true,

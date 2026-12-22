@@ -14,7 +14,7 @@ async function run() {
 		const errors = [];
 		page.on("pageerror", () => errors.push("page error"));
 		await page.addInitScript(() => localStorage.setItem("theme", "dark"));
-		const [standalone, kubernetes] = process.argv.slice(2);
+		const [standalone, kubernetes, member] = process.argv.slice(2);
 		const open = async (origin) => {
 			await page.goto(origin + "/ui/access/directory");
 			await expect(
@@ -296,6 +296,34 @@ async function run() {
 			await memberships(origin);
 			await expect(row("north / design / dev")).toHaveCount(0);
 			await snap(label + "-removed");
+		}
+		const memberStatus = async () =>
+			(await page.request.get(member + "/api/config/access")).status();
+		expect(await memberStatus()).toBe(200);
+		const lifecycle = async (action) => {
+			for (const [label, origin] of modes) {
+				await open(origin);
+				await page.getByRole("tab", { name: "Users", exact: true }).click();
+				const developer = row("dev");
+				await developer
+					.getByRole("button", { name: action, exact: true })
+					.click();
+				await expect(dialog).toContainText("externally managed credentials");
+				await expect(dialog).toContainText("research");
+				await snap(label + "-" + action.toLowerCase());
+			}
+			await dialog.getByRole("button", { name: action, exact: true }).click();
+			await expect(dialog).toHaveCount(0);
+		};
+		await lifecycle("Suspend");
+		expect(await memberStatus()).toBe(403);
+		await lifecycle("Resume");
+		expect(await memberStatus()).toBe(403);
+		for (const [label, origin] of modes) {
+			await open(origin);
+			await page.getByRole("tab", { name: "Users", exact: true }).click();
+			await expect(row("dev")).toContainText("Active");
+			await snap(label + "-resumed");
 		}
 		expect(errors).toEqual([]);
 	} finally {

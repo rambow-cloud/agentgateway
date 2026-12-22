@@ -8,6 +8,7 @@ DROP TRIGGER IF EXISTS agw_directory_clear ON agw_config_resources;
 DROP FUNCTION IF EXISTS agw_directory_sync();
 DROP FUNCTION IF EXISTS agw_directory_project();
 DROP FUNCTION IF EXISTS agw_directory_page;
+DROP FUNCTION IF EXISTS agw_directory_session_page;
 DROP FUNCTION IF EXISTS agw_directory_profile(text,jsonb,jsonb);
 DROP TABLE IF EXISTS agw_directory_bindings, agw_directory_members, agw_directory_workspaces,
     agw_directory_organizations, agw_directory_users, agw_directory_current;

@@ -470,21 +470,14 @@ async fn authorize_route(
 		// File-granted audit permissions and existing sessions must also honor
 		// suspensions, including before a serving replica has reloaded.
 		// Directory reads check suspension in the same SQL snapshot as the page.
-		if let Some(subject) = &principal.subject
-			&& request.uri().path() != "/api/config/access/directory"
-		{
+		if principal.subject.is_some() && request.uri().path() != "/api/config/access/directory" {
 			let snapshot = app
 				.config_resource_store()?
 				.snapshot(Some(ConfigResourceKind::AccessDirectory))
 				.await
 				.map_err(resource_api_error)?;
 			let directory = crate::rbac::Directory::read(&snapshot.resources)?;
-			if directory.suspended.contains(subject) {
-				return Err(ErrorResponse::Status(
-					StatusCode::FORBIDDEN,
-					"Account suspended".into(),
-				));
-			}
+			principal.check_session(&directory)?;
 		}
 		request.extensions_mut().insert(principal);
 	}

@@ -178,7 +178,7 @@ func (id *Identity) subjectFor(token *oidc.IDToken) (subject, error) {
 		return subject{}, err
 	}
 	s, err := id.resolve(claims)
-	s.actor = directoryActor{issuer: token.Issuer, sub: token.Subject}
+	s.actor = directoryActor{issuer: token.Issuer, sub: token.Subject, issuedAt: token.IssuedAt.Unix()}
 	return s, err
 }
 

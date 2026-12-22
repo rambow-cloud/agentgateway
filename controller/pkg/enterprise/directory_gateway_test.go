@@ -76,7 +76,7 @@ func TestDirectoryGateway(t *testing.T) {
 	check("PUT", "?other=1", "stable", 502)
 	check("PUT", "", "stable", 504)
 	require.Equal(t, 3, calls)
-	id.browser.sessions.Add("browser", browserSession{subject: subject{user: "display", actor: directoryActor{p.URL, "stable"}, roles: []string{"global.Reader"}}, forwardToken: token, expires: time.Now().Add(time.Minute)})
+	id.browser.sessions.Add("browser", browserSession{subject: subject{user: "display", actor: directoryActor{issuer: p.URL, sub: "stable"}, roles: []string{"global.Reader"}}, forwardToken: token, expires: time.Now().Add(time.Minute)})
 	r := httptest.NewRequest("GET", "/api/config/access", nil)
 	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "browser"})
 	w := httptest.NewRecorder()
@@ -149,8 +149,10 @@ ui:
 		_, _ = io.Copy(io.Discard, res.Body)
 		return res.StatusCode == 200
 	}, 15*time.Second, 200*time.Millisecond)
-	managed := bearerUI(t, API{Identity: id, Operator: Operator{Namespace: "red"}}, token)
-	if out, err := exec.CommandContext(t.Context(), "node", "directory.cjs", direct.URL, managed).CombinedOutput(); err != nil {
+	api := API{Identity: id, Operator: Operator{Namespace: "red"}}
+	managed := bearerUI(t, api, token)
+	member := bearerUI(t, api, p.sign(fields{"sub": "dev", "exp": time.Now().Add(3 * time.Minute).Unix()}))
+	if out, err := exec.CommandContext(t.Context(), "node", "directory.cjs", direct.URL, managed, member).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 }

@@ -16,7 +16,10 @@ import (
 
 // Directory access uses the verified OIDC identity, independent of the
 // configurable display name or group-to-management-role mapping.
-type directoryActor struct{ issuer, sub string }
+type directoryActor struct {
+	issuer, sub string
+	issuedAt    int64
+}
 
 func (a API) directory(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	if a.Directory == nil {
@@ -63,8 +66,8 @@ func (a API) directory(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err = a.Directory.QueryRow(ctx,
-		"SELECT agw_directory_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8)",
-		a.caller.actor.issuer, a.caller.actor.sub, kind, q.Get("organization"), q.Get("id"), q.Get("q"), limit, offset).Scan(&page)
+		"SELECT agw_directory_session_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8,$9)",
+		a.caller.actor.issuer, a.caller.actor.sub, kind, q.Get("organization"), q.Get("id"), q.Get("q"), limit, offset, a.caller.actor.issuedAt).Scan(&page)
 	var pg *pgconn.PgError
 	switch {
 	case errors.As(err, &pg) && pg.SQLState() == "42883":

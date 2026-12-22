@@ -45,7 +45,7 @@ Standalone 使用配置了 `config.rbac.issuer` 的混合存储，应用上面�
 
 ```sql
 GRANT USAGE ON SCHEMA public TO directory_reader;
-GRANT EXECUTE ON FUNCTION public.agw_directory_page TO directory_reader;
+GRANT EXECUTE ON FUNCTION public.agw_directory_session_page TO directory_reader;
 ```
 
 用 Secret 管理器提供包含 PostgreSQL URL 的 `directory-reader` Secret，生产连接应验证服务器证书及主机名。不要复用拥有写权限的网关数据库凭据。按[官方 UI 后端扩展环境变量](https://docs.solo.io/agentgateway/kubernetes/latest/reference/helm/agentgateway/)的格式合入已有 Helm values。AGW_DIRECTORY_URL 为本项目可选目录扩展的环境变量。
@@ -134,3 +134,11 @@ go test -count=1 ./controller/pkg/enterprise -run '^Test(DirectoryGateway|Shared
 2. 组织归档由平台管理员执行。先归档其中的工作空间，清除组、成员、SCIM 关联与活动申请。归档后原组织的管理权限一并退出活动目录。单击 Archive 并确认。若被拒绝，按提示清理依赖后再试。
 3. 在 Archived 查看名称、原组织及工作空间 ID、归档时间。平台管理员能查看所有记录。组织管理员只能查看其当前组织中已归档的空间。该操作保留原 ID，不能撤销或复用该范围的 ID，不删除历史账本。原有 removeOrganization 和 removeWorkspace 请求也遵守归档限制。
 4. 归档记录随目录文档保存，仅预留从本版本开始归档的 ID。升级前已删除对象的 ID 不会自动从历史记录补录，请避免重复使用。先升级所有读写同一数据库的组件，再开始归档。旧版会拒绝包含 archived 字段的目录文档。若需回滚，请停写后核对备份时间以来的目录、密钥和账本变化，不要直接启用旧版写入或删除归档记录。
+
+### 停用和重新启用
+
+停用按目录的 issuer 和用户 sub 生效，覆盖该身份在所有组织的目录访问与受管模型使用。同名但 sub 不同的人员互不影响。已有的数据库密钥和文件密钥保留，重新启用只按当前成员关系重新求权。要永久撤销，先移除文件密钥，再撤销数据库密钥或完成离职流程。外部 IdP、独立 Kubernetes 授权、第三方令牌和 Secret 需分别处置。
+
+重新启用后，目录只接受签发时间 iat 晚于恢复时刻的已验证 JWT。时间按 Unix 整秒计算，恢复同一秒签发的令牌也会被拒绝。请同步 IdP、数据库和网关的时钟，并确认 ID Token 和访问令牌均含整数 iat。旧令牌或缺失 iat 的受影响会话返回 403，用户需重新登录获取新令牌。删除并重新创建相同 sub 也会保留撤销记录。网关无法撤销 IdP 的刷新令牌。
+
+升级前暂停目录写入并备份。先对已启用 SQL 分页的库重跑 up.sql，按上文授予读取角色新函数权限，再升级全部管理服务和网关，最后恢复写入。旧分页函数无法传递签发时间，对恢复过的用户拒绝读取。旧二进制无法读取已保存 revokedThrough 的目录，回退前需恢复相容的备份并在 IdP 处使旧会话失效。
