@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Button } from 'antd';
-import { AlignLeft, BarChart2, Clock, RefreshCw, TriangleAlert } from 'lucide-react';
-import { useState } from 'react';
+import { AlignLeft, BarChart2, Clock, RefreshCw, Route, TriangleAlert } from 'lucide-react';
 import {
 	Area,
 	AreaChart,
@@ -26,16 +25,23 @@ export function useRouteStats(
 	cluster: string | undefined,
 	names: string[],
 	range: Range = '5m',
-	series = false
+	series = false,
+	gateway?: string
 ) {
 	const runtime = useRuntimeInfo().data;
-	const enabled = !!runtime?.ui.features?.telemetry && names.length > 0 && names.length <= 200;
+	const telemetry = runtime?.ui.features?.telemetry;
+	const limitReason =
+		telemetry && names.length > 200
+			? 'Statistics unavailable for more than 200 active routes.'
+			: null;
+	const enabled = !!telemetry && names.length > 0 && !limitReason;
 	const stats = useQuery({
 		queryKey: [
 			'routeStats',
 			runtime?.user?.subject,
 			runtime?.ui.governance,
 			cluster,
+			gateway,
 			series,
 			names,
 			range
@@ -50,7 +56,7 @@ export function useRouteStats(
 				method: 'POST',
 				signal,
 				headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agentgateway' },
-				body: JSON.stringify({ ...time, routes: names, series })
+				body: JSON.stringify({ ...time, routes: names, series, gateway })
 			});
 			const from = Date.parse(time.from);
 			const to = Date.parse(time.to);
@@ -58,7 +64,7 @@ export function useRouteStats(
 		}
 	});
 	const metrics = enabled && stats.isSuccess ? stats.data : undefined;
-	return { enabled, stats, metrics };
+	return { enabled, stats, metrics, gateway, names, limitReason };
 }
 
 const charts = [
@@ -67,12 +73,18 @@ const charts = [
 	['requests', 'Requests Over Time', '#aa73fa']
 ] as const;
 
-export function RouteMetrics({ row }: { row: ConfigResource }) {
-	const [range, setRange] = useState<Range>('5m');
-	const key = routeKey(row);
-	const { enabled, stats, metrics } = useRouteStats(row.cluster, [key], range, true);
-	if (!enabled) return null;
-	const data = metrics?.data[key];
+export function RouteMetrics({
+	query,
+	range,
+	setRange
+}: {
+	query: ReturnType<typeof useRouteStats>;
+	range: Range;
+	setRange: (range: Range) => void;
+}) {
+	const { enabled, stats, metrics, gateway, names } = query;
+	if (!enabled) return query.limitReason && <small>{query.limitReason}</small>;
+	const data = metrics?.data[gateway ? 'total' : names[0]];
 	const { from = 0, to = 0 } = metrics ?? {};
 	// Preserve the query window and leave gaps between nonadjacent samples.
 	const step = Math.max(1, Math.ceil((to - from) / 30));
@@ -81,22 +93,29 @@ export function RouteMetrics({ row }: { row: ConfigResource }) {
 		const at = from + i * step;
 		return points.get(at) ?? { at };
 	});
-	const values = [
-		[BarChart2, 'Requests', data?.requests],
-		[AlignLeft, 'Median', data?.medianMs != null ? `${data.medianMs.toFixed(1)} ms` : null],
-		[Clock, 'p95 Latency', data ? `${data.p95Ms.toFixed(1)} ms` : null],
-		[
-			TriangleAlert,
-			'Error Rate',
-			data?.requests ? `${((data.errors * 100) / data.requests).toFixed(1)}%` : null
-		]
+	const errorRate = [
+		TriangleAlert,
+		'Error Rate',
+		data?.requests ? `${((data.errors * 100) / data.requests).toFixed(1)}%` : null
 	] as const;
+	const values = gateway
+		? ([
+				[BarChart2, 'Total Requests', data?.requests],
+				errorRate,
+				[Route, 'Routes', names.length]
+			] as const)
+		: ([
+				[BarChart2, 'Requests', data?.requests],
+				[AlignLeft, 'Median', data?.medianMs != null ? `${data.medianMs.toFixed(1)} ms` : null],
+				[Clock, 'p95 Latency', data ? `${data.p95Ms.toFixed(1)} ms` : null],
+				errorRate
+			] as const);
 	return (
 		<>
 			<div className="key-toolbar">
 				<TracePeriod range={range} setRange={setRange} />
 				<Button
-					aria-label="Refresh route statistics"
+					aria-label={gateway ? 'Refresh gateway statistics' : 'Refresh route statistics'}
 					icon={<RefreshCw size={16} />}
 					loading={stats.isFetching}
 					onClick={() => void stats.refetch()}
@@ -167,7 +186,9 @@ export function RouteMetrics({ row }: { row: ConfigResource }) {
 				{stats.isError
 					? 'Trace storage unavailable.'
 					: data
-						? 'Traced HTTP requests, including earlier routes with the same namespace and name. Errors include 4xx and 5xx.'
+						? gateway
+							? 'Traced HTTP requests on this gateway for visible active routes. Errors include 4xx and 5xx.'
+							: 'Traced HTTP requests, including earlier routes with the same namespace and name. Errors include 4xx and 5xx.'
 						: stats.isFetching
 							? 'Loading route statistics…'
 							: 'No route statistics available.'}

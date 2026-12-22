@@ -85,6 +85,46 @@ async function run() {
 		await expect(cell("http")).toBeVisible();
 		await expect(cell("tls")).toBeVisible();
 		await snap("listeners");
+		await page.goto(process.argv[2] + "/ui/inventory/gateways");
+		await button("chat").click();
+		const peer = page.getByRole("link", { name: "chat-route" });
+		await expect(peer).toBeVisible();
+		if (process.env.AGW_TEST_CLICKHOUSE === "1") {
+			const totals = page.locator(".route-metrics").first();
+			await expect(totals).toContainText("99");
+			await expect(totals).toContainText("0.0%");
+			await expect(cell("12.0 ms")).toBeVisible();
+			await expect(page.locator(".route-metrics .recharts-surface")).toHaveCount(3);
+			await snap("gateway-trends");
+		} else {
+			await expect(page.locator(".route-metrics")).toHaveCount(0);
+			await snap("gateway-no-telemetry");
+		}
+		await page.getByLabel("Search routes").fill("missing");
+		await expect(peer).toHaveCount(0);
+		await page.getByLabel("Search routes").fill("/chat");
+		await expect(peer).toBeVisible();
+		await button("View JSON").click();
+		await expect(page.getByRole("dialog")).toContainText("agentgateway-system");
+		await snap("gateway-json");
+		await page.keyboard.press("Escape");
+		if (process.env.AGW_TEST_CLICKHOUSE === "1") {
+			const url = "**/api/config/resources/traffic.route";
+			await page.route(url, async (r) => {
+				const response = await r.fetch();
+				const json = await response.json();
+				const sample = json.resources.find((r) => r.namespace === "agentgateway-system");
+				json.resources = Array.from({ length: 201 }, (_, i) => ({
+					...sample, id: "route-" + i, uid: String(i),
+				}));
+				await r.fulfill({ response, json });
+			});
+			await page.reload();
+			await expect(page.getByText(/more than 200 active routes/)).toBeVisible();
+			await expect(page.locator(".route-metrics")).toHaveCount(0);
+			await snap("gateway-limit");
+			await page.unroute(url);
+		}
 		await page.goto(process.argv[2] + "/ui/inventory/routes");
 		const row = (ns) =>
 			page.getByRole("row").filter({ has: cell(ns) }).filter({ has: button("chat-route") });
@@ -103,6 +143,10 @@ async function run() {
 			await expect(page.locator(".route-metrics .recharts-surface")).toHaveCount(3);
 			await expect(page.locator(".route-metrics .recharts-area-dot").first()).toBeVisible();
 			await snap("route-trends");
+			await button("View JSON").click();
+			await expect(page.getByRole("dialog")).toContainText("PathPrefix");
+			await snap("route-json");
+			await page.keyboard.press("Escape");
 			await button("15m").click();
 			await expect(charts.first()).toContainText("12.0 ms");
 			await page.route("**/api/inventory/route-stats", (r) => r.fulfill({ status: 403 }));

@@ -289,7 +289,7 @@ function Resources({
 		!query.forbidden
 			? rows.filter(r => r.info?.status === 'Active')
 			: [];
-	const { metrics, stats, enabled } = useRouteStats(
+	const { metrics, stats, enabled, limitReason } = useRouteStats(
 		active[0]?.cluster,
 		active.map(routeKey).sort()
 	);
@@ -320,7 +320,11 @@ function Resources({
 					{kind === 'traffic.policy' ? (
 						<PolicyDetails row={selected} back={() => state.change({ resource: undefined })} />
 					) : traffic ? (
-						<TrafficDetails row={selected} back={() => state.change({ resource: undefined })} />
+						<TrafficDetails
+							key={resourceKey(selected)}
+							row={selected}
+							back={() => state.change({ resource: undefined })}
+						/>
 					) : kind === 'llm.provider' ? (
 						<DestinationDetails
 							key={resourceKey(selected)}
@@ -398,6 +402,7 @@ function Resources({
 					</Space>
 				)}
 			</div>
+			{limitReason && <small>{limitReason} Narrow your search to see p95.</small>}
 			<Table<(typeof rows)[number]>
 				rowKey={resourceKey}
 				scroll={{ x: 640 }}
