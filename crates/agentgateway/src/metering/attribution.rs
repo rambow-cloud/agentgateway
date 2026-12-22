@@ -32,14 +32,7 @@ struct Assignment {
 }
 
 impl Lookup {
-	pub(super) async fn open(ledger: &PgPool) -> anyhow::Result<Option<Self>> {
-		// Replaying a spool after opt-out still needs the original attribution.
-		sqlx::query(
-			"CREATE TABLE IF NOT EXISTS agw_usage_attributions (
-			event_id text PRIMARY KEY REFERENCES agw_usage_events(id), snapshot jsonb NOT NULL)",
-		)
-		.execute(ledger)
-		.await?;
+	pub(super) fn open() -> anyhow::Result<Option<Self>> {
 		let url = std::env::var_os("AGW_DIRECTORY_LOOKUP_URL");
 		let cluster = std::env::var_os("AGW_DIRECTORY_CLUSTER");
 		if url.is_none() && cluster.is_none() {

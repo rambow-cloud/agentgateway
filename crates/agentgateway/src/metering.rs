@@ -192,7 +192,10 @@ impl Meter {
 			.retain(|m| matches!(m.version, 2 | 3));
 		migrations.dangerous_set_table_name("_agentgateway_xds_usage_migrations");
 		migrations.run(&pool).await?;
-		let lookup = attribution::Lookup::open(&pool).await?;
+		let mut snapshots = sqlx_macros::migrate!("./src/metering/xds_migrations");
+		snapshots.dangerous_set_table_name("_agentgateway_xds_attribution_migrations");
+		snapshots.run(&pool).await?;
+		let lookup = attribution::Lookup::open()?;
 		self.start_writer(pool, lookup).await
 	}
 
