@@ -174,6 +174,9 @@ func projectBudgetStatus(row fields, o *object, items []fields) {
 			message := value(c, "message")
 			for _, item := range items {
 				name := value(item, "name")
+				if value(item, "window", "alignment") == "Calendar" && strings.Contains(message, "calendar-aligned windows are not supported by the rls budget backend") {
+					warnings[name] = append(warnings[name], "Calendar window not enforced · Requires PostgreSQL")
+				}
 				subject, _ := item["subject"].(fields)
 				for _, key := range slices.Sorted(maps.Keys(subject)) {
 					switch {

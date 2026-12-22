@@ -24,6 +24,7 @@ import {
 	stillEditable
 } from '@/budgetRows';
 import { type BudgetAction, BudgetEditor } from '@/components/BudgetEditor';
+import { BudgetWindow } from '@/components/BudgetWindow';
 import { DisplayLimit } from '@/components/CostCurrency';
 import { StatusBanner } from '@/components/Primitives';
 import { useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
@@ -71,7 +72,7 @@ function reasonText(reason: string | undefined) {
 		case 'InvalidDimensionExpression':
 			return 'Check the dimension expressions in the gateway configuration.';
 		case 'EnforcementUnavailable':
-			return 'Check the subject dimensions. One invalid entry prevents enforcement of the entire budget.';
+			return 'Check the entry warnings and budget dimensions.';
 		case 'UnsupportedUnresolvedSubjectAction':
 			return 'Blocking an unresolved subject requires the PostgreSQL backend.';
 	}
@@ -103,6 +104,9 @@ function Details({ row }: { row: BudgetRow }) {
 					<span>
 						<DisplayLimit entry={entry} /> · {budgetPeriod(entry)}
 					</span>
+					{row.enforced !== 'False' && entry.window && !row.budgetStatus && (
+						<BudgetWindow window={entry.window} />
+					)}
 					<Tag>{entry.onBudgetExceeded}</Tag>
 				</div>
 			))}

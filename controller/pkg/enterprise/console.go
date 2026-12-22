@@ -231,6 +231,8 @@ func (a *API) console(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		a.runtime(w, user, allowed)
 	case path == "/api/costs/reference-rates":
 		a.currencyRates(ctx, w)
+	case path == "/api/config/budget-window":
+		a.previewBudgetWindow(w, r)
 	case path == "/api/config/budget-namespaces":
 		a.budgetNamespaceOptions(ctx, w)
 	case path == "/api/config/resources/llm.budget":
