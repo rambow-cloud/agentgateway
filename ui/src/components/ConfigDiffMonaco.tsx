@@ -5,7 +5,12 @@ import { configureConfigYamlMonaco } from '@/configMonaco';
 import { monacoTheme } from '@/monacoWorkers';
 import { useTheme } from '@/theme';
 
-export function ConfigDiffMonaco(props: { modelPath: string; original: string; modified: string }) {
+export function ConfigDiffMonaco(props: {
+	modelPath: string;
+	original: string;
+	modified: string;
+	keepModels?: boolean;
+}) {
 	const { theme } = useTheme();
 	return (
 		<DiffEditor
@@ -16,8 +21,8 @@ export function ConfigDiffMonaco(props: { modelPath: string; original: string; m
 			modified={props.modified}
 			originalModelPath={`${props.modelPath}/original.yaml`}
 			modifiedModelPath={`${props.modelPath}/modified.yaml`}
-			keepCurrentOriginalModel
-			keepCurrentModifiedModel
+			keepCurrentOriginalModel={props.keepModels ?? true}
+			keepCurrentModifiedModel={props.keepModels ?? true}
 			theme={monacoTheme(theme)}
 			options={{
 				automaticLayout: true,

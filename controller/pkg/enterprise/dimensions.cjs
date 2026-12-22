@@ -80,13 +80,25 @@ async function run() {
 					.filter({ hasText: "costCenter" })
 					.first(),
 			).toBeVisible();
+			await button("Cancel").click();
+			await expect(page.locator(".monaco-diff-editor")).toHaveCount(0);
+			await field("CEL expression").fill("jwt.costCenterUpdated");
+			await button("Save Changes").click();
+			await expect(
+				page
+					.locator(".monaco-diff-editor .view-lines")
+					.filter({ hasText: "costCenterUpdated" })
+					.first(),
+			).toBeVisible();
 			await snap("diff");
 			await button("Apply changes").click();
 			await expect(button("Discard changes")).toHaveCount(0);
 			await page.reload();
 			const label = mode === "kubernetes" ? "Cost Center" : "costCenter";
 			await button("Expand " + label).click();
-			await expect(field("CEL expression")).toHaveValue("jwt.costCenter");
+			await expect(field("CEL expression")).toHaveValue(
+				"jwt.costCenterUpdated",
+			);
 			if (mode === "kubernetes")
 				await expect(button("Move User up")).toBeDisabled();
 			await snap("saved");

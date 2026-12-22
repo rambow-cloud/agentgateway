@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Input, Modal } from 'antd';
 import { ArrowDown, ArrowUp, ChevronDown, Network, Plus, Tag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
@@ -13,7 +13,7 @@ import {
 } from '@/api/dimensionsApi';
 import { lazyEditor } from '@/components/lazyEditor';
 import { Field, PageHeader, StatusBanner } from '@/components/Primitives';
-import { useRuntimeInfo } from '@/hooks';
+import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 import { toYamlText } from '@/policies/policyUtils';
 import '@/pages/Dimensions.css';
 
@@ -60,6 +60,7 @@ export function DimensionsPage() {
 }
 
 function Editor({ current, reload }: { current: DimensionConfig; reload: () => Promise<unknown> }) {
+	const client = useQueryClient();
 	const [draft, setDraft] = useState<DimensionConfig>();
 	const [open, setOpen] = useState('');
 	const [preview, setPreview] = useState(false);
@@ -88,7 +89,15 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 			setDraft(undefined);
 			setOpen('');
 		},
-		onError: () => setPreview(false)
+		onError: () => setPreview(false),
+		onSettled: (_result, _error, dryRun) => {
+			if (dryRun || ordered) return;
+			// A failed reload can still mean persistence succeeded. Whole-file
+			// editors read cached values directly, even when marked stale.
+			client.removeQueries({ queryKey: ['config'] });
+			client.removeQueries({ queryKey: ['rawConfigText'] });
+			return invalidateConfigViews(client);
+		}
 	});
 	const conflict = stale || (save.error instanceof ApiError && save.error.status === 412);
 	const reset = async () => {
@@ -304,6 +313,7 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 				<div style={{ height: 380 }}>
 					<Diff
 						modelPath="dimensions.yaml"
+						keepModels={false}
 						original={toYamlText(current.value)}
 						modified={toYamlText(value)}
 					/>
