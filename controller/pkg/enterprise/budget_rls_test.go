@@ -58,7 +58,7 @@ func TestRateLimitWatch(t *testing.T) {
 	items[1]["window"] = fields{"alignment": "Calendar", "unit": "Month"}
 	b, err := budgets.Create(ctx, sample, metav1.CreateOptions{FieldValidation: "Strict"})
 	check(t, err)
-	controller := BudgetStatusController{Operator: op, RLS: true, RateLimitAPI: true}
+	controller := BudgetStatusController{Operator: op, RLS: true, RateLimitAPI: true, RateLimitDelivery: true}
 	done := make(chan error, 1)
 	go func() { done <- controller.Start(ctx) }()
 	configs := op.namespaced(rateLimitConfigs)
@@ -107,7 +107,10 @@ func TestRateLimitWatch(t *testing.T) {
 	set(first.GetGeneration(), "ACCEPTED")
 	wait("RateLimitConfigPending")
 	set(c.GetGeneration(), "ACCEPTED")
-	wait("EnforcementUnavailable")
+	wait("Enforced")
+	var unavailable metav1.Condition
+	BudgetStatusController{}.rateLimitState(c, &unavailable)
+	require.Equal(t, "EnforcementUnavailable", unavailable.Reason)
 	change := func(window fields) {
 		current, e := budgets.Get(ctx, b.GetName(), metav1.GetOptions{})
 		check(t, e)
@@ -140,4 +143,19 @@ func TestRateLimitWatch(t *testing.T) {
 	current, err := configs.Get(t.Context(), c.GetName(), metav1.GetOptions{})
 	check(t, err)
 	require.Equal(t, c.GetResourceVersion(), current.GetResourceVersion())
+}
+
+func TestRLSDegrade(t *testing.T) {
+	b := contractSample(t, "budget")
+	entries := objects(b.Object["spec"].(fields), "budgets")
+	entries[0]["onBudgetExceeded"] = "Degrade"
+	c := metav1.Condition{Status: metav1.ConditionTrue}
+	rlsCondition(b, &c)
+	require.Equal(t, metav1.ConditionFalse, c.Status)
+	require.Equal(t, "EnforcementUnavailable", c.Reason)
+	require.Contains(t, c.Message, "Degrade")
+	spec := rateLimitSpec(b, map[string]string{"virtualKey": "apiKey.id"})
+	require.Len(t, objects(spec["raw"].(fields), "descriptors"), 1)
+	entries[1]["onBudgetExceeded"] = "Degrade"
+	require.Nil(t, rateLimitSpec(b, nil))
 }

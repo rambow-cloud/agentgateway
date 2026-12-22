@@ -2741,6 +2741,8 @@ message BudgetEnforcement {
   bool block_unmatched = 2;
   // A more-specific enterprise traffic policy can opt out of inherited limits.
   bool disabled = 3;
-  // Absent on the Postgres backend.
+  // Present during RLS enforcement and backend rollouts.
   RateLimitService rls = 4;
+  // Old and new pods select from this snapshot using their startup backend.
+  bool rollout = 5;
 }

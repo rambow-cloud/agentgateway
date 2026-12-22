@@ -404,11 +404,18 @@ func TestRlsSettings(t *testing.T) {
 	settings, err := BuildSettings()
 	require.NoError(t, err)
 	require.Equal(t, uint16(8083), settings.RlsPort)
-	for env, value := range map[string]string{"XDS_MODE": "either", "XDS_AUTH": "false", "RATE_LIMIT_API": "false", "ENABLE_RLS_BUDGETS": "false", "BUDGET_BACKEND": "postgres"} {
+	for env, value := range map[string]string{"XDS_MODE": "either", "XDS_AUTH": "false", "RATE_LIMIT_API": "false", "ENABLE_RLS_BUDGETS": "false"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv("AGW_"+env, value)
 			_, err := BuildSettings()
 			require.ErrorContains(t, err, "AGW_RLS_PORT")
 		})
 	}
+	t.Setenv("AGW_BUDGET_BACKEND", "postgres")
+	t.Setenv("AGW_DATABASE_URL_SECRET_NAME", "db")
+	t.Setenv("AGW_DATABASE_URL_SECRET_KEY", "url")
+	t.Setenv("AGW_ENABLE_RLS_BUDGETS", "false")
+	t.Setenv("AGW_RATE_LIMIT_API", "false")
+	_, err = BuildSettings()
+	require.NoError(t, err)
 }

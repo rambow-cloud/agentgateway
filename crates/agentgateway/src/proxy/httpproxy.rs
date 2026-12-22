@@ -1335,6 +1335,7 @@ impl HTTPProxy {
 				log.mcp_status = Default::default();
 				log.llm_request = None;
 				log.budget_settlements.retain(|s| !s.is_attribute());
+				log.rls_settlement = None;
 				log.retry_attempt = Some(n);
 				head.headers.insert(
 					HeaderName::from_static("x-retry-attempt"),
@@ -3260,16 +3261,29 @@ async fn send_backend_call(
 					});
 					log.add(|l| l.llm_request = Some(llm_request.clone()));
 					if crate::llm::checks_attribute_budgets(&req, &llm_request) {
-						inputs.cfg.budget_policy.apply_attributes(
-							llm_request_policies
-								.budgets
-								.as_deref()
-								.map(|p| (p, inputs.cfg.logging.standard_attributes.load_full())),
-							&req,
-							llm_request.request_model.as_str(),
-							&llm_provider,
-							log.as_deref_mut(),
-						)?;
+						let native = llm_request_policies
+							.budgets
+							.as_deref()
+							.map(|p| (p, inputs.cfg.logging.standard_attributes.load_full()));
+						let model = llm_request.request_model.as_str();
+						if let Some((policy, fields)) = &native
+							&& policy.using_rls()
+						{
+							if let Some(admission) = policy.rls_admission(fields, &req, model, &llm_provider) {
+								let settlement = admission.check(&inputs).await?;
+								if let Some(log) = log.as_deref_mut() {
+									log.rls_settlement = settlement;
+								}
+							}
+						} else {
+							inputs.cfg.budget_policy.apply_attributes(
+								native,
+								&req,
+								model,
+								&llm_provider,
+								log.as_deref_mut(),
+							)?;
+						}
 					}
 					// If a user doesn't configure explicit overrides for connecting to a provider, setup default
 					// paths, TLS, etc.

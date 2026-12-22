@@ -117,6 +117,8 @@ pub struct Store {
 	binds: HashMap<BindKey, Arc<Bind>>,
 	resources: HashMap<Strng, ResourceKind>,
 
+	pub(super) postgres_budgets: bool,
+	pub(crate) policy_revision: u64,
 	policies_by_key: HashMap<PolicyKey, Arc<TargetedPolicy>>,
 	policies_by_target: hashbrown::HashMap<PolicyTarget, BTreeSet<PolicyKey>>,
 
@@ -745,6 +747,8 @@ impl Store {
 			},
 			binds: Default::default(),
 			resources: Default::default(),
+			postgres_budgets: false,
+			policy_revision: 0,
 			policies_by_key: Default::default(),
 			policies_by_target: Default::default(),
 			backends: Default::default(),
@@ -1777,6 +1781,7 @@ impl Store {
         fields(bind),
     )]
 	pub fn remove_policy(&mut self, pol: PolicyKey) {
+		self.policy_revision = self.policy_revision.wrapping_add(1);
 		if let Some(old) = self.policies_by_key.remove(&pol)
 			&& let Some(o) = self.policies_by_target.get_mut(&old.target)
 		{
@@ -1926,6 +1931,7 @@ impl Store {
 	}
 
 	pub fn insert_policy(&mut self, pol: TargetedPolicy) {
+		self.policy_revision = self.policy_revision.wrapping_add(1);
 		let pol = Arc::new(pol);
 		if let Some(old) = self.policies_by_key.insert(pol.key.clone(), pol.clone()) {
 			// Remove the old target. We may add it back, though.
@@ -2226,9 +2232,15 @@ impl Store {
 	}
 	fn insert_xds_policy(
 		&mut self,
-		raw: XdsPolicy,
+		mut raw: XdsPolicy,
 		diagnostics: &mut Diagnostics,
 	) -> anyhow::Result<()> {
+		use crate::types::proto::agent::{policy, traffic_policy_spec};
+		if let Some(policy::Kind::Traffic(traffic)) = &mut raw.kind
+			&& let Some(traffic_policy_spec::Kind::BudgetEnforcement(snapshot)) = &mut traffic.kind
+		{
+			http::budget::KubernetesBudgets::select_backend(snapshot, self.postgres_budgets)?;
+		}
 		let policy = crate::types::agent_xds::targeted_policy_from_proto(
 			&raw,
 			self.oidc_cookie_encoder.as_ref(),

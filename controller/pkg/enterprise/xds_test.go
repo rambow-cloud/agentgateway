@@ -99,6 +99,10 @@ func (s *testADS) DeltaAggregatedResources(stream discovery.AggregatedDiscoveryS
 // Feed translated policies to the actual Rust data plane over Delta ADS.
 // The listener and local provider are test fixtures. No external AI service is used.
 func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) {
+	runProxy(t, before, after, checkBudget, nil)
+}
+
+func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(func(string) int, *atomic.Int32, func([]*api.Policy), func([]*api.Policy))) {
 	binary := os.Getenv("AGENTGATEWAY_BIN")
 	if binary == "" {
 		t.Log("set AGENTGATEWAY_BIN and AGW_TEST_TENANT_DATABASE_URL for the live proxy check")
@@ -310,6 +314,30 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	}
 	acked("1")
 	eventually(t, func() bool { return post("unknown") == 401 })
+	version := 1
+	install := func(list []*api.Policy) {
+		version++
+		ads.updates <- policies(list, fmt.Sprint(version))
+		acked(fmt.Sprint(version))
+	}
+	if verify != nil {
+		reject := func(list []*api.Policy) {
+			t.Helper()
+			version++
+			ads.updates <- policies(list, fmt.Sprint(version))
+			select {
+			case err := <-ads.errors:
+				require.ErrorContains(t, err, "budget backend mismatch")
+			case <-ads.acks:
+				t.Fatal("proxy accepted a different budget backend")
+			case <-ctx.Done():
+				t.Fatal("missing backend mismatch NACK")
+			}
+		}
+		verify(post, &calls, install, reject)
+		return
+	}
+
 	probe()
 	// Simulate a more specific authentication policy returning an ordinary
 	// credential with the same role. It must fail the enterprise Require rule.
@@ -323,13 +351,11 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		}
 		conflicting = append(conflicting, other)
 	}
-	ads.updates <- policies(conflicting, "2")
-	acked("2")
+	install(conflicting)
 	if code := post("test-virtual-key"); code != 403 {
 		t.Fatalf("substituted credential got HTTP %d", code)
 	}
-	ads.updates <- policies(before, "3")
-	acked("3")
+	install(before)
 	if code := post("test-virtual-key"); code != 200 {
 		t.Fatalf("valid key: HTTP %d", code)
 	}
@@ -364,12 +390,6 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 			t.Fatal("missing budget charge in OTLP access log")
 		}
 		t.Logf("observed 110/100 tokens on admin listener in [%v, %v)", start, end)
-	}
-	version := 3
-	install := func(list []*api.Policy) {
-		version++
-		ads.updates <- policies(list, fmt.Sprint(version))
-		acked(fmt.Sprint(version))
 	}
 	if native != nil {
 		require.NotNil(t, missing)
