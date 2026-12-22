@@ -285,7 +285,7 @@ async fn upgrade_from_untracked_schema_keeps_rows() {
 		.fetch_one(&pool)
 		.await
 		.unwrap();
-		assert_eq!(applied, 3, "{case}: migrations not recorded");
+		assert_eq!(applied, 2, "{case}: migrations not recorded");
 		pool.close().await;
 	}
 }

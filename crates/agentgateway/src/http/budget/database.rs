@@ -16,7 +16,7 @@ const XDS_DB_TIMEOUT: Duration = Duration::from_secs(12);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const SQLITE_SCHEMA: &str = concat!(
 	include_str!("sqlite_schema.sql"),
-	include_str!("postgres_migrations/0003_scope.sql")
+	include_str!("standalone_migrations/0001_scopes.sql")
 );
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
 pub(super) const POSTGRES_UPSERT: &str = concat!(
@@ -138,7 +138,8 @@ impl BudgetPolicy {
 			},
 		};
 		let _guard = self.flush_lock.lock().await;
-		let persisted = Self::read_persisted(&pool)
+		let persisted = self
+			.read_persisted(&pool)
 			.await
 			.context("failed to preload budget usage")?;
 		if self.database.set(pool).is_err() {
@@ -165,20 +166,24 @@ impl BudgetPolicy {
 	}
 
 	async fn read_persisted(
+		&self,
 		pool: &crate::database::DatabasePool,
 	) -> anyhow::Result<HashMap<String, PersistedBudgetUsage>> {
+		type Row = (String, i64, i64, Option<String>, i64, i64, Option<String>);
+		const WITH_SCOPES: &str = "SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, attribute_scope FROM budget_usage LEFT JOIN budget_attribute_scopes USING (budget_id)";
+		const NATIVE: &str = "SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, NULL::text FROM budget_usage";
 		let rows = match pool {
 			crate::database::DatabasePool::Sqlite(pool) => {
-				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64, Option<String>)>(
-					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, attribute_scope FROM budget_usage LEFT JOIN budget_attribute_scopes USING (budget_id)",
-				)
-				.fetch_all(pool)
-				.await?
+				sqlx::query_as::<_, Row>(WITH_SCOPES)
+					.fetch_all(pool)
+					.await?
 			},
 			crate::database::DatabasePool::Postgres(pool) => {
-				sqlx::query_as::<_, (String, i64, i64, Option<String>, i64, i64, Option<String>)>(
-					"SELECT budget_id, window_start, window_end, unit, used_amount, updated_at, attribute_scope FROM budget_usage LEFT JOIN budget_attribute_scopes USING (budget_id)",
-				)
+				sqlx::query_as::<_, Row>(if self.xds_postgres {
+					NATIVE
+				} else {
+					WITH_SCOPES
+				})
 				.fetch_all(pool)
 				.await?
 			},
@@ -349,7 +354,7 @@ impl BudgetPolicy {
 			}
 		}
 		self.acknowledge(pending);
-		let persisted = Self::read_persisted(pool).await?;
+		let persisted = self.read_persisted(pool).await?;
 		self.reconcile(persisted, Utc::now());
 		Ok(())
 	}
@@ -582,11 +587,22 @@ async fn migrate_postgres(pool: &sqlx::PgPool, xds: bool) -> anyhow::Result<()> 
 	// may share this database.
 	migrator.dangerous_set_table_name(POSTGRES_MIGRATIONS_TABLE);
 	let mut result = migrator.run_direct(None, &mut *connection, false).await;
-	if xds && result.is_ok() {
-		// Do not introduce an unknown migration into Standalone's history.
-		let mut receipts = sqlx_macros::migrate!("./src/http/budget/xds_migrations");
-		receipts.dangerous_set_table_name("_agentgateway_xds_budget_migrations");
-		result = receipts.run_direct(None, &mut *connection, false).await;
+	if result.is_ok() {
+		// Keep mode-specific migrations out of the shared history so earlier
+		// proxies can still connect during a rollback.
+		let (mut extra, table) = if xds {
+			(
+				sqlx_macros::migrate!("./src/http/budget/xds_migrations"),
+				"_agentgateway_xds_budget_migrations",
+			)
+		} else {
+			(
+				sqlx_macros::migrate!("./src/http/budget/standalone_migrations"),
+				"_agentgateway_standalone_budget_migrations",
+			)
+		};
+		extra.dangerous_set_table_name(table);
+		result = extra.run_direct(None, &mut *connection, false).await;
 	}
 	if let Err(err) = connection.close().await {
 		tracing::warn!(target: "budget", ?err, "failed to close budget database migration connection");
