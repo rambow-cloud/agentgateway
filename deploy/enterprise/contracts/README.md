@@ -22,3 +22,32 @@ go test -v -count=1 ./deploy/enterprise/contracts
 - `--render kubernetes-oidc candidate.yaml` 输入等价的完整 Helm 清单。使用相同 release enterprise-agentgateway、Namespace agentgateway-system 与样例覆盖，顺序也参与对照。Secret 值不参与比较。
 
 验证器不写入现有集群，不会迁移或接管已安装的资源。删除本次创建的本地基准目录即可清理。
+
+## 旧资源迁移预检
+
+预检只读取两个本地 JSON 快照和锁定的 CRD 目录，不连接 API Server。先核对当前上下文，确认两个资源组覆盖的命名空间、CRD 和 list 权限齐全。源文件含凭据摘要，请保存在私有目录，禁止上传。以下命令在仓库根目录执行，AGW_CONTRACTS 指向前面生成的基准。
+
+```bash
+set -eu
+umask 077
+dir=$(mktemp -d)
+snapshot() {
+  local group=$1
+  kubectl get "enterpriseagentgatewaybudgets.$group,enterpriseagentgatewaypolicies.$group,enterpriseagentgatewayrolebindings.$group,enterpriseagentgatewayrbacpolicies.$group" -A -o json
+}
+snapshot enterprise.agentgateway.dev >"$dir/source.json"
+snapshot enterpriseagentgateway.solo.io >"$dir/target.json"
+sha256sum "$dir/source.json" "$dir/target.json" >"$dir/before"
+rc=0
+python deploy/enterprise/contracts/preflight.py "$AGW_CONTRACTS" \
+  "$dir/source.json" "$dir/target.json" >"$dir/report.json" || rc=$?
+sha256sum -c "$dir/before"
+echo "$dir/report.json"
+exit "$rc"
+```
+
+若目标组尚未安装，先由集群管理员确认四个目标 CRD 均不存在，才可将第二次 snapshot 替换为 `printf '%s\n' '{"apiVersion":"v1","kind":"List","metadata":{},"items":[]}' >"$dir/target.json"`。禁止用空列表代替权限错误或部分导出的结果。多资源查询没有跨类型事务，切换前冻结配置写入并重新导出。
+
+退出码 2 表示输入或契约异常，1 表示需要人工处理，0 仅表示快照没有旧资源。当前四类旧 spec 均存在不等价字段。报告中的引用按 kind、namespace、name 排列，Cluster 目标的 namespace 为空。每条来源记录标识、所有者、管理标签、对象指纹及目标定位，不输出原始 spec。RoleBinding 同名汇聚、已有目标、缺失引用均标为冲突。虚拟密钥摘要不能还原原始凭据，必须另行签发。旧授权依赖集群权限，禁止直接放宽为 manage。
+
+保留原控制器版本、values、源快照和账本备份。按报告顺序先与资源所有者解决命名与权限，再在隔离环境验证新凭据、角色、预算及策略引用。验证前不切流、不接管已有对象、不删除旧 CRD。若切换后发现异常，停止新写入，核对增量用量和密钥撤销记录，再将入口切回原控制器。不要用旧快照覆盖已经发生变化的账本或恢复已撤销凭据。
