@@ -44,6 +44,8 @@ func TestNestedTraceObjects(t *testing.T) {
 	require.NoError(t, err)
 	for _, v := range []any{
 		map[string]string{"arguments": "private"},
+		[]any{fields{"arguments": "private"}},
+		[]any{[]any{fields{"arguments": "private"}}},
 		fields{"arguments": fields{"customer@example.org": fields{"value": "private"}}},
 	} {
 		require.Equal(t, fields{"mcp.tool": redactedTrace}, traceAttributes(fields{"mcp.tool": v}, metadata, false))

@@ -97,8 +97,7 @@ func traceField(column, path string) string {
 func (a API) traceRows(ctx context.Context, search traceSearch, get traceDetail, payload bool) ([]fields, error) {
 	query := `WITH toJSONString(ResourceAttributes) AS resource, toJSONString(SpanAttributes) AS attrs
 SELECT Timestamp,TraceId,SpanId,ParentSpanId,Duration,resource,attrs FROM otel_traces_json
-WHERE Timestamp >= fromUnixTimestamp64Milli(?) AND Timestamp <= fromUnixTimestamp64Milli(?)
- AND match(TraceId,'^[0-9a-f]{32}$') AND match(SpanId,'^[0-9a-f]{16}$')
+WHERE match(TraceId,'^[0-9a-f]{32}$') AND match(SpanId,'^[0-9a-f]{16}$')
  AND JSONExtractString(resource,'cluster_name')=?`
 	from, to := search.TimeRange.From, search.TimeRange.To
 	if to.IsZero() {
@@ -111,7 +110,13 @@ WHERE Timestamp >= fromUnixTimestamp64Milli(?) AND Timestamp <= fromUnixTimestam
 	if !from.Before(to) || to.Sub(from) > window || from.Year() < 1970 || to.Year() > 2261 || len(search.Query) > 256 {
 		return nil, errTraceFilter
 	}
-	args := []any{from.UnixMilli(), to.UnixMilli(), a.Identity.cluster}
+	args := []any{a.Identity.cluster}
+	// A deep link may refer to a historical search. Do not apply the
+	// default recent window to exact-ID reads.
+	if (get.ID == "" && search.Filters.TraceID == "") || !search.TimeRange.From.IsZero() || !search.TimeRange.To.IsZero() {
+		query += " AND Timestamp >= fromUnixTimestamp64Milli(?) AND Timestamp < fromUnixTimestamp64Milli(?)"
+		args = append(args, from.UnixMilli(), to.UnixMilli())
+	}
 	if search.Query != "" {
 		// Never search arbitrary attributes. A match count can disclose
 		// a value even when its presentation is redacted.

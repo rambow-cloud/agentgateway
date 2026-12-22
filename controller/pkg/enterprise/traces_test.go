@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +27,10 @@ func traceStore(t *testing.T, kind string) API {
 			resource = "toJSONString(" + resource + ")::JSON"
 		}
 		exec("INSERT INTO otel_traces_json SELECT now64(9),?,'0123456789abcdef','ffffffffffffffff',4000000,"+resource+","+attrs, traceFixture, row[0], row[1], row[2])
+	}
+	if kind == "JSON" {
+		exec(`INSERT INTO otel_traces_json SELECT now64(9)-INTERVAL 44 DAY,'11111111111111111111111111111111','0123456789abcdef','',1000000,
+			'{"cluster_name":"east","k8s.namespace.name":"team-a"}'::JSON,'{"mcp.tool":[{"arguments":"private array"}]}'::JSON`)
 	}
 	_, id := testIdentity(t)
 	id.fine = true
@@ -64,6 +69,20 @@ func TestTraceStorage(t *testing.T) {
 			require.Equal(t, "private args", value(got[0], "attributes", "mcp.tool.arguments"))
 		})
 	}
+}
+
+func TestHistoricalTrace(t *testing.T) {
+	api := traceStore(t, "JSON")
+	search := traceSearch{IncludeAttributes: true}
+	search.TimeRange.From = time.Now().AddDate(0, 0, -45)
+	search.TimeRange.To = time.Now().AddDate(0, 0, -43)
+	rows, err := api.traceRows(t.Context(), search, traceDetail{}, false)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, redactedTrace, value(rows[0], "attributes", "mcp.tool"))
+	detail, err := api.traceRows(t.Context(), traceSearch{}, traceDetail{ID: value(rows[0], "id"), IncludePayload: true}, false)
+	require.NoError(t, err)
+	require.Equal(t, rows, detail)
 }
 
 func TestTraceAccess(t *testing.T) {
