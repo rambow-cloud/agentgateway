@@ -126,6 +126,8 @@ docker compose restart gateway
 
 ## 外部身份和数据库
 
+已有混合存储的实例可选择[升级共享目录表](directory/README.md)。
+
 生产接入从独立的 [外部配置](external.yaml) 和 [Compose 文件](compose.external.yaml) 起步。需要专用 PostgreSQL 17 数据库，数据库账号需要初始化表和迁移的权限。使用有证书校验的连接和私有网络。先准备可信 HTTPS 反向代理，将管理域名下所有路径转发到 127.0.0.1:4100，保留原始 Host 及请求路径。单独保护数据端口 4000。不要转发管理员端口。
 
 1. 在 IdP 创建机密 OIDC 客户端，启用授权码流程，允许 openid、profile、email。登记精确回调地址，例如 https://console.example.com/oauth/callback。确认网关与浏览器均可访问 issuer 及其发现文档。
