@@ -425,10 +425,7 @@ pub struct Config {
 	pub fields: LoggingFields,
 	/// Compiled standard attributes, replaced on config reload and snapshotted per request.
 	#[serde(skip)]
-	pub standard_attributes: Arc<arc_swap::ArcSwap<LoggingFields>>,
-	/// Compiled `standardAttributes.session`, replaced on config reload.
-	#[serde(skip)]
-	pub session: Arc<arc_swap::ArcSwapOption<cel::Expression>>,
+	pub standard_attributes: Arc<arc_swap::ArcSwap<StandardAttributes>>,
 	/// Level sets the level for logs
 	pub level: String,
 	/// Format sets the logging format (text or json)
@@ -618,6 +615,21 @@ impl TraceSampler {
 	}
 }
 
+/// Published as a unit so a request retains the same session, dimensions and revision.
+#[derive(Default, Debug)]
+pub struct StandardAttributes {
+	pub fields: LoggingFields,
+	pub session: Option<Arc<cel::Expression>>,
+	pub revision: Option<String>,
+}
+
+impl std::ops::Deref for StandardAttributes {
+	type Target = LoggingFields;
+	fn deref(&self) -> &Self::Target {
+		&self.fields
+	}
+}
+
 #[derive(Debug)]
 pub struct CelLogging {
 	pub cel_context: cel::ContextBuilder,
@@ -625,7 +637,7 @@ pub struct CelLogging {
 	pub fields: LoggingFields,
 	pub otlp_filter: Option<Arc<cel::Expression>>,
 	pub otlp_fields: LoggingFields,
-	pub standard_attributes: LoggingFields,
+	pub standard_attributes: Arc<StandardAttributes>,
 	pub database_fields: LoggingFields,
 	pub metric_fields: MetricFields,
 	pub otel_attribute_names: semconv::OtelAttributeNames,
@@ -772,7 +784,7 @@ impl<'a> CelLoggingExecutor<'a> {
 
 impl CelLogging {
 	pub fn new(cfg: Config, metrics: MetricsConfig) -> Self {
-		let standard_attributes = cfg.standard_attributes.load().as_ref().clone();
+		let standard_attributes = cfg.standard_attributes.load_full();
 		let mut cel_context = cel::ContextBuilder::new();
 		if let Some(f) = &cfg.filter {
 			cel_context.register_log_expression(f.as_ref());
@@ -1742,7 +1754,7 @@ impl Drop for DropOnLog {
 			}
 
 			let mcp = log.mcp_status.take();
-			if let Some(mut capture) = log.meter.take() {
+			let metered = log.meter.take().and_then(|mut capture| {
 				capture.attempt(
 					log.retry_attempt.unwrap_or_default(),
 					log.status,
@@ -1751,8 +1763,10 @@ impl Drop for DropOnLog {
 					mcp.as_ref(),
 					self.body_pending || downstream_disconnect || log.error.is_some(),
 				);
+				let audit = capture.audit();
 				capture.finish();
-			}
+				audit
+			});
 			let guardrails = log.guardrails.take().filter(|g| !g.is_empty());
 			let request_handle = log.request_handle.take();
 			let delegated_provider_request_handle = log.delegated_provider_request_handle.take();
@@ -2231,6 +2245,23 @@ impl Drop for DropOnLog {
 						.map(ValueBag::capture_serde1),
 				),
 				("agw.ai.original_model", log.original_model.untrusted()),
+				(
+					"agw.metering.event_id",
+					metered.as_ref().map(|(id, _)| id.as_str().into()),
+				),
+				(
+					"agw.metering.scope",
+					metered.as_ref().map(|(_, scope)| (*scope).into()),
+				),
+				(
+					"agw.dimensions.revision",
+					log
+						.cel
+						.standard_attributes
+						.revision
+						.as_deref()
+						.map(Into::into),
+				),
 				(
 					"agw.ai.budgets.no_match_action",
 					log.budget_no_match_action.map(Into::into),
@@ -3204,7 +3235,7 @@ mod tests {
 			otlp_filter: None,
 			otlp_fields: LoggingFields::default(),
 			metric_fields: MetricFields::default(),
-			standard_attributes: LoggingFields::default(),
+			standard_attributes: Default::default(),
 			database_fields: LoggingFields::default(),
 			otel_attribute_names: Default::default(),
 		};

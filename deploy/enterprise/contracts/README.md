@@ -188,6 +188,18 @@ AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controll
 
 重试用例以 gpt-4o-mini 为客户端模型，先向 OpenAI 格式的 primary 发起请求。上游返回 503，代理切换到 secondary 的 backup 后成功。预算同时匹配 requestedModel、model 和 provider。检查管理端状态，只有最终条目扣除 110 tokens，后续无效密钥返回 401，超限返回 429，两次都不增加用量。
 
+### 请求归属与计量对账
+
+[官方自定义维度](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)使用 `config.standardAttributes`。本项目增加以下审计字段，不增加 YAML 或 CRD 字段。请求开始时固定会话表达式、维度及其版本，后续 Kubernetes 选模和预算检查沿用这份快照。日志导出端需要保留这些字段。
+
+|访问日志字段|核对方式|
+|---|---|
+|`agw.dimensions.revision`|显式配置时为有效映射按键排序后的 UTF-8 紧凑 JSON 的 SHA-256，可用 [attributes.py](attributes.py) 核对。修改密钥元数据不会改变该版本。|
+|`agw.metering.event_id`|启用计量且记录尝试时对应 `agw_usage_events.id`。用 `agw_charges.event_id` 查各次尝试。预算扣费的 `agw.ai.budgets.charges[].event` 是另一标识。|
+|`agw.metering.scope`|计量归属为 `resolved` 或 `unresolved`。它表示是否存在可信租户映射，不能代替各预算维度的匹配结果。|
+
+使用上节的代理二进制和独立空库运行 `AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controller/pkg/enterprise -run '^TestIdentitySnapshotProxy$'`。测试使用固定的 Operator 虚拟密钥名、两代密钥和两个计费主体，不把凭据写入审计字段。报表使用请求当时的账本主体，不按当前目录重新分摊。不要将密钥、Authorization 或令牌原文配置为自定义日志字段或维度。
+
 ## 校验可选的 Identity Service 资源
 
 按[官方安装说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/identity-service/setup/)在官方 CRD Chart 设置 `installIdentityConfigCRD=true`，升级时始终保留该值，以免 Helm 删除 CRD 和已有配置。未启用时默认不安装。这里独立验证两种渲染结果，不会更改集群或部署 Identity Service。

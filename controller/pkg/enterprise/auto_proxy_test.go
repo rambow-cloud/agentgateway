@@ -141,6 +141,7 @@ func TestRetryModelBudgetProxy(t *testing.T) {
 		require.NotEmpty(t, value(charges[0], "event"))
 		require.Equal(t, 401, p.post("unknown"))
 		failed := p.lastLog()
+		delete(failed, "agw.dimensions.revision")
 		require.Equal(t, map[string]string{"probe.id": failed["probe.id"]}, failed)
 		require.Equal(t, 429, p.post("test-virtual-key"))
 		require.Equal(t, want, usage())

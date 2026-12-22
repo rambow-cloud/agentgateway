@@ -673,7 +673,7 @@ mod tests {
 			otlp_filter: None,
 			otlp_fields: LoggingFields::default(),
 			metric_fields: MetricFields::default(),
-			standard_attributes: LoggingFields::default(),
+			standard_attributes: Default::default(),
 			database_fields: LoggingFields::default(),
 			otel_attribute_names: Default::default(),
 		};

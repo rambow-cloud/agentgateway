@@ -397,6 +397,19 @@ fn assignment_for_route(
 }
 
 impl Capture {
+	pub(crate) fn audit(&self) -> Option<(String, &'static str)> {
+		(!self.event.attempts.is_empty()).then(|| {
+			(
+				self.event.id.clone(),
+				if self.event.scope.is_some() {
+					"resolved"
+				} else {
+					"unresolved"
+				},
+			)
+		})
+	}
+
 	pub(crate) fn attempt(
 		&mut self,
 		attempt: u8,

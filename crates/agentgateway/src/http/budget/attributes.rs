@@ -640,7 +640,10 @@ impl BudgetPolicy {
 	#[allow(clippy::result_large_err)]
 	pub(crate) fn apply_attributes(
 		&self,
-		native: Option<(&KubernetesBudgets, Arc<LoggingFields>)>,
+		native: Option<(
+			&KubernetesBudgets,
+			Arc<crate::telemetry::log::StandardAttributes>,
+		)>,
 		req: &crate::http::Request,
 		model: &str,
 		provider: &str,
@@ -666,7 +669,7 @@ impl BudgetPolicy {
 			.map_err(ProxyError::Processing)?;
 		let matches = attrs
 			.matches(
-				native.as_ref().map(|(p, fields)| (*p, fields.as_ref())),
+				native.as_ref().map(|(p, fields)| (*p, &fields.fields)),
 				req,
 				model,
 				provider,

@@ -202,7 +202,8 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 						for _, attr := range record.Attributes {
 							var destination chan string
 							switch attr.Key {
-							case "probe.id", "gen_ai.request.model", "gen_ai.provider.name", "agw.ai.original_model", "gen_ai.response.model":
+							case "agw.dimensions.revision", "agw.metering.event_id", "agw.metering.scope", "agentgateway.legacyBudgetUser",
+								"probe.id", "gen_ai.request.model", "gen_ai.provider.name", "agw.ai.original_model", "gen_ai.response.model":
 								log[attr.Key] = attr.Value.GetStringValue()
 								continue
 							case "agw.ai.budgets.no_match_action":
