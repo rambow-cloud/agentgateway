@@ -42,6 +42,7 @@ export function destinationSummary(row: ConfigResource, routes: ConfigResource[]
 	const v = row.value as Projected;
 	const endpoints = v.endpoints ?? [];
 	function status() {
+		if (row.source !== 'managed') return 'Configured';
 		if (row.resourceKind === 'Service') {
 			if (!endpoints.length) return v.partialEndpoints ? 'Unknown' : 'No endpoints';
 			if (endpoints.every(e => e.ready === false)) return 'Not ready';
@@ -65,7 +66,7 @@ export function destinationSummary(row: ConfigResource, routes: ConfigResource[]
 }
 
 export function TargetDetails({ row, routes }: { row: ConfigResource; routes: ConfigResource[] }) {
-	if (row.source !== 'managed') return null;
+	if (row.source !== 'managed' && row.kind !== 'llm.provider') return null;
 	const v = row.value as Projected;
 	if (row.kind === 'llm.model') {
 		const condition = (l: Listener, key: string) =>

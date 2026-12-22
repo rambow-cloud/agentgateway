@@ -6,7 +6,7 @@ import type { ConfigResource } from '@/api/configResourcesApi';
 import { Panel } from '@/components/Primitives';
 import type { LocalAttachedRoute, LocalGateway } from '@/gateway-config';
 import { useConfigResourcesByKind } from '@/hooks';
-import { localGateways, localListeners } from '@/trafficInventory';
+import { localGateways, localListeners, refersToBackend, resourceKey } from '@/trafficInventory';
 
 type Conditions = Partial<
 	Record<
@@ -48,10 +48,6 @@ type Traffic = {
 	rules?: Rule[];
 	hostnames?: string[];
 };
-
-export function resourceKey(row: ConfigResource) {
-	return row.uid || `${row.source}:${row.id}`;
-}
 
 function conditions(c?: Conditions) {
 	return (
@@ -185,6 +181,16 @@ export function relatedRows(
 }
 
 export function destinationRoutes(destination: ConfigResource, routes: ConfigResource[]) {
+	if (destination.source !== 'managed') {
+		if (destination.resourceKind !== 'Backend') return [];
+		return routes.filter(
+			row =>
+				row.source !== 'managed' &&
+				(row.value as LocalAttachedRoute).backends?.some(b =>
+					refersToBackend(b.backend, destination.id)
+				)
+		);
+	}
 	return routes.filter(
 		row =>
 			row.cluster === destination.cluster &&
@@ -207,7 +213,11 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 	const related = useConfigResourcesByKind(gateway ? 'traffic.route' : 'traffic.gateway', {
 		watch: true
 	});
-	const backends = useConfigResourcesByKind('llm.provider', { enabled: !gateway, watch: true });
+	const backends = useConfigResourcesByKind('llm.provider', {
+		enabled: !gateway,
+		watch: true,
+		view: 'destinations'
+	});
 	const v = row.value as Traffic;
 	const peers = (related.data?.resources ?? []).filter(peer =>
 		gateway ? attached(peer, row) : attached(row, peer)

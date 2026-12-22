@@ -12,12 +12,8 @@ import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/h
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
 import { PolicyDetails, policySummary } from '@/pages/PolicyInventory';
 import { destinationSummary, listenerSummary, TargetDetails } from '@/pages/ResourceTargets';
-import {
-	resourceKey,
-	TrafficDetails,
-	TrafficStatus,
-	trafficSummary
-} from '@/pages/TrafficInventory';
+import { TrafficDetails, TrafficStatus, trafficSummary } from '@/pages/TrafficInventory';
+import { resourceKey } from '@/trafficInventory';
 
 export const collections = [
 	{
@@ -46,7 +42,10 @@ export const collections = [
 type Collection = (typeof collections)[number];
 
 function InventoryCount({ item }: { item: Collection }) {
-	const query = useConfigResourcesByKind(item.kind, { watch: true });
+	const query = useConfigResourcesByKind(item.kind, {
+		watch: true,
+		view: item.key === 'destinations' ? 'destinations' : undefined
+	});
 	const Icon = item.icon;
 	return (
 		<Link to="/inventory/$collection" params={{ collection: item.key }} className="inventory-count">
@@ -157,8 +156,6 @@ function summary(row: ConfigResource) {
 				text('visibility') || 'public',
 				row.source === 'managed' ? listenerSummary(row) : list('gateways') || text('gateways')
 			];
-		case 'llm.provider':
-			return [text('type') || text('provider') || 'Provider', text('name')];
 		default:
 			return [row.kind.split('.')[0].toUpperCase(), row.id];
 	}
@@ -220,8 +217,9 @@ function ResourceDetails({
 	state: InventoryState;
 	routes: ConfigResource[];
 }) {
-	const [first, second] = summary(row);
-	const labels = row.kind === 'llm.model' ? ['Provider', 'Match'] : ['Type', 'Name'];
+	const destination = row.kind === 'llm.provider';
+	const [first, second] = destination ? destinationSummary(row, routes) : summary(row);
+	const labels = row.kind === 'llm.model' ? ['Provider', 'Match'] : ['Type', 'Status'];
 	return (
 		<Panel>
 			<div className="key-toolbar">
@@ -236,7 +234,9 @@ function ResourceDetails({
 					<Descriptions.Item label="API version">{row.apiVersion}</Descriptions.Item>
 				)}
 				<Descriptions.Item label={labels[0]}>{first || '—'}</Descriptions.Item>
-				<Descriptions.Item label={labels[1]}>{second || '—'}</Descriptions.Item>
+				<Descriptions.Item label={labels[1]}>
+					{destination ? <TrafficStatus status={second} /> : second || '—'}
+				</Descriptions.Item>
 			</Descriptions>
 			<TargetDetails row={row} routes={routes} />
 		</Panel>
@@ -254,7 +254,10 @@ function Resources({
 	preview?: boolean;
 	state?: InventoryState;
 }) {
-	const query = useConfigResourcesByKind(kind, { watch: true });
+	const query = useConfigResourcesByKind(kind, {
+		watch: true,
+		view: kind === 'llm.provider' ? 'destinations' : undefined
+	});
 	const traffic = kind === 'traffic.gateway' || kind === 'traffic.route';
 	const relatedRoutes = kind === 'traffic.gateway' || kind === 'llm.provider';
 	const routes = useConfigResourcesByKind('traffic.route', { enabled: relatedRoutes });
@@ -288,7 +291,7 @@ function Resources({
 				...row,
 				details: info
 					? Object.values(info)
-					: kind === 'llm.provider' && row.source === 'managed'
+					: kind === 'llm.provider'
 						? destinationSummary(row, related)
 						: summary(row),
 				info
@@ -380,7 +383,7 @@ function Resources({
 				)}
 			</div>
 			<Table<(typeof rows)[number]>
-				rowKey={row => JSON.stringify([row.source, row.id, row.uid])}
+				rowKey={resourceKey}
 				scroll={{ x: 640 }}
 				pagination={preview ? false : { hideOnSinglePage: true, pageSize: 15 }}
 				loading={query.isLoading}
@@ -443,7 +446,7 @@ function Resources({
 											{ title: 'Type', dataIndex: ['details', 1] },
 											{ title: 'Targets', dataIndex: ['details', 2] }
 										]
-									: state?.managed && kind === 'llm.provider'
+									: kind === 'llm.provider'
 										? [
 												{
 													title: 'Status',
@@ -470,7 +473,10 @@ function Resources({
 											}
 										]
 									: []),
-								{ title: 'Source', dataIndex: state?.managed ? 'resourceKind' : 'source' }
+								{
+									title: 'Source',
+									dataIndex: state?.managed || kind === 'llm.provider' ? 'resourceKind' : 'source'
+								}
 							])
 				]}
 			/>

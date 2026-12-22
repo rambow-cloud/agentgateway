@@ -255,7 +255,7 @@ func TestNamespaceController(t *testing.T) {
 		for _, row := range []struct{ kind, apiKind, name, spec string }{
 			{"traffic.gateway", "Gateway", "ingress", `{"gatewayClassName":"agentgateway","listeners":[{"name":"http","protocol":"HTTP","port":8080},{"name":"public","protocol":"HTTP","port":8081}]}`},
 			{"traffic.route", "HTTPRoute", "chat", `{"parentRefs":[{"name":"ingress"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/chat"},"headers":[{"name":"X-Tenant","value":"private-match"}]}],"backendRefs":[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"chat-provider","weight":80},{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"fallback","weight":20}]}]}`},
-			{"llm.provider", "AgentgatewayBackend", "chat-provider", `{"ai":{"provider":{"openai":{"model":"gpt-4o-mini"}}},"policies":{"auth":{"secretRef":{"name":"private-provider"}}}}`},
+			{"llm.provider", "AgentgatewayBackend", "chat-provider", `{"static":{"host":"chat-provider.invalid","port":443},"policies":{"auth":{"secretRef":{"name":"private-provider"}}}}`},
 			{"llm.model", "AgentgatewayModel", "backend-only", `{"parentRefs":[{"name":"ingress"}],"visibility":"Internal","provider":"OpenAI","match":{"model":"internal-mini"}}`},
 			{"llm.model", "AgentgatewayModel", "general", `{"parentRefs":[{"name":"ingress"}],"provider":"OpenAI","match":{"model":"gpt-*"}}`},
 			{"llm.model", "AgentgatewayModel", "chat-mini", `{"parentRefs":[{"name":"ingress"}],"provider":"OpenAI","match":{"model":"gpt-4o-mini"}}`},

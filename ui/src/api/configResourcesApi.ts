@@ -121,8 +121,11 @@ export function listConfigResources() {
 	return requestJson<ConfigResourcesResponse>('/api/config/resources');
 }
 
-export function listConfigResourcesByKind<K extends ConfigResourceKind>(kind: K) {
-	const path = `/api/config/resources/${encodeURIComponent(kind)}`;
+export function listConfigResourcesByKind<K extends ConfigResourceKind>(
+	kind: K,
+	view?: 'destinations'
+) {
+	const path = `/api/config/resources/${encodeURIComponent(kind)}${view ? '?view=destinations' : ''}`;
 	if (kind === 'llm.budget') {
 		// Preserve literal nanodollars and 64-bit integers in the presentation model.
 		return requestText(path).then((text): ConfigResourcesResponse<K> => {

@@ -79,13 +79,23 @@ async function run() {
 				Destinations: "chat-provider",
 				Models: folder === "kubernetes" ? "gpt-4o-mini" : "team/fast",
 			};
-			// Standalone currently lists LLM providers here, not named HTTP backends.
-			if (folder === "standalone" && label === "Destinations")
-				await expect(page.locator(".ant-empty-description")).toBeVisible();
-			else await expect(row(match[label])).toBeVisible();
+			await expect(row(match[label])).toBeVisible();
 			if (folder === "kubernetes" && label === "Models")
 				await expect(row("internal-mini")).toBeVisible();
 			await snap(folder + "/" + label.toLowerCase());
+			if (label === "Destinations") {
+				await field("Search destinations").fill("chat-provider");
+				await expect(by("cell", "chat")).toBeVisible();
+				await click("chat-provider");
+				await page.reload();
+				await expect(by("heading", "chat-provider")).toBeVisible();
+				await expect(row("chat-provider.invalid")).toContainText("443");
+				await snap(folder + "/destination-details");
+				await by("tab", "Routes").click();
+				await expect(by("link", "chat")).toBeVisible();
+				await snap(folder + "/destination-routes");
+				await click("Back to list");
+			}
 			if (label === "Gateways") {
 				if (folder === "kubernetes")
 					await expect(row("ingress")).toContainText("Active");
@@ -117,9 +127,9 @@ async function run() {
 					await expect(row("/chat")).toContainText("Weight 20");
 				} else await expect(row("chat-provider")).toBeVisible();
 				await snap(folder + "/rules");
+				await by("tab", "Destinations").click();
+				await expect(by("link", "chat-provider")).toBeVisible();
 				if (folder === "kubernetes") {
-					await by("tab", "Destinations").click();
-					await expect(by("link", "chat-provider")).toBeVisible();
 					await expect(by("link", "fallback")).toHaveCount(0);
 					await by("tab", "Gateways").click();
 					const gatewayURL = "**/api/config/resources/traffic.gateway";

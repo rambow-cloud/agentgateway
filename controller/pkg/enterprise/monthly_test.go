@@ -54,6 +54,14 @@ func exerciseMonthly(t *testing.T, op Operator) {
 	}
 	wait := func(legacy bool) {
 		eventually(t, func() bool {
+			// The Secret is published before the native policy. Wait for both
+			// before the attachment test writes to the status subresource.
+			parent := get("policies", "chat")
+			status, _ := parent.Object["status"].(fields)
+			conditions := objects(status, "conditions")
+			if len(conditions) != 1 || conditions[0]["observedGeneration"] != parent.GetGeneration() {
+				return false
+			}
 			sec, err := op.namespaced(secrets).Get(ctx, "agw-access-chat", metav1.GetOptions{})
 			check(t, err)
 			raw, err := base64.StdEncoding.DecodeString(value(sec.Object, "data", "alice"))

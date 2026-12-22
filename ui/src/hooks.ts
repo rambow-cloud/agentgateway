@@ -127,7 +127,7 @@ export function useConfigResources(options?: { enabled?: boolean }) {
 
 export function useConfigResourcesByKind<K extends ConfigResourceKind>(
 	kind: K,
-	options?: { enabled?: boolean; watch?: boolean }
+	options?: { enabled?: boolean; watch?: boolean; view?: 'destinations' }
 ) {
 	const { data } = useRuntimeInfo();
 	const scope = data?.ui.governance;
@@ -136,8 +136,8 @@ export function useConfigResourcesByKind<K extends ConfigResourceKind>(
 	const watch = options?.watch || (!!access && kind === 'traffic.route');
 	const hidden = !!scope && !scope.permissions[kind]?.includes('list');
 	const query = useQuery({
-		queryKey: ['configResources', kind, access],
-		queryFn: () => listConfigResourcesByKind(kind),
+		queryKey: ['configResources', kind, access, options?.view],
+		queryFn: () => listConfigResourcesByKind(kind, options?.view),
 		enabled: !hidden && (options?.enabled ?? true),
 		gcTime: access ? 0 : undefined,
 		refetchInterval: watch ? 10000 : false,
