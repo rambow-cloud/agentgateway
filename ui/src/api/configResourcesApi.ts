@@ -1,4 +1,5 @@
-import { requestJson } from '@/api/base';
+import { requestJson, requestText } from '@/api/base';
+import type { BudgetStatus } from '@/api/budgetsApi';
 import { requestConfigWrite } from '@/api/configApi';
 import type { LocalAttachedRoute, LocalAttachedTCPRoute, LocalUIConfig } from '@/gateway-config';
 import type {
@@ -14,6 +15,7 @@ import type {
 
 export type ConfigResourceKind =
 	| 'modelCatalog'
+	| 'llm.budget'
 	| 'llm.provider'
 	| 'llm.model'
 	| 'llm.virtualModel'
@@ -46,33 +48,48 @@ export type TrafficGatewayResource = TrafficGateway & { name: string };
 export type TrafficRouteResource = LocalAttachedRoute & { name: string };
 export type TrafficTcpRouteResource = LocalAttachedTCPRoute & { name: string };
 
-export type ConfigResourceValue<K extends ConfigResourceKind> = K extends 'modelCatalog'
-	? { base?: unknown; custom?: unknown }
-	: K extends 'llm.settings'
-		? LlmSettingsResource
-		: K extends 'ui.settings'
-			? UiSettingsResource
-			: K extends 'llm.provider'
-				? LlmProvider
-				: K extends 'llm.model'
-					? LlmModel
-					: K extends 'llm.virtualModel'
-						? LlmVirtualModel
-						: K extends 'llm.apiKey' | 'identity.apiKey'
-							? VirtualApiKey
-							: K extends 'mcp.target'
-								? McpTargetResource
-								: K extends 'mcp.settings'
-									? McpSettingsResource
-									: K extends 'traffic.gateway'
-										? TrafficGatewayResource
-										: K extends 'traffic.route'
-											? TrafficRouteResource
-											: K extends 'traffic.tcpRoute'
-												? TrafficTcpRouteResource
-												: K extends PolicyResourceKind
-													? unknown
-													: never;
+export interface BudgetEntry {
+	name: string;
+	subject?: Record<string, string>;
+	limit: { amount: string; unit: 'USD' | 'Tokens' };
+	window?: {
+		rolling?: string;
+		unit?: 'Day' | 'Week' | 'Month' | 'Year';
+		alignment?: 'Calendar' | 'Fixed';
+		timeZone?: string;
+	};
+	onBudgetExceeded: 'Audit' | 'Block' | 'Degrade';
+}
+
+export type ConfigResourceValue<K extends ConfigResourceKind> = K extends 'llm.budget'
+	? BudgetEntry | { budgets: BudgetEntry[] }
+	: K extends 'modelCatalog'
+		? { base?: unknown; custom?: unknown }
+		: K extends 'llm.settings'
+			? LlmSettingsResource
+			: K extends 'ui.settings'
+				? UiSettingsResource
+				: K extends 'llm.provider'
+					? LlmProvider
+					: K extends 'llm.model'
+						? LlmModel
+						: K extends 'llm.virtualModel'
+							? LlmVirtualModel
+							: K extends 'llm.apiKey' | 'identity.apiKey'
+								? VirtualApiKey
+								: K extends 'mcp.target'
+									? McpTargetResource
+									: K extends 'mcp.settings'
+										? McpSettingsResource
+										: K extends 'traffic.gateway'
+											? TrafficGatewayResource
+											: K extends 'traffic.route'
+												? TrafficRouteResource
+												: K extends 'traffic.tcpRoute'
+													? TrafficTcpRouteResource
+													: K extends PolicyResourceKind
+														? unknown
+														: never;
 
 export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKind> {
 	kind: K;
@@ -80,6 +97,10 @@ export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKin
 	uid?: string;
 	resourceVersion?: string;
 	playgroundPaths?: string[];
+	partial?: boolean;
+	enforced?: 'True' | 'False' | 'Unknown';
+	reason?: string;
+	budgetStatus?: BudgetStatus;
 	cluster?: string;
 	namespace?: string;
 	apiVersion?: string;
@@ -111,9 +132,19 @@ export function listConfigResources() {
 }
 
 export function listConfigResourcesByKind<K extends ConfigResourceKind>(kind: K) {
-	return requestJson<ConfigResourcesResponse<K>>(
-		`/api/config/resources/${encodeURIComponent(kind)}`
-	);
+	const path = `/api/config/resources/${encodeURIComponent(kind)}`;
+	if (kind === 'llm.budget') {
+		// Preserve literal nanodollars and 64-bit integers in the presentation model.
+		return requestText(path).then(
+			(text): ConfigResourcesResponse<K> =>
+				JSON.parse(text, (key: string, value: unknown, context?: { source: string }) =>
+					key === 'amount' && typeof value === 'number'
+						? (context?.source ?? (Number.isSafeInteger(value) ? String(value) : '—'))
+						: value
+				)
+		);
+	}
+	return requestJson<ConfigResourcesResponse<K>>(path);
 }
 
 /** Creates or replaces resources. With `createOnly`, an existing one fails with 409. */

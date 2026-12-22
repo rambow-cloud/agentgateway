@@ -48,6 +48,10 @@ func managementPermissions(allowed permissionCheck) map[string][]string {
 
 func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck) {
 	permissions := managementPermissions(allowed)
+	if a.CostManagement && a.Identity != nil && a.caller.user != "" {
+		// Native rows are authorized per entry, independently of legacy budgets.
+		permissions["llm.budget"] = []string{"list"}
+	}
 	for kind := range inventory {
 		if allowed(kind, "list", "") {
 			permissions[kind] = []string{"list"}

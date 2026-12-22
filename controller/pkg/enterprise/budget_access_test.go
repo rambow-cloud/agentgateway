@@ -2,6 +2,8 @@ package enterprise
 
 import (
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -101,4 +103,52 @@ func TestBudgetInventory(t *testing.T) {
 	require.JSONEq(t, partial, get("finops", "", 200))
 	a.CostManagement = false
 	get("admins", "", 403)
+}
+
+func TestBudgetResourceStatus(t *testing.T) {
+	o := contractSample(t, "budget")
+	o.SetGeneration(3)
+	o.Object["status"] = fields{"conditions": []any{fields{"type": "Enforced", "reason": "NotReferenced", "status": "False", "message": "private diagnostic", "observedGeneration": int64(3)}}}
+	b := budgetAccess{caller: subject{user: "alice", roles: []string{"global.Reader"}}}
+	row := b.project(o)
+	require.Equal(t, "NotReferenced", row["reason"])
+	require.NotContains(t, row, "message")
+	o.SetGeneration(4)
+	require.NotContains(t, b.project(o), "reason")
+	o.SetGeneration(3)
+	objects(o.Object["spec"].(fields), "budgets")[0]["subject"] = fields{"user": "alice"}
+	b.fine = true
+	require.NotContains(t, b.project(o), "reason")
+}
+
+func TestNativeBudgetBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		t.Skip("set AGW_TEST_BROWSER=1")
+	}
+	issuer, id := testIdentity(t)
+	api := API{Operator: Operator{Client: contractCluster(t), Namespace: systemNS}, Identity: id, CostManagement: true}
+	id.namespaces = []string{systemNS}
+	id.cluster = "mgmt-cluster"
+	for _, name := range []string{"global", "per-key-budgets"} {
+		o := contractSample(t, "budget")
+		o.SetName(name)
+		entry := fields{"name": name, "limit": fields{"unit": "USD", "amount": int64(1000000)}, "window": fields{"unit": "Month"}, "onBudgetExceeded": "Block"}
+		if name != "global" {
+			entry["limit"] = fields{"unit": "Tokens", "amount": int64(25)}
+			entry["window"] = fields{"unit": "Day"}
+			entry["subject"] = fields{"user": "alice"}
+		}
+		o.Object["spec"] = fields{"budgets": []any{entry}}
+		_, err := api.namespaced(enterpriseBudgets).Create(t.Context(), o, metav1.CreateOptions{FieldValidation: "Strict"})
+		check(t, err)
+	}
+	token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"admins"}})
+	restricted := *id
+	restricted.fine = true
+	limited := api
+	limited.Identity = &restricted
+	out, err := exec.CommandContext(t.Context(), "node", "budget-table.cjs", bearerUI(t, api, token), bearerUI(t, limited, token)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 }

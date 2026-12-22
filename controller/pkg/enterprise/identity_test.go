@@ -239,7 +239,7 @@ func TestLogin(t *testing.T) {
 
 func TestCostAccess(t *testing.T) {
 	issuer, id := testIdentity(t)
-	lists := map[schema.GroupVersionResource]string{}
+	lists := map[schema.GroupVersionResource]string{enterpriseBudgets: "EnterpriseAgentgatewayBudgetList"}
 	for _, gvr := range resources {
 		lists[gvr] = "ResourceList"
 	}

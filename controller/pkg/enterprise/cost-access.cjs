@@ -31,8 +31,10 @@ async function run() {
 		].entries()) {
 			await page.goto(origins[i] + "/ui/llm/costs");
 			await expect(
-				page.getByRole("heading", { name: "LLM Costs" }),
+				page.getByRole("heading", { name: "Cost Management" }),
 			).toBeVisible();
+			if (i !== 4)
+				await page.getByRole("tab", { name: "Legacy budgets" }).click();
 			await expect(link("Cost Management")).toHaveCount(i === 4 ? 0 : 1);
 			await expect(link("Virtual Keys")).toHaveCount(
 				i === 2 || i === 3 ? 1 : 0,
@@ -70,6 +72,7 @@ async function run() {
 			await route.fulfill({ response, json });
 		});
 		await page.goto(origins[2] + "/ui/llm/costs");
+		await page.getByRole("tab", { name: "Legacy budgets" }).click();
 		const details = page.getByRole("button", { name: "Details" });
 		const del = page.getByRole("button", { name: "Delete" });
 		await details.click();

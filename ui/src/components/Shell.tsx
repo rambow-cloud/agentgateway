@@ -306,7 +306,11 @@ function navigationGroups(
 		!dumpMode && { to: '/llm/logs', label: 'Tracing', icon: ScrollText },
 		!dumpMode &&
 			features?.costManagement !== false &&
-			(!grants || !!grants.budgets) && { to: '/llm/costs', label: 'Cost Management', icon: Coins },
+			(!grants || !!grants.budgets || !!grants['llm.budget']) && {
+				to: '/llm/costs',
+				label: 'Cost Management',
+				icon: Coins
+			},
 		!dumpMode &&
 			features?.costManagement !== false &&
 			(!grants || !!grants.roles) && {

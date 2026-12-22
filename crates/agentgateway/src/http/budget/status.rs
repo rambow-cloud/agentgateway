@@ -92,44 +92,51 @@ impl BudgetPolicy {
 				if counter.key().starts_with("attribute:") || !include(definition) {
 					return None;
 				}
-				let limit = definition.budget.limit.amount.decimal();
-				let expired = observed_at >= counter.window_end;
-				let used = if expired {
-					Decimal::ZERO
-				} else {
-					counter.amount
-				};
-				let remaining = (limit - used).max(Decimal::ZERO);
-				Some(BudgetStatus {
-					api_key_name: definition.api_key.clone(),
-					name: definition.budget.name.clone(),
-					limit: BudgetStatusLimit {
-						unit: definition.budget.limit.unit.as_str().to_owned(),
-						amount: limit.normalize().to_string(),
-					},
-					usage: BudgetStatusUsage {
-						used: used.normalize().to_string(),
-						remaining: remaining.normalize().to_string(),
-						exceeded: !expired && used >= limit,
-					},
-					window: BudgetStatusWindow {
-						start: counter.window_start.timestamp_millis(),
-						end: (counter.rolling != UNBOUNDED_WINDOW)
-							.then(|| counter.window_end.timestamp_millis()),
-						duration_ms: (counter.rolling != UNBOUNDED_WINDOW).then(|| {
-							i64::try_from(counter.rolling.as_millis()).expect("budget duration was validated")
-						}),
-						expired,
-					},
-					on_budget_exceeded: definition.budget.on_budget_exceeded.as_str().to_owned(),
-					updated_at: counter.updated_at.timestamp_millis(),
-				})
+				Self::snapshot(&counter, observed_at)
 			})
 			.collect::<Vec<_>>();
 		budgets.sort_by(|a, b| (&a.api_key_name, &a.name).cmp(&(&b.api_key_name, &b.name)));
 		Ok(BudgetStatusResponse {
 			observed_at: observed_at.timestamp_millis(),
 			budgets,
+		})
+	}
+
+	pub(super) fn snapshot(
+		counter: &super::BudgetCounter,
+		observed_at: super::UnixDate,
+	) -> Option<BudgetStatus> {
+		let definition = counter.definition.as_ref()?;
+		let limit = definition.budget.limit.amount.decimal();
+		let expired = observed_at >= counter.window_end;
+		let used = if expired {
+			Decimal::ZERO
+		} else {
+			counter.amount
+		};
+		let remaining = (limit - used).max(Decimal::ZERO);
+		Some(BudgetStatus {
+			api_key_name: definition.api_key.clone(),
+			name: definition.budget.name.clone(),
+			limit: BudgetStatusLimit {
+				unit: definition.budget.limit.unit.as_str().to_owned(),
+				amount: limit.normalize().to_string(),
+			},
+			usage: BudgetStatusUsage {
+				used: used.normalize().to_string(),
+				remaining: remaining.normalize().to_string(),
+				exceeded: !expired && used >= limit,
+			},
+			window: BudgetStatusWindow {
+				start: counter.window_start.timestamp_millis(),
+				end: (counter.rolling != UNBOUNDED_WINDOW).then(|| counter.window_end.timestamp_millis()),
+				duration_ms: (counter.rolling != UNBOUNDED_WINDOW).then(|| {
+					i64::try_from(counter.rolling.as_millis()).expect("budget duration was validated")
+				}),
+				expired,
+			},
+			on_budget_exceeded: definition.budget.on_budget_exceeded.as_str().to_owned(),
+			updated_at: counter.updated_at.timestamp_millis(),
 		})
 	}
 }

@@ -626,6 +626,8 @@ struct UiConfigResource {
 	/// non-policy kinds. For policy kinds, it has the policy's configuration shape, which can be an
 	/// array or null for some IDs.
 	value: ResourceValue,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	budget_status: Option<crate::http::budget::BudgetStatus>,
 	source: ConfigResourceSource,
 	/// The stored revision, incremented on each change. Present only for stored resources.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -675,6 +677,7 @@ impl From<ConfigResource> for UiConfigResource {
 			id: resource.id,
 			uid: resource.uid,
 			value: ResourceValue::Json(resource.value),
+			budget_status: None,
 			source: ConfigResourceSource::Database,
 			revision: Some(resource.revision),
 			created_at: Some(resource.created_at),
@@ -691,6 +694,7 @@ impl From<PreparedResource> for UiConfigResource {
 			id: resource.id,
 			uid: None,
 			value: ResourceValue::Json(resource.value),
+			budget_status: None,
 			source: ConfigResourceSource::File,
 			revision: None,
 			created_at: None,
@@ -1135,6 +1139,11 @@ async fn list_resources(
 	}
 	resources.retain(|r| matches!(&r.value, ResourceValue::Json(v) if auth.allows(r.kind, &r.id, v, management::Access::View)));
 	for row in &mut resources {
+		if row.kind == ConfigResourceKind::LlmBudget
+			&& let ResourceValue::Json(value) = &row.value
+		{
+			row.budget_status = app.state.budget_policy.attribute_status(value);
+		}
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& matches!(row.source, ConfigResourceSource::File)
 			&& let Some(text) = precise.remove(&row.id)

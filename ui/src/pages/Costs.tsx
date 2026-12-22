@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Button, Checkbox, Input, Table, Tag } from 'antd';
+import { Button, Checkbox, Input, Table, Tabs, Tag } from 'antd';
 import { ChevronDown, Database, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -10,6 +10,7 @@ import {
 	getModelCatalog,
 	type ModelCatalog
 } from '@/api/costsApi';
+import { BudgetTable } from '@/components/BudgetTable';
 import { catalogProviderKeys } from '@/components/CatalogModelSelector';
 import { ConfigDiffSaveActions, ConfigSaveButton } from '@/components/ConfigDiffDrawer';
 import { FreeformCombobox } from '@/components/FreeformCombobox';
@@ -160,10 +161,38 @@ function reachablePrices(rows: Price[], models: LlmModel[], providers: LlmProvid
 
 export function CostsPage() {
 	const ui = useRuntimeInfo().data?.ui;
+	const [tab, setTab] = useState(window.location.hash ? 'catalog' : 'budgets');
+	const permissions = ui?.governance?.permissions;
+	const items = [];
+	if (ui && ui.features?.costManagement !== false) {
+		if (ui.features?.catalog !== false)
+			items.push({ key: 'catalog', label: 'Model Cost Catalog', children: <CostsEditor /> });
+		if (!permissions || permissions['llm.budget'])
+			items.push({ key: 'budgets', label: 'Budgets', children: <BudgetTable /> });
+		if (permissions?.budgets)
+			items.push({
+				key: 'legacy',
+				label: permissions['llm.budget'] ? 'Legacy budgets' : 'Budgets',
+				children: <GovernancePanel kind="budgets" />
+			});
+	}
 	return (
 		<div className="page-stack">
-			{ui?.features?.catalog !== false ? <CostsEditor /> : <PageHeader title="LLM Costs" />}
-			<GovernancePanel kind="budgets" />
+			<PageHeader title="Cost Management" />
+			{items.length ? (
+				<Tabs
+					destroyOnHidden
+					items={items}
+					activeKey={items.some(item => item.key === tab) ? tab : items[0].key}
+					onChange={setTab}
+				/>
+			) : (
+				ui && (
+					<StatusBanner state="info" title="Access unavailable">
+						This feature is disabled or your account lacks permission.
+					</StatusBanner>
+				)
+			)}
 		</div>
 	);
 }

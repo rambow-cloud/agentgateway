@@ -148,7 +148,7 @@ async function run() {
 			["Tracing", "Logs"],
 			["Client Setup", "Client Setup"],
 			["Settings", "Settings"],
-			["Cost Management", "LLM Costs"],
+			["Cost Management", "Cost Management"],
 			["Users & roles", "Organizations & access"],
 			["Virtual Keys", "API Keys"],
 		]) {

@@ -186,6 +186,38 @@ impl AttributeBudgets {
 }
 
 impl BudgetPolicy {
+	// Wildcards produce one counter per resolved scope. Do not collapse
+	// those independent limits or expose scope values through this list.
+	pub(super) fn register_fixed(&self, attrs: &AttributeBudgets) -> anyhow::Result<()> {
+		for entry in &attrs.entries {
+			if entry.subject.values().any(|v| v == "*") {
+				continue;
+			}
+			self.register_scope(&MatchedBudgets {
+				attribute: true,
+				api_key: String::new(),
+				api_key_id: serde_json::to_string(&(&entry.name, &entry.subject))?,
+				budgets: vec![entry.budget()],
+			})?;
+		}
+		Ok(())
+	}
+
+	pub(crate) fn attribute_status(&self, resource: &serde_json::Value) -> Option<BudgetStatus> {
+		let entry: AttributeBudget = serde_json::from_value(resource.clone()).ok()?;
+		if entry.subject.values().any(|v| v == "*") {
+			return None;
+		}
+		let attrs = self.attributes.load();
+		let active = attrs
+			.entries
+			.iter()
+			.find(|e| e.name == entry.name && e.subject == entry.subject)?;
+		let scope = serde_json::to_string(&(&active.name, &active.subject)).ok()?;
+		let counter = self.counters.get(&attribute_id(&scope))?;
+		Self::snapshot(&counter, Utc::now())
+	}
+
 	fn register_scope(&self, group: &MatchedBudgets) -> anyhow::Result<()> {
 		let budget = &group.budgets[0];
 		self.configure_counter(
@@ -311,7 +343,16 @@ mod tests {
 			policy.settle(group, &usage);
 		}
 		policy.flush().await.unwrap();
+		let global = serde_json::json!({"name":"global","limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Audit"});
+		assert!(idle.attribute_status(&global).is_none());
+		idle.register_fixed(&attrs).unwrap();
+		assert_eq!(idle.attribute_status(&global).unwrap().usage.used, "0");
 		idle.flush().await.unwrap();
+		assert!(idle.attribute_status(&global).unwrap().usage.exceeded);
+		for team in ["A", "*"] {
+			let value = serde_json::json!({"name":"team","subject":{"model":"mini","team":team,"provider":"openai"},"limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Block"});
+			assert!(idle.attribute_status(&value).is_none());
+		}
 		idle.register_scope(&matched[1]).unwrap();
 		assert!(idle.check(&matched[1]).unwrap().is_some());
 		let restarted = Arc::new(BudgetPolicy::default());
