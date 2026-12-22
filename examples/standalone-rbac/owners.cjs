@@ -2,7 +2,7 @@ const { chromium, expect } = require("../../ui/node_modules/@playwright/test");
 const fs = require("node:fs");
 const path = require("node:path");
 async function run() {
-	const { port, headers } = JSON.parse(fs.readFileSync(0, "utf8"));
+	const { port, headers, llm } = JSON.parse(fs.readFileSync(0, "utf8"));
 	const origin = "http://127.0.0.1:" + port;
 	const browser = await chromium.launch();
 	try {
@@ -22,6 +22,7 @@ async function run() {
 					: route.abort(),
 			);
 			const button = (name) => page.getByRole("button", { name, exact: true });
+			const input = page.locator('input[name="agw-virtual-api-key"]');
 			const snap = async (name) => {
 				if (!process.env.AGW_SCREENSHOTS) return;
 				await page.mouse.move(0, 0);
@@ -32,6 +33,8 @@ async function run() {
 						user + "-" + name + ".png",
 					),
 					fullPage: true,
+					mask: [input],
+					maskColor: "#4c3dc1",
 					animations: "disabled",
 				});
 			};
@@ -48,9 +51,28 @@ async function run() {
 					await expect(button(action)).toHaveCount(0);
 			} else {
 				await button("Edit key").click();
-				await button("Edit").click();
+				await expect(button("Regenerate")).toBeVisible();
+				await snap("before");
+				await button("Regenerate").click();
+				await button("Keep existing").click();
+				await button("Regenerate").click();
 				await expect(button("Keep existing")).toBeVisible();
 				await snap("rotate");
+				const renewed = await input.inputValue();
+				if (!/^agw_sk_[a-f0-9]{48}$/.test(renewed))
+					throw Error("Invalid generated value");
+				await button("Save key").click();
+				await expect(
+					page.getByText("Copy your new API key", { exact: true }),
+				).toBeVisible();
+				if (!(await page.getByRole("dialog").innerText()).includes(renewed))
+					throw Error("Saved value not displayed");
+				await button("Done").click();
+				const models = await page.request.get(
+					"http://127.0.0.1:" + llm + "/v1/models",
+					{ headers: { Authorization: "Bearer " + renewed } },
+				);
+				expect(models.status()).toBe(200);
 				await page.goto(origin + "/ui/access/api-keys");
 				await button("New key").click();
 				await page.getByLabel("Name", { exact: true }).first().fill("project");

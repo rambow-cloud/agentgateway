@@ -379,11 +379,11 @@ async fn upsert_ignores_stale_windows_and_accepts_reconfigured_ones() {
 	);
 }
 
-/// TODO: temporary migration from key-hash budget ids, see `BudgetPolicy::move_legacy_rows`.
+/// TODO: temporary migration from stable key ids, see `BudgetPolicy::move_legacy_rows`.
 /// Two upgraded proxies share a database holding usage written under the key hash. Both move it
 /// at once, so it must be moved exactly once.
 #[tokio::test]
-async fn legacy_key_hash_usage_is_moved_once_across_proxies() {
+async fn stable_key_usage_is_moved_once_across_proxies() {
 	let Some(postgres) = TestPostgres::from_env() else {
 		return;
 	};
@@ -410,7 +410,7 @@ async fn legacy_key_hash_usage_is_moved_once_across_proxies() {
 	let (key_hash, key) = authentication.users.iter().next().unwrap();
 	let budgets = key.budgets.clone().unwrap();
 	let current_id = budget_id(&budgets.api_key_id, &budgets.budgets[0]);
-	let legacy_id = budget_id(key_hash.as_str(), &budgets.budgets[0]);
+	let legacy_id = budget_id(key.management_id(key_hash), &budgets.budgets[0]);
 
 	let (window_start, window_end) = budget_window(Utc::now(), UNBOUNDED_WINDOW).unwrap();
 	for (id, used_amount) in [(&legacy_id, 7), (&current_id, 1)] {

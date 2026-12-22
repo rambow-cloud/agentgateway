@@ -50,4 +50,12 @@ export AGW_TEST_BROWSER=1 AGW_SCREENSHOTS="$(mktemp -d)"
 python3 examples/standalone-rbac/verify.py --owners
 ```
 
-分别用 self-service、viewer 和 admin 验证权限。自助用户从 Virtual Keys 选择 New key，签发本人 LLM 密钥。编辑时在 Key value 旁选择 Edit 并填入替换值，保存后旧值失效。[官方说明](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/virtual-keys/)描述按键值重新计数。当前仓库带 agentgateway.dev/id 的键按稳定 ID 保留原用量，只有缺少 ID 的键才按值重新计数。不要依赖轮换清空额度。请勿上传凭据、数据库连接或展示明文的截图。
+分别用 self-service、viewer 和 admin 验证权限。自助用户从 Virtual Keys 选择 New key，签发本人 LLM 密钥。编辑时在 Key value 旁为 `agw_sk_` 开头的密钥选择 **Regenerate**，其他密钥选择 **Edit** 并填入新值。默认在 HTTPS 或 localhost 上仅保存哈希。保存后复制一次新密钥，确认旧密钥返回 401。请勿上传凭据、数据库连接或展示明文的截图。
+
+[官方轮换说明](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/virtual-keys/)规定每个密钥值独立计数。轮换保留管理 ID、所有者和配置，新值的密钥预算从零开始。旧值的账本保留，切勿复用旧密钥。需要跨密钥限制个人用量时，使用用户维度预算。
+
+### 从按管理 ID 计费的版本升级
+
+1. 冻结配置和密钥变更。检查带预算的文件密钥，不要把 64 位小写十六进制串用作自定义 `agentgateway.dev/id`，以免与历史凭据摘要混淆。遇到冲突先核对账本归属。
+2. 停流，等各副本完成用量写回，记录当前窗口和用量。停止全部旧副本，备份配置和数据库。新旧版迁移方向相反，禁止共用数据库滚动升级。
+3. 保持密钥、预算名称、单位及窗口不变，启动新版。网关在事务中把旧 ID 对应的兼容用量合入当前密钥账本。核对迁移日志和各副本当前窗口用量，确认符合预期后再放流和开放轮换。如需回退，停流后先单独核对升级后的新增用量，再恢复备份和旧版本。禁止直接用旧版连接迁移后的数据库。
