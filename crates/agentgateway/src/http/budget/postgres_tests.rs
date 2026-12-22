@@ -133,7 +133,6 @@ async fn concurrent_initializers_create_and_migrate_the_schema() {
 			for _ in 0..CONCURRENT_INITIALIZERS {
 				pools.push(postgres.pool(&database, 1).await);
 			}
-			// Polled together in this task rather than spawned: the migration future is not `Send`.
 			// Each initializer has its own connection, so the server still runs them concurrently.
 			let results = futures::future::join_all(pools.into_iter().map(|pool| async move {
 				Arc::new(BudgetPolicy::default())
@@ -286,7 +285,7 @@ async fn upgrade_from_untracked_schema_keeps_rows() {
 		.fetch_one(&pool)
 		.await
 		.unwrap();
-		assert_eq!(applied, 2, "{case}: migrations not recorded");
+		assert_eq!(applied, 3, "{case}: migrations not recorded");
 		pool.close().await;
 	}
 }
@@ -470,27 +469,9 @@ async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
 			.unwrap();
 		policy
 	};
-	let group = |namespace: &str, zone: &str| {
-		let name = format!("{namespace}/team/monthly");
-		MatchedBudgets {
-			kubernetes_window: Some(KubernetesWindow::new("Month", "Calendar", Some(zone)).unwrap()),
-			attribute: true,
-			api_key: String::new(),
-			api_key_id: serde_json::to_string(&(&name, [("user", "alice")])).unwrap(),
-			budgets: vec![Budget {
-				name,
-				limit: BudgetLimit {
-					unit: BudgetLimitUnit::Tokens,
-					amount: BudgetAmount(Decimal::from(5)),
-				},
-				window: None,
-				on_budget_exceeded: BudgetExceededAction::Block,
-			}],
-		}
-	};
 	let a = start().await;
 	let b = start().await;
-	let scoped = group("red", "America/Los_Angeles");
+	let scoped = calendar_group("red", "America/Los_Angeles");
 	a.register_scope(&scoped).unwrap();
 
 	let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
@@ -511,10 +492,126 @@ async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
 	restarted.register_scope(&scoped).unwrap();
 	assert!(restarted.check(&scoped).unwrap().is_some());
 	for independent in [
-		group("blue", "America/Los_Angeles"),
-		group("red", "America/Vancouver"),
+		calendar_group("blue", "America/Los_Angeles"),
+		calendar_group("red", "America/Vancouver"),
 	] {
 		restarted.register_scope(&independent).unwrap();
 		assert!(restarted.check(&independent).unwrap().is_none());
+	}
+}
+
+fn calendar_group(namespace: &str, zone: &str) -> MatchedBudgets {
+	let name = format!("{namespace}/team/monthly");
+	MatchedBudgets {
+		kubernetes_window: Some(KubernetesWindow::new("Month", "Calendar", Some(zone)).unwrap()),
+		attribute: true,
+		api_key: String::new(),
+		api_key_id: serde_json::to_string(&(&name, [("user", "alice")])).unwrap(),
+		budgets: vec![Budget {
+			name,
+			limit: BudgetLimit {
+				unit: BudgetLimitUnit::Tokens,
+				amount: BudgetAmount(Decimal::from(5)),
+			},
+			window: None,
+			on_budget_exceeded: BudgetExceededAction::Block,
+		}],
+	}
+}
+
+#[tokio::test]
+async fn postgres_disconnected_proxies_recover_and_retry_unknown_commits() {
+	let Some(postgres) = TestPostgres::from_env() else {
+		return;
+	};
+	let db = postgres.create_database("disconnect").await;
+	let admin = PgPool::connect_with(postgres.server.clone()).await.unwrap();
+	let online = async |allow: bool| {
+		sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+			"ALTER DATABASE {db} ALLOW_CONNECTIONS {allow}"
+		)))
+		.execute(&admin)
+		.await
+		.unwrap();
+		if !allow {
+			sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1")
+				.bind(&db)
+				.execute(&admin)
+				.await
+				.unwrap();
+		}
+	};
+	let cfg = crate::database::BudgetDatabase {
+		options: postgres.server.clone().database(&db),
+		max_connections: Some(1),
+	};
+	let group = calendar_group("red", "UTC");
+	let id = group.id(&group.budgets[0]);
+	let charge = |policy: &BudgetPolicy, n| {
+		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(n);
+		policy.settle(&group, &usage);
+	};
+	let first = Arc::new(BudgetPolicy::new(true));
+	first.initialize_xds(cfg.clone()).await;
+	first.register_scope(&group).unwrap();
+	charge(&first, 2);
+	first.flush().await.unwrap();
+
+	online(false).await;
+	let second = Arc::new(BudgetPolicy::new(true));
+	second.initialize_xds(cfg).await;
+	assert!(second.database.get().is_none());
+	second.register_scope(&group).unwrap();
+	assert!(second.check(&group).unwrap().is_none());
+	charge(&second, 5);
+	assert!(second.check(&group).unwrap().is_some());
+	charge(&first, 3);
+	assert!(first.flush().await.is_err());
+	assert!(first.check(&group).unwrap().is_some());
+	online(true).await;
+	tokio::time::timeout(Duration::from_secs(16), async {
+		while second.database.get().is_none() {
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+	})
+	.await
+	.unwrap();
+	let (a, b) = tokio::join!(first.flush(), second.flush());
+	a.unwrap();
+	b.unwrap();
+	first.flush().await.unwrap();
+	assert_eq!(first.counters.get(&id).unwrap().amount, Decimal::from(10));
+
+	// Recreate the state after a successful commit whose reply never arrived.
+	let inspect = postgres.pool(&db, 1).await;
+	let (writer, batch) = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid)>(
+		"SELECT writer,batch FROM budget_flush_receipts LIMIT 1",
+	)
+	.fetch_one(&inspect)
+	.await
+	.unwrap();
+	{
+		let mut state = first.flush_lock.lock().await;
+		let mut counter = first.counters.get_mut(&id).unwrap();
+		counter.pending = Decimal::from(3);
+		state.writer = Some(writer);
+		state.in_flight = Some((
+			batch,
+			vec![PendingBudgetUsage {
+				budget_id: id.clone(),
+				window_start: counter.window_start,
+				window_end: counter.window_end,
+				unit: BudgetLimitUnit::Tokens,
+				used_amount: 3,
+				flushed: Decimal::from(3),
+			}],
+		));
+	}
+	charge(&first, 1);
+	for proxy in [&first, &second] {
+		proxy.flush().await.unwrap();
+		assert_eq!(proxy.counters.get(&id).unwrap().amount, Decimal::from(11));
+		assert!(proxy.counters.get(&id).unwrap().pending.is_zero());
 	}
 }

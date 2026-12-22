@@ -71,9 +71,7 @@ pub(crate) fn execute(args: RunArgs) -> anyhow::Result<()> {
 				meter.start_xds(pool.clone()).await?;
 			}
 			if let Some(database) = &config.xds.budget_database {
-				let pool = database.connect().await?;
-				config.budget_policy.initialize(pool).await?;
-				info!(target: "budget", "xDS budget database schema is ready");
+				config.budget_policy.initialize_xds(database.clone()).await;
 			} else if let Some(pool) = database_pool.clone() {
 				config.budget_policy.initialize(pool).await?;
 			}

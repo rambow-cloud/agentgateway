@@ -25,6 +25,7 @@ impl std::fmt::Debug for BudgetDatabase {
 impl BudgetDatabase {
 	pub async fn connect(&self) -> anyhow::Result<DatabasePool> {
 		PgPoolOptions::new()
+			.acquire_timeout(Duration::from_secs(3))
 			.max_connections(self.max_connections.unwrap_or(DEFAULT_MAX_CONNECTIONS))
 			.connect_with(self.options.clone())
 			.await

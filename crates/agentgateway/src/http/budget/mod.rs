@@ -348,7 +348,7 @@ pub struct BudgetPolicy {
 	database: Arc<OnceLock<crate::database::DatabasePool>>,
 	/// Serializes periodic, shutdown, and manually requested flushes across policy clones.
 	#[serde(skip)]
-	flush_lock: Arc<tokio::sync::Mutex<()>>,
+	flush_lock: Arc<tokio::sync::Mutex<database::FlushState>>,
 	/// Definitions collected while a local configuration is being normalized. Registration policies
 	/// share runtime counters with the process-wide policy but do not mutate them until reload succeeds.
 	#[serde(skip)]
