@@ -390,6 +390,7 @@ fn browser_session(raw_id_token: String) -> BrowserSession {
 	BrowserSession {
 		policy_id: PolicyId::policy("policy"),
 		subject: Some("user-1".into()),
+		login_iat: Some(123),
 		raw_id_token: SecretString::new(raw_id_token.into()),
 		expires_at_unix: Some(now_unix() + 300),
 	}
@@ -462,6 +463,7 @@ async fn apply_derives_claims_from_stored_id_token() {
 		.encode_browser_session(&BrowserSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: Some(123),
 			raw_id_token: SecretString::new(id_token.clone().into()),
 			expires_at_unix: Some(now_unix() + 300),
 		})
@@ -518,6 +520,7 @@ async fn apply_refreshes_expired_browser_session() {
 		.encode_browser_session(&BrowserSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: Some(123),
 			raw_id_token: SecretString::new(signed_id_token(TEST_NONCE).into()),
 			expires_at_unix: Some(now_unix().saturating_sub(1)),
 		})
@@ -569,7 +572,14 @@ async fn apply_refreshes_expired_browser_session() {
 			let response = test_helpers::test_policy(&policy, &mut req)
 				.await
 				.expect("refresh browser session");
-			assert!(req.extensions().get::<AuthenticatedSession>().is_some());
+			assert_eq!(
+				req
+					.extensions()
+					.get::<AuthenticatedSession>()
+					.unwrap()
+					.login_iat,
+				Some(123)
+			);
 			let claims = req.extensions().get::<jwt::Claims>().expect("claims");
 			assert_eq!(claims.jwt.expose_secret(), refreshed_id_token);
 			response
@@ -637,6 +647,7 @@ async fn apply_refreshes_expired_browser_session() {
 		.session
 		.decode_browser_session(parse_set_cookie(set_cookie).value())
 		.expect("decode refreshed session");
+	assert_eq!(refreshed_session.login_iat, Some(123));
 	assert_eq!(refreshed_session.subject.as_deref(), Some("user-1"));
 	let refresh_cookie = set_cookies
 		.iter()
@@ -682,6 +693,7 @@ async fn apply_handles_refresh_failures() {
 		.encode_browser_session(&BrowserSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: Some(123),
 			raw_id_token: SecretString::new(signed_id_token(TEST_NONCE).into()),
 			expires_at_unix: Some(now_unix().saturating_sub(1)),
 		})
@@ -1475,6 +1487,7 @@ async fn apply_permissive_continue_still_clears_refresh_cookie() {
 		.encode_browser_session(&BrowserSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: Some(123),
 			raw_id_token: SecretString::new(signed_id_token(TEST_NONCE).into()),
 			expires_at_unix: Some(now_unix().saturating_sub(1)),
 		})

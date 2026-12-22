@@ -103,7 +103,13 @@ pub(super) fn authenticate(
 	}
 	Ok(Principal {
 		subject: Some(sub.into()),
-		issued_at: claims.inner.get("iat").and_then(Value::as_i64),
+		issued_at: match req
+			.extensions()
+			.get::<crate::http::oidc::AuthenticatedSession>()
+		{
+			Some(session) => session.login_iat,
+			None => claims.inner.get("iat").and_then(Value::as_i64),
+		},
 		audit,
 		audit_export,
 		audit_delete,
@@ -2024,6 +2030,29 @@ mod tests {
 				jwt: "test".into(),
 			});
 			assert_eq!(authenticate(&cfg, &req).is_ok(), ok);
+		}
+		let mut dir = directory();
+		dir.revoked_through.insert("root".into(), 10);
+		req
+			.extensions_mut()
+			.get_mut::<crate::http::jwt::Claims>()
+			.unwrap()
+			.inner
+			.insert("iat".into(), json!(11));
+		for (login_iat, allowed) in [(None, false), (Some(9), false), (Some(11), true)] {
+			req
+				.extensions_mut()
+				.insert(crate::http::oidc::AuthenticatedSession {
+					can_logout: true,
+					login_iat,
+				});
+			assert_eq!(
+				authenticate(&cfg, &req)
+					.unwrap()
+					.check_session(&dir)
+					.is_ok(),
+				allowed
+			);
 		}
 	}
 }

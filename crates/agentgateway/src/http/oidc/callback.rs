@@ -164,6 +164,7 @@ pub(super) async fn handle_callback(
 		.and_then(Value::as_str)
 		.map(str::to_owned);
 	let session = BrowserSession {
+		login_iat: claims.inner.get("iat").and_then(Value::as_i64),
 		policy_id: policy.policy_id.clone(),
 		subject: subject.clone(),
 		raw_id_token: SecretString::new(id_token.into_boxed_str()),

@@ -79,6 +79,9 @@ impl Serialize for TransactionState {
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserSession {
+	/// Initial ID token issuance. Refresh must not restart a revoked session.
+	#[serde(default)]
+	pub login_iat: Option<i64>,
 	pub policy_id: PolicyId,
 	#[serde(default)]
 	pub subject: Option<String>,
@@ -98,6 +101,8 @@ impl Serialize for BrowserSession {
 		#[derive(Serialize)]
 		#[serde(rename_all = "camelCase")]
 		struct SerializableBrowserSession<'a> {
+			#[serde(skip_serializing_if = "Option::is_none")]
+			login_iat: Option<i64>,
 			policy_id: &'a PolicyId,
 			subject: Option<&'a str>,
 			raw_id_token: &'a str,
@@ -105,6 +110,7 @@ impl Serialize for BrowserSession {
 		}
 
 		SerializableBrowserSession {
+			login_iat: self.login_iat,
 			policy_id: &self.policy_id,
 			subject: self.subject.as_deref(),
 			raw_id_token: self.raw_id_token.expose_secret(),

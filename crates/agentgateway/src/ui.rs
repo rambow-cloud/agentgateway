@@ -3578,7 +3578,10 @@ false,
 			if can_logout {
 				req
 					.extensions_mut()
-					.insert(crate::http::oidc::AuthenticatedSession { can_logout });
+					.insert(crate::http::oidc::AuthenticatedSession {
+						login_iat: None,
+						can_logout,
+					});
 			}
 			let response = get_runtime(State(app.clone()), req).await.into_response();
 			assert_eq!(response.headers()["cache-control"], "no-store");
