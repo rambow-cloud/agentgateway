@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func petstoreGateway(t *testing.T) *httptest.Server {
@@ -55,9 +54,7 @@ func petstoreGateway(t *testing.T) *httptest.Server {
 	return gateway
 }
 
-func checkMcpAccess(t *testing.T, api, restricted API, token string, route *object) {
-	backend, err := api.namespaced(enterpriseBackends).Get(t.Context(), "petstore", metav1.GetOptions{})
-	check(t, err)
+func checkMcpAccess(t *testing.T, api, restricted API, token string, route, backend *object) {
 	q := url.Values{"name": {route.GetName()}, "namespace": {route.GetNamespace()}, "path": {"/petstore-mcp"}, "uid": {string(route.GetUID())}, "revision": {route.GetResourceVersion()}, "backendUID": {string(backend.GetUID())}, "backendRevision": {backend.GetResourceVersion()}}
 	probe := func(server API, body string, status int) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/playground/mcp?"+q.Encode(), strings.NewReader(body))

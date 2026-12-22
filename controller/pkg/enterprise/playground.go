@@ -16,6 +16,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	kfields "k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -163,8 +164,14 @@ func (a API) mcpTarget(ctx context.Context, route *object, scope visibility, uid
 	if !scope.visible(ns) || value(ref, "group") != enterpriseBackends.Group || value(ref, "kind") != "EnterpriseAgentgatewayBackend" || len(objects(ref, "filters")) != 0 {
 		return false
 	}
-	backend, err := a.Client.Resource(enterpriseBackends).Namespace(ns).Get(ctx, value(ref, "name"), metav1.GetOptions{})
-	if err != nil || uid == "" || string(backend.GetUID()) != uid || revision == "" || backend.GetResourceVersion() != revision || backend.GetDeletionTimestamp() != nil {
+	// Inventory service accounts only have list permission for backends.
+	selector := kfields.OneTermEqualSelector("metadata.name", value(ref, "name"))
+	backends, err := a.Client.Resource(enterpriseBackends).Namespace(ns).List(ctx, metav1.ListOptions{FieldSelector: selector.String()})
+	if err != nil || len(backends.Items) != 1 {
+		return false
+	}
+	backend := &backends.Items[0]
+	if backend.GetName() != value(ref, "name") || uid == "" || string(backend.GetUID()) != uid || revision == "" || backend.GetResourceVersion() != revision || backend.GetDeletionTimestamp() != nil {
 		return false
 	}
 	_, found, _ := unstructured.NestedMap(backend.Object, "spec", "entMcp")
