@@ -186,6 +186,10 @@ spec:
             - name: AGW_ENABLE_ENTERPRISE_PARAMETERS
               value: "true"
             {{- end }}
+            {{- if .Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayModel" }}
+            - name: AGW_ENABLE_ENTERPRISE_MODELS
+              value: "true"
+            {{- end }}
             - name: AGW_BUDGET_BACKEND
               value: {{ $backend | quote }}
             {{- if include "agentgateway.rlsBudgets" . }}

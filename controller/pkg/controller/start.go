@@ -107,6 +107,14 @@ func NewControllerBuilder(ctx context.Context, cfg StartConfig) (*ControllerBuil
 	}
 	agwMergedPlugins := agwPluginFactory(cfg)(ctx, cfg.AgwCollections)
 
+	if cfg.AgwCollections.EnterpriseModels != nil {
+		if cfg.ExtraAgwResourceStatusHandlers == nil {
+			cfg.ExtraAgwResourceStatusHandlers = map[schema.GroupVersionKind]syncer.ResourceStatusSyncer{}
+		}
+		cfg.ExtraAgwResourceStatusHandlers[agwplugins.EnterpriseModelGVK] = syncer.EnterpriseModelStatus{Client: cfg.Client.Dynamic()}
+		cfg.AgentgatewaySyncerOptions = append(cfg.AgentgatewaySyncerOptions, syncer.WithModelCollections(syncer.EnterpriseModels))
+	}
+
 	// Compute the extra GVKs list to provide at initialization time
 	var gvks []schema.GroupVersionKind
 	for gvk := range cfg.ExtraAgwResourceStatusHandlers {

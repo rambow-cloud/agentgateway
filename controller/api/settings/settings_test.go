@@ -35,6 +35,7 @@ func allEnvVarsSet() map[string]string {
 		"AGW_DATABASE_URL_SECRET_NAME":      "db",
 		"AGW_DATABASE_URL_SECRET_KEY":       "url",
 		"AGW_DATABASE_MAX_CONNECTIONS":      "10",
+		"AGW_ENABLE_ENTERPRISE_MODELS":      "true",
 		"AGW_ENABLE_ENTERPRISE_PARAMETERS":  "true",
 		"AGW_DISABLE_EXTENSION_DEPLOYER":    "true",
 		// Ports are mutually exclusive and require xDS authentication. See TestRlsSettings.
@@ -123,7 +124,7 @@ func TestSettings(t *testing.T) {
 				AgentgatewayXdsServicePort: 5678,
 				NoListenersDummyPort:       8443,
 				BudgetBackend:              "postgres", DatabaseURLSecretName: "db", DatabaseURLSecretKey: "url", DatabaseMaxConnections: ptr.To(uint32(10)),
-				EnableEnterpriseParameters: true, DisableExtensionDeployer: true,
+				EnableEnterpriseModels: true, EnableEnterpriseParameters: true, DisableExtensionDeployer: true,
 				RateLimitAPI:                true,
 				EnableRlsBudgets:            true,
 				EnableTrafficRoles:          true,

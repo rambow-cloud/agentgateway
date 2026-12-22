@@ -59,6 +59,15 @@ rules:
   verbs: ["list", "watch"]
 {{- end }}
 
+{{- if .Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayModel" }}
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewaymodels"]
+  verbs: ["list", "watch"]
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewaymodels/status"]
+  verbs: ["patch"]
+{{- end }}
+
 # Watches agentgateway configuration resources.
 - apiGroups:
   - agentgateway.dev
