@@ -204,7 +204,8 @@ pub fn router(
 		.route_layer(axum::middleware::from_fn_with_state(
 			app.clone(),
 			audit::middleware,
-		));
+		))
+		.route_layer(axum::middleware::map_response(access::scim::errors));
 	// The gateway serves login and bundled assets on its public ui:login route.
 	// Static files carry no application data or validated identity. Keep all
 	// management API handlers above the authorization layer.

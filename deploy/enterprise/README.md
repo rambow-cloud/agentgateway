@@ -181,7 +181,15 @@ Standalone 部署在 Kubernetes 中时使用相同目录。Gateway API 模式沿
 3. 在 **Departments & groups** 编辑带 SCIM 标记的组。组织管理员负责上级部门、角色和模型权限。名称和成员由同步服务管理。新组没有授权。
 4. 调岗时通过 PUT 更新 `/Groups/{id}` 的完整成员，或通过 PATCH 增删 members。离职时向 `/Users/{id}` 发送 PATCH，内容为 `{"Operations":[{"op":"replace","path":"active","value":false}]}`。该组织的成员关系和工作空间角色会移除，关联数据库密钥同步撤销。重新启用后需要重新分组。其他组织、外部会话及集群授权需独立处理。
 
-接口实现 SCIM 2.0 常用子集。支持用户和组的列表、单项读取、创建、替换、删除，支持 active、displayName 和 members 的常用 PATCH 操作。增删组成员时使用 path 为 members 或成员过滤表达式，add 不支持省略 path。SCIM active 表示组织成员资格，平台停用独立生效，修改姓名不会恢复登录。列表支持 startIndex、count 和 userName、displayName、externalId、id 的字符串 eq 查询。重复创建返回 409，重试前查询现有记录。写入可带最近读取的 If-Match 弱 ETag，目录版本变化时重新读取。暂不支持批处理、嵌套组及完整的服务发现。Gateway API 模式仍在集群身份源配置同步，不能通过该接口变更 Kubernetes RBAC。
+接口实现 SCIM 2.0 常用子集。支持用户和组的列表、单项读取、创建、替换、删除，支持 active、displayName、emails 和 members 的常用 PATCH 操作。增删组成员时使用 path 为 members 或成员过滤表达式，add 不支持省略 path。SCIM active 表示组织成员资格，平台停用独立生效，修改姓名不会恢复登录。列表支持 startIndex、count 和 userName、displayName、externalId、id 的字符串 eq 查询。重复创建返回 409，重试前查询现有记录。已有组新增成员必须带 If-Match，其他写入也建议携带。暂不支持批处理、嵌套组及完整的服务发现。Gateway API 模式仍在集群身份源配置同步，不能通过该接口变更 Kubernetes RBAC。
+
+#### SCIM 冲突与重试
+
+对已有组新增成员（包括 PUT 替换和 PATCH 追加）时，先 GET 该组，再用响应中的 ETag 或 meta.version 发送 If-Match 请求头。令牌带双引号和 W/ 前缀，例如 `If-Match: W/"42"`。缺少版本返回 428，版本过旧返回 412。该版本对应整个目录。出现冲突应读取 IdP 最新状态和目标组再计算差异，不能把旧消息直接换上新版本重发。成员只接受本组织 SCIM Users 返回的 id，重复或不存在的成员返回 400。移除组成员不会撤销独立的本地绑定。查询审计中的组织、SCIM 资源 id、请求 id 和状态码定位失败。
+
+通过 PATCH 更新邮箱可使用 `{"Operations":[{"op":"replace","path":"emails","value":[{"value":"user@example.org","type":"work","primary":true}]}]}`。同一用户最多一个首选地址。邮箱仅是对应组织的 SCIM 资料，不能作为用户标识或授权依据。PUT 按完整资料替换，省略 emails 会清空它。存储层将保留目录历史版本，需对数据库和备份按人员信息实施访问控制。首次写入邮箱前升级所有读写实例，旧版本无法读取新资料。
+
+此目录接口是项目扩展。参考 [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html#section-4.1.2) 和 [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html#section-3.12)。Kubernetes 使用共享目录时，IdP 应访问管理网关的 SCIM 地址，浏览器适配器不转发 SCIM 凭据。官方 [OIDC 组映射](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/) 独立生效。
 
 ## 成员邀请与临时授权
 

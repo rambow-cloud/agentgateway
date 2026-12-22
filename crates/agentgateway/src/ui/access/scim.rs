@@ -18,6 +18,46 @@ pub(in crate::ui) struct List {
 	count: Option<usize>,
 }
 
+// RFC 7644 §3.12. Do not echo submitted identity data or storage errors.
+pub(in crate::ui) async fn errors(path: axum::extract::MatchedPath, res: Response) -> Response {
+	let status = res.status();
+	if status.is_success() || !path.as_str().starts_with("/api/scim/") {
+		return res;
+	}
+	let mut error = json!({"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],
+		"status":status.as_str(),"detail":status.canonical_reason().unwrap_or("SCIM request failed")});
+	if status == StatusCode::BAD_REQUEST {
+		error["scimType"] = json!("invalidValue");
+	}
+	if status == StatusCode::PRECONDITION_REQUIRED {
+		error["detail"] = json!("Read the group and send its ETag with If-Match");
+	}
+	let mut response = (
+		status,
+		[
+			("content-type", "application/scim+json"),
+			("cache-control", "no-store"),
+		],
+		Json(error),
+	)
+		.into_response();
+	for header in ["x-agentgateway-audit-id", "x-agentgateway-audit-incomplete"] {
+		if let Some(value) = res.headers().get(header) {
+			response.headers_mut().insert(header, value.clone());
+		}
+	}
+	response
+}
+
+fn fields(value: &Value, allowed: &[&str]) -> Result<(), ErrorResponse> {
+	let map = value.as_object().ok_or_else(invalid)?;
+	if map.keys().all(|key| allowed.contains(&key.as_str())) {
+		Ok(())
+	} else {
+		Err(invalid())
+	}
+}
+
 fn invalid() -> ErrorResponse {
 	ErrorResponse::Status(
 		StatusCode::BAD_REQUEST,
@@ -65,27 +105,62 @@ fn resource(
 		json!({"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":group.name,"members":ids})
 	};
 	value["id"] = json!(entry.id);
+	if !entry.emails.is_empty() {
+		value["emails"] = json!(entry.emails);
+	}
 	if let Some(id) = &entry.external_id {
 		value["externalId"] = json!(id);
 	}
 	Ok(value)
 }
 
+fn member_id<'a>(item: &'a Value, seen: &mut HashSet<&'a str>) -> Result<&'a str, ErrorResponse> {
+	fields(item, &["value", "display", "$ref", "type"])?;
+	let id = item["value"].as_str().ok_or_else(invalid)?;
+	if !seen.insert(id) || item.get("type").is_some_and(|t| t != "User") {
+		return Err(invalid());
+	}
+	Ok(id)
+}
+
 fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
+	fields(body, &["schemas", "Operations"])?;
 	let operations = body["Operations"]
 		.as_array()
 		.filter(|ops| !ops.is_empty())
 		.ok_or_else(invalid)?;
 	for op in operations {
+		fields(op, &["op", "path", "value"])?;
 		let action = op["op"].as_str().ok_or_else(invalid)?.to_ascii_lowercase();
-		let path = op["path"].as_str().unwrap_or_default();
+		let path = op
+			.get("path")
+			.map_or(Ok(""), |v| v.as_str().ok_or_else(invalid))?;
 		let value = &op["value"];
 		match (action.as_str(), path) {
+			("replace", "emails") => current[path] = value.clone(),
+			("remove", "emails") => current[path] = json!([]),
+			("add", "emails") => {
+				if current.get(path).is_none() {
+					current[path] = json!([]);
+				}
+				let items = current[path].as_array_mut().ok_or_else(invalid)?;
+				for item in value.as_array().ok_or_else(invalid)? {
+					// Canonicalize omitted and null optional fields before comparing retries.
+					let email: crate::rbac::ScimEmail =
+						serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+					let email = json!(email);
+					if !items.contains(&email) {
+						items.push(email);
+					}
+				}
+			},
 			("replace" | "add", "active" | "displayName") => current[path] = value.clone(),
 			("replace" | "add", "") => {
 				for (name, v) in value.as_object().ok_or_else(invalid)? {
-					if !matches!(name.as_str(), "active" | "displayName" | "members")
-						|| (action == "add" && name == "members")
+					if !matches!(
+						name.as_str(),
+						"active" | "displayName" | "members" | "emails"
+					) || (action == "add" && matches!(name.as_str(), "members" | "emails"))
 					{
 						return Err(invalid());
 					}
@@ -95,11 +170,16 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 			("replace", "members") => current[path] = value.clone(),
 			("add" | "remove", "members") => {
 				let members = current[path].as_array_mut().ok_or_else(invalid)?;
+				let mut seen = HashSet::new();
 				for item in value.as_array().ok_or_else(invalid)? {
-					let id = item["value"].as_str().ok_or_else(invalid)?;
-					members.retain(|v| v["value"] != id);
-					if action == "add" {
-						members.push(item.clone());
+					let id = member_id(item, &mut seen)?;
+					match members.iter().position(|member| member["value"] == id) {
+						Some(i) if action == "remove" => {
+							members.remove(i);
+						},
+						None if action == "remove" => return Err(invalid()),
+						None => members.push(item.clone()),
+						Some(_) => {},
 					}
 				}
 			},
@@ -109,10 +189,12 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 					.and_then(|s| s.strip_suffix(']'))
 					.ok_or_else(invalid)?;
 				let id: String = serde_json::from_str(quoted).map_err(|_| invalid())?;
-				current["members"]
-					.as_array_mut()
-					.ok_or_else(invalid)?
-					.retain(|m| m["value"] != id);
+				let members = current["members"].as_array_mut().ok_or_else(invalid)?;
+				let position = members
+					.iter()
+					.position(|m| m["value"] == id)
+					.ok_or_else(invalid)?;
+				members.remove(position);
 			},
 			_ => return Err(invalid()),
 		}
@@ -193,6 +275,7 @@ fn sync_group(
 	entry: &Provisioned,
 	body: &Value,
 	method: &Method,
+	versioned: bool,
 ) -> Result<(), ErrorResponse> {
 	let organization = &dir.organizations[org];
 	let same = |g: &Group| g.organization == organization.id && g.id == entry.id;
@@ -216,8 +299,9 @@ fn sync_group(
 	}
 	let mut members = Vec::new();
 	if let Some(items) = body.get("members") {
+		let mut seen = HashSet::new();
 		for item in items.as_array().ok_or_else(invalid)? {
-			let id = item["value"].as_str().ok_or_else(invalid)?;
+			let id = member_id(item, &mut seen)?;
 			let sub = dir
 				.provisioned
 				.iter()
@@ -229,6 +313,13 @@ fn sync_group(
 		}
 	}
 	if let Some(g) = dir.groups.iter_mut().find(|g| same(g)) {
+		// Never let a delayed full replacement silently re-grant a removed membership.
+		if !versioned && members.iter().any(|id| !g.members.contains(id)) {
+			return Err(ErrorResponse::Status(
+				StatusCode::PRECONDITION_REQUIRED,
+				"Read the group and send its ETag with If-Match".into(),
+			));
+		}
 		g.name = name.into();
 		g.members = members;
 	} else {
@@ -245,13 +336,17 @@ fn sync_group(
 	Ok(())
 }
 
-fn response(status: StatusCode, value: Value, version: i64) -> Response {
+fn response(status: StatusCode, mut value: Value, version: i64) -> Response {
+	let etag = format!("W/\"{version}\"");
+	if value.get("id").is_some() {
+		value["meta"] = json!({"version":etag});
+	}
 	(
 		status,
 		[
 			("content-type", "application/scim+json".to_owned()),
 			("cache-control", "no-store".into()),
-			("etag", format!("W/\"{version}\"")),
+			("etag", etag),
 		],
 		Json(value),
 	)
@@ -271,6 +366,7 @@ pub(in crate::ui) async fn serve(
 	let actor = who.subject.as_deref().ok_or_else(denied)?;
 	let write = !method.is_safe();
 	let (store, snap, mut dir) = load(&app, write).await?;
+	who.check_session(&dir)?;
 	let index = dir
 		.organizations
 		.iter()
@@ -292,6 +388,15 @@ pub(in crate::ui) async fn serve(
 		.as_ref()
 		.map(|id| records.find(|p| p.id == *id).cloned().ok_or_else(missing))
 		.transpose()?;
+	if write {
+		audit::target(
+			"scimWrite",
+			&target.kind,
+			target.id.as_deref().unwrap_or_default(),
+			&target.organization,
+			"",
+		);
+	}
 	if !write {
 		if let Some(entry) = existing {
 			return Ok(response(
@@ -362,7 +467,24 @@ pub(in crate::ui) async fn serve(
 	} else {
 		serde_json::from_slice(&body).map_err(|_| invalid())?
 	};
-	let entry = if let Some(entry) = existing {
+	if let Some(id) = data.get("id")
+		&& (target.id.is_none() || id.as_str() != target.id.as_deref())
+	{
+		return Err(invalid());
+	}
+	if let Some(schemas) = data.get("schemas") {
+		let expected = if method == Method::PATCH {
+			"urn:ietf:params:scim:api:messages:2.0:PatchOp"
+		} else if user {
+			"urn:ietf:params:scim:schemas:core:2.0:User"
+		} else {
+			"urn:ietf:params:scim:schemas:core:2.0:Group"
+		};
+		if *schemas != json!([expected]) {
+			return Err(invalid());
+		}
+	}
+	let mut entry = if let Some(entry) = existing {
 		if let Some(external) = data.get("externalId")
 			&& external.as_str() != entry.external_id.as_deref()
 		{
@@ -404,15 +526,63 @@ pub(in crate::ui) async fn serve(
 		} else {
 			None
 		};
-		let entry = Provisioned {
+		Provisioned {
 			organization: org.id.clone(),
 			id: uuid::Uuid::new_v4().to_string(),
 			external_id,
+			emails: Vec::new(),
 			subject,
-		};
-		dir.provisioned.push(entry.clone());
-		entry
+		}
 	};
+	if method != Method::DELETE {
+		if user {
+			fields(
+				&data,
+				&[
+					"schemas",
+					"id",
+					"userName",
+					"displayName",
+					"emails",
+					"active",
+					"externalId",
+					"meta",
+				],
+			)?;
+			if let Some(raw) = data.get("emails") {
+				let emails: Vec<crate::rbac::ScimEmail> =
+					serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+				if emails.iter().filter(|e| e.primary == Some(true)).count() > 1
+					|| emails.iter().any(|e| {
+						!valid(&e.value)
+							|| !e
+								.value
+								.split_once('@')
+								.is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
+							|| e.value.contains(char::is_whitespace)
+							|| e.kind.as_ref().is_some_and(|k| !valid(k))
+					}) {
+					return Err(invalid());
+				}
+				entry.emails = emails;
+			} else {
+				entry.emails.clear();
+			}
+		} else {
+			fields(
+				&data,
+				&[
+					"schemas",
+					"id",
+					"displayName",
+					"members",
+					"externalId",
+					"meta",
+				],
+			)?;
+		}
+		replace(&mut dir.provisioned, entry.clone(), |a, b| a.id == b.id);
+	}
 	let action = match method {
 		Method::POST => "scimCreate",
 		Method::DELETE => "scimDelete",
@@ -441,7 +611,14 @@ pub(in crate::ui) async fn serve(
 	if user {
 		sync_user(&mut dir, index, &entry, &data, &method)?;
 	} else {
-		sync_group(&mut dir, index, &entry, &data, &method)?;
+		sync_group(
+			&mut dir,
+			index,
+			&entry,
+			&data,
+			&method,
+			headers.contains_key("if-match"),
+		)?;
 	}
 	if method == Method::DELETE {
 		dir.provisioned.retain(|r| r.id != entry.id);
@@ -463,7 +640,13 @@ pub(in crate::ui) async fn serve(
 		None,
 		revoked,
 	)
-	.await?;
+	.await
+	.map_err(|e| match e {
+		ErrorResponse::GenerationConflict(_) if headers.contains_key("if-match") => {
+			ErrorResponse::Status(StatusCode::PRECONDITION_FAILED, "Directory changed".into())
+		},
+		other => other,
+	})?;
 	if method == Method::DELETE {
 		return Ok(StatusCode::NO_CONTENT.into_response());
 	}
