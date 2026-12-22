@@ -37,11 +37,7 @@ func signedBudgetResources(resources krt.Collection[ir.AgwResource], signer *plu
 		}
 		refresh.MarkDependant(ctx)
 		item.Resource = proto.CloneOf(item.Resource)
-		for _, e := range item.Resource.GetPolicy().GetTraffic().GetBudgetEnforcement().Entries {
-			if e.RlsDomain != "" {
-				e.RlsDomain = signer.Sign(e.RlsDomain)
-			}
-		}
+		signer.Bind(ctx, item.Gateway, item.Resource.GetPolicy().GetTraffic().GetBudgetEnforcement())
 		return &item
 	}, opts.ToOptions("xds/AuthorizedBudgets")...)
 }

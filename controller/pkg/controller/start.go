@@ -160,9 +160,10 @@ func NewControllerBuilder(ctx context.Context, cfg StartConfig) (*ControllerBuil
 			if err != nil {
 				return nil, err
 			}
-			if err := cfg.Manager.Add(enterprise.ExtensionController{
+			status.Extensions = &enterprise.ExtensionController{
 				Operator: status.Operator, ControllerName: status.ControllerName, Filter: status.Filter, Templates: templates,
-			}); err != nil {
+			}
+			if err := cfg.Manager.Add(status.Extensions); err != nil {
 				return nil, err
 			}
 		}

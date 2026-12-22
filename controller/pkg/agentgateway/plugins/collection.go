@@ -263,7 +263,9 @@ func NewAgwCollections(
 		agwCollections.EnterpriseParameters = kclient.NewDelayedInformer[*nativeObject](client,
 			nativeGV.WithResource("enterpriseagentgatewayparameters"), kubetypes.DynamicInformer, filter)
 	}
-	if settings.RlsPort != 0 {
+	if settings.ClassRlsPort != 0 {
+		agwCollections.BudgetRLS = NewClassBudgetRLS(agwCollections, classCredentials(agwCollections), settings.ClassRlsPort)
+	} else if settings.RlsPort != 0 {
 		key, err := os.ReadFile("/etc/rls/signing-key")
 		if err != nil || len(key) < 32 {
 			return nil, fmt.Errorf("invalid budget signing key")

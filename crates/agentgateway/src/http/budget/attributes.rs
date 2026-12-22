@@ -77,6 +77,23 @@ impl KubernetesBudgets {
 	) -> anyhow::Result<()> {
 		// Reject stale single-backend updates from a previous controller
 		// replica. An installed policy must never change the pod's backend.
+		if spec.rls_unavailable {
+			ensure!(
+				spec.rollout
+					&& spec.rls.is_none()
+					&& !spec.disabled
+					&& spec.entries.iter().all(|e| e.rls_domain.is_empty()),
+				"invalid RLS unavailability marker"
+			);
+			if postgres {
+				spec.rollout = false;
+				spec.rls_unavailable = false;
+			} else {
+				*spec = Default::default();
+				spec.disabled = true;
+			}
+			return Ok(());
+		}
 		if !spec.rollout {
 			ensure!(
 				spec.disabled || spec.rls.is_none() == postgres,

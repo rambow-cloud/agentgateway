@@ -455,6 +455,29 @@ mod tests {
 		assert!(KubernetesBudgets::select_backend(&mut both, true).is_err());
 	}
 	#[test]
+	fn missing_class_identity_during_rollout_disables_only_rls() {
+		let mut both = snapshot("", "primary");
+		both.rollout = true;
+		both.rls = None;
+		both.block_unmatched = true;
+		assert!(KubernetesBudgets::select_backend(&mut both.clone(), false).is_err());
+		both.rls_unavailable = true;
+		let mut pg = both.clone();
+		KubernetesBudgets::select_backend(&mut pg, true).unwrap();
+		let current = KubernetesBudgets::compile(&pg).unwrap();
+		assert!(current.block_unmatched && !current.disabled);
+		assert_eq!(current.attributes.entries.len(), 1);
+		let mut legacy = both.clone();
+		KubernetesBudgets::select_backend(&mut legacy, false).unwrap();
+		let previous = KubernetesBudgets::compile(&legacy).unwrap();
+		assert!(previous.disabled && previous.attributes.entries.is_empty());
+		both.rollout = false;
+		assert!(KubernetesBudgets::select_backend(&mut both, false).is_err());
+		both.rollout = true;
+		both.entries[0].rls_domain = "unsigned".into();
+		assert!(KubernetesBudgets::select_backend(&mut both, true).is_err());
+	}
+	#[test]
 	fn only_rls_groups_missing_wildcard_values() {
 		let mut spec = snapshot("uid.first", "primary");
 		let item = &mut spec.entries[0];

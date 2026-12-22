@@ -2745,4 +2745,6 @@ message BudgetEnforcement {
   RateLimitService rls = 4;
   // Old and new pods select from this snapshot using their startup backend.
   bool rollout = 5;
+  // During rollover, only the RLS half may fail open without an identity.
+  bool rls_unavailable = 6;
 }

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
 	"github.com/agentgateway/agentgateway/controller/pkg/budgets/extensions"
@@ -41,6 +42,28 @@ func extensionTemplates(t *testing.T, extra ...string) *extensions.Templates {
 	return templates
 }
 
+func TestClassBudgetDelivery(t *testing.T) {
+	in := discoveryFixture(t)
+	cls := in.classes[0]
+	cls.SetUID("1")
+	cls.SetGeneration(2)
+	index := in.build()
+	policy := index.policies[identityOf(in.policies[0])]
+	c := &ExtensionController{}
+	c.markUnavailable(in, index)
+	require.True(t, policy.rlsUnavailable)
+	c.applied.Store(&map[types.UID]int64{"1": 2})
+	c.markUnavailable(in, index)
+	require.False(t, policy.rlsUnavailable)
+	cls.SetGeneration(3)
+	c.markUnavailable(in, index)
+	require.True(t, policy.rlsUnavailable)
+	cls.SetGeneration(2)
+	cls.SetUID("2")
+	c.markUnavailable(in, index)
+	require.True(t, policy.rlsUnavailable)
+}
+
 func TestExtensionController(t *testing.T) {
 	ctx := t.Context()
 	client, _ := contractServer(t)
@@ -59,7 +82,12 @@ func TestExtensionController(t *testing.T) {
 		require.NoError(t, err)
 		return item
 	}
-	sync := func() { require.NoError(t, c.reconcileClass(ctx, class, params)) }
+	reconcile := func(p *object) error {
+		plan, err := c.Templates.Render(class, p)
+		require.NoError(t, err)
+		return c.applyClass(ctx, class, plan)
+	}
+	sync := func() { require.NoError(t, reconcile(params)) }
 	sync()
 	identity := get("Secret", "rate-limiter-identity")
 	var s core.Secret
@@ -100,25 +128,25 @@ func TestExtensionController(t *testing.T) {
 	sync()
 	external := params.DeepCopy()
 	require.NoError(t, unstructured.SetNestedMap(external.Object, fields{"redis": fields{"url": "redis.example:6379"}, "auth": fields{"secretName": "login", "usernameKey": "username"}}, "spec", "sharedExtensions", "extCache"))
-	require.ErrorContains(t, c.reconcileClass(ctx, class, external), "Redis credential unavailable")
+	require.ErrorContains(t, reconcile(external), "Redis credential unavailable")
 	require.Equal(t, cache.GetUID(), get("Deployment", "ext-cache").GetUID())
 	login := &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "metadata": fields{"name": "login", "namespace": systemNS}, "data": fields{"password": "eA==", "username": "dXNlcg=="}}}
 	login, err = c.namespaced(secrets).Create(ctx, login, metav1.CreateOptions{})
 	require.NoError(t, err)
-	require.NoError(t, c.reconcileClass(ctx, class, external))
+	require.NoError(t, reconcile(external))
 	_, err = c.namespaced(extensionResources["Deployment"]).Get(ctx, cache.GetName(), metav1.GetOptions{})
 	require.True(t, apierrors.IsNotFound(err))
 	limiter = get("Deployment", "rate-limiter")
 	require.NoError(t, unstructured.SetNestedField(login.Object, "eQ==", "data", "password"))
 	login, err = c.namespaced(secrets).Update(ctx, login, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	require.NoError(t, c.reconcileClass(ctx, class, external))
+	require.NoError(t, reconcile(external))
 	require.Greater(t, get("Deployment", "rate-limiter").GetGeneration(), limiter.GetGeneration())
 	anonymous := external.DeepCopy()
 	require.NoError(t, unstructured.SetNestedMap(anonymous.Object, fields{"redis": fields{"url": "other.example:6379"}}, "spec", "sharedExtensions", "extCache"))
 	noCredentials := func() {
 		t.Helper()
-		require.NoError(t, c.reconcileClass(ctx, class, anonymous))
+		require.NoError(t, reconcile(anonymous))
 		containers, _, err := unstructured.NestedSlice(get("Deployment", "rate-limiter").Object, "spec", "template", "spec", "containers")
 		require.NoError(t, err)
 		for _, v := range objects(containers[0].(fields), "env") {
@@ -136,7 +164,7 @@ func TestExtensionController(t *testing.T) {
 	password.SetOwnerReferences(nil)
 	password, err = c.namespaced(secrets).Update(ctx, password, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	require.ErrorContains(t, c.reconcileClass(ctx, class, params), "cannot reconcile Secret")
+	require.ErrorContains(t, reconcile(params), "cannot reconcile Secret")
 	// Only watched Gateways activate the class. Explicit disable removes
 	// owned resources and leaves a same-name foreign credential alone.
 	for _, k := range []string{"ratelimiter", "extCache"} {

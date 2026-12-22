@@ -130,7 +130,8 @@ func validTemplate(obj common.KubeObject) bool {
 }
 
 type Plan struct {
-	Objects []common.KubeObject
+	CountersConfigured bool
+	Objects            []common.KubeObject
 	// The controller creates independent credentials for each class.
 	Identity, Password string
 	RedisAuth          []corev1.SecretKeySelector
@@ -202,7 +203,7 @@ func (t *Templates) Render(class *unstructured.Unstructured, params *unstructure
 	} else if cache.Auth != nil && cache.Auth.UsernameKey != "" {
 		return Plan{}, errors.New("bundled Redis requires password-only authentication")
 	}
-	var plan Plan
+	plan := Plan{CountersConfigured: useLimiter && (useCache || cache.Redis != nil)}
 	add := func(templates []common.KubeObject, resources *corev1.ResourceRequirements) error {
 		for _, base := range templates {
 			obj := base.DeepCopyObject().(common.KubeObject)
