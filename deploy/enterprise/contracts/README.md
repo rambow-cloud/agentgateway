@@ -119,3 +119,9 @@ kubectl -n red patch enterpriseagentgatewaypolicies.enterprise.agentgateway.dev 
 ### GatewayClass 的共享扩展参数
 
 [选择共享扩展](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/setup/customize/extensions/choose/)的 [parameters.yaml](samples/parameters.yaml) 在 GatewayClass 引用的命名空间选择限流器和缓存。字段为 `spec.sharedExtensions.ratelimiter`，Helm 单套安装使用 `rateLimiter`。官方 Gateway 级参数应省略 sharedExtensions，继承 GatewayClass 的配置。测试比较完整的 EnterpriseAgentgatewayParameters CRD，并用 API Server 验证合法示例和错误开关。安装该 CRD 只提供 API 存储和校验，按类部署仍需控制器实现。
+
+### 自动选模
+
+[model-auto.yaml](samples/model-auto.yaml) 演示 [AutoModelRouting](https://docs.solo.io/agentgateway/kubernetes/latest/reference/api/api/#automodelrouting) 的资源结构。安装包中的 EnterpriseAgentgatewayModel 使用 v2026.12.2 完整 CRD。示例引用同一命名空间已有的 internal-fast 和 internal-premium 两个具体模型。按从低成本到高能力的顺序填写 1 至 10 个目标，当前仅支持 `select: Top`。每项都需要 `modelRef`。若显式指定组和类型，两者都要填写。
+
+契约测试会比对 Helm 安装对象的全部字段，并通过 API Server 试提交示例以及两份无效配置。此测试只验证准入。模型是否能解析、预算超限后选择哪个目标，需要另行验证运行时请求。

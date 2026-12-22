@@ -16,7 +16,8 @@ class Contracts(unittest.TestCase):
         chart = Path(__file__).resolve().parents[3] / "controller/install/helm/agentgateway-enterprise"
         docs = render(chart, "--include-crds", "--set", "image=test")
         for kind in ["EnterpriseAgentgatewayBudget", "EnterpriseAgentgatewayPolicy",
-                     "EnterpriseAgentgatewayRoleBinding", "EnterpriseAgentgatewayParameters"]:
+                     "EnterpriseAgentgatewayRoleBinding", "EnterpriseAgentgatewayParameters",
+                     "EnterpriseAgentgatewayModel"]:
             expected = self.crds[kind]
             installed = [d for d in docs if d["kind"] == "CustomResourceDefinition"
                          and d["metadata"]["name"] == expected["metadata"]["name"]]
