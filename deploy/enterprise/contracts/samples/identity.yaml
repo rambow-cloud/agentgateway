@@ -1,0 +1,30 @@
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseIdentityConfig
+metadata:
+  name: default
+  namespace: agentgateway-system
+spec:
+  database:
+    postgres:
+      secretRef:
+        name: enterprise-agentgateway-identity-db
+        key: url
+  crypto:
+    kek:
+      secretRef:
+        name: enterprise-agentgateway-identity-kek
+  trust:
+    issuers:
+    - issuer: https://id.example.com/realms/agentgateway
+      jwks:
+        remote:
+          url: https://id.example.com/realms/agentgateway/protocol/openid-connect/certs
+      audiences: [agentgateway-connectors]
+    admins:
+    - issuer: https://id.example.com/realms/agentgateway
+      claim: Groups
+      values: [admins]
+  connectors:
+    publicBaseUrl: https://gateway.example.com/api
+    ui:
+      baseUrl: https://gateway.example.com/connectors
