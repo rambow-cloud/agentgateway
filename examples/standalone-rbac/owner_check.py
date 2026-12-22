@@ -233,6 +233,16 @@ llm:
         assert set(
             logs("operator", "analytics/summary")["filterOptions"]["agentgateway.user"]
         ) >= {"alice", "bob"}
+        if os.environ.get("AGW_TEST_BROWSER") == "1":
+            subprocess.run(
+                ["node", Path(__file__).with_name("analytics.cjs")],
+                check=True,
+                input=json.dumps(
+                    {"port": port, "headers": {u: auth(u) for u in ("alice", "bob")}}
+                ),
+                text=True,
+                timeout=90,
+            )
         print(
             "Scoped log search, payload lookup, historical usage and analytics options verified"
         )

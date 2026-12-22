@@ -49,6 +49,23 @@ async function run() {
 				await expect(page.getByText("Access unavailable")).toBeVisible();
 			else await expect(page.getByText("design-budgets")).toBeVisible();
 			await snap(label + "-costs");
+			if (i === 0 || i === 2) {
+				await page.goto(origins[i] + "/ui/llm/logs");
+				await expect(
+					page.getByText("Telemetry is not configured", { exact: true }),
+				).toBeVisible();
+				await snap(label + "-tracing");
+				await page.goto(origins[i] + "/ui/llm/analytics");
+				await expect(
+					page.getByText("Configuration is managed externally", {
+						exact: true,
+					}),
+				).toBeVisible();
+				await expect(
+					page.getByRole("button", { name: "Export", exact: true }),
+				).toHaveCount(0);
+				await snap(label + "-analytics");
+			}
 			await page.goto(origins[i] + "/ui/access/api-keys");
 			if (i === 2 || i === 3) {
 				await expect(

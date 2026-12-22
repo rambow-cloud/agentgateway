@@ -735,7 +735,7 @@ INSERT INTO request_logs VALUES (
 				{
 					"group": { "httpStatus": "200" },
 					"distributions": {"ttft": {"250": 1}, "outputTokensPerSecond": {"100": 1}},
-					"requests": 1, "totalTokens": 1010, "cost": 0.5, "inputTokens": 1000,
+					"requests": 1,"unpricedRequests":0, "totalTokens": 1010, "cost": 0.5, "inputTokens": 1000,
 					"outputTokens": 10, "errors": 0, "durationMs": 1000, "ttftRequests": 1,
 					"ttftMs": 300.0, "maxTtftMs": 300.0, "generationTokens": 10, "generationMs": 100.0,
 					"cacheReadTokens": 800, "cacheWriteTokens": 0, "reasoningTokens": 0,
@@ -743,7 +743,7 @@ INSERT INTO request_logs VALUES (
 				{
 					"group": { "httpStatus": "500" },
 					"distributions": {"ttft": {"1000": 1}, "outputTokensPerSecond": {"50": 1}},
-					"requests": 1, "totalTokens": 150, "cost": 0.25, "inputTokens": 100,
+					"requests": 1,"unpricedRequests":0, "totalTokens": 150, "cost": 0.25, "inputTokens": 100,
 					"outputTokens": 50, "errors": 1, "durationMs": 2000, "ttftRequests": 1,
 					"ttftMs": 1500.0, "maxTtftMs": 1500.0, "generationTokens": 50, "generationMs": 1000.0,
 					"cacheReadTokens": 0, "cacheWriteTokens": 40, "reasoningTokens": 20,
