@@ -1,12 +1,14 @@
 package enterprise
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -165,5 +167,86 @@ func TestConnectorBrowser(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "node", "connectors.cjs", off, origin)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestConnectorAdmin(t *testing.T) {
+	p, id := testIdentity(t)
+	admin := p.sign(fields{"Groups": []string{"admins"}})
+	delegated := p.sign(fields{"Groups": []string{"admins"}, "act": fields{"sub": "agent"}})
+	id.browser.sessions.Add("cookie", browserSession{forwardToken: admin, expires: time.Now().Add(time.Minute)})
+	const base = "/connectors/v1/admin/"
+	var requests atomic.Int32
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Cookie") != "" || r.Header.Get("X-Forwarded-User") != "" {
+			t.Error("forwarded browser headers")
+		}
+		if r.Header.Get("Authorization") != "Bearer "+admin {
+			http.Error(w, "private upstream details", 403)
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == base+"revoke" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil || r.Header.Get("Content-Type") != "application/json" || string(raw) != `{"subject":{"issuer":"https://id.example","value":"alice","claim":"sub"}}` {
+				t.Error("changed revocation scope")
+			}
+			w.WriteHeader(204)
+			return
+		}
+		respond(w, fields{"uri": r.URL.RequestURI()})
+	}))
+	defer service.Close()
+	id.connectors = &connectorService{host: strings.TrimPrefix(service.URL, "http://"), transport: service.Client().Transport}
+	handler, err := NewUI(fstest.MapFS{"index.html": {}}, API{Identity: id})
+	check(t, err)
+	call := func(method, path, token, body string, code int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api"+base+path, strings.NewReader(body))
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "cookie"})
+		r.Header.Set("X-Forwarded-User", "admin")
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != code || strings.Contains(w.Body.String(), "private") || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s expected %d got %d", path, code, w.Code)
+		}
+		return w.Body.String()
+	}
+	call("GET", "targets", "", "", 401)
+	call("POST", "revoke", "", `{"all":true}`, 401)
+	call("POST", "revoke", admin, "", 415)
+	call("POST", "revoke?all=true", admin, `{"all":true}`, 400)
+	call("DELETE", "grants", admin, "", 404)
+	for _, path := range []string{"grants?subject=a&subject=b", "grants?owner=a", "audit?limit=501", "audit?limit=0", "audit?after=", "targets?issuer=x"} {
+		call("GET", path, admin, "", 400)
+	}
+	for _, body := range []string{`{}`, `{"all":false}`, `{"all":true,"subject":null}`, `{"all":false,"all":true}`, `{"subject":{"issuer":"id","value":" "}}`, `{"subject":{"issuer":"id","value":"a","claim":null}}`, `{"audience":"https://other"}`, strings.Repeat(" ", 65536) + `{"all":true}`} {
+		call("POST", "revoke", admin, body, 400)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("forwarded invalid request")
+	}
+	for _, path := range []string{"targets", "grants?audience=solo-connector%3A%2F%2Fg%2Fk%2Fn%2Fm&issuer=https%3A%2F%2Fid.example&status=authorized&subject=alice", "audit?after=a%2Bb%3D&limit=500"} {
+		var got struct{ URI string }
+		check(t, json.Unmarshal([]byte(call("GET", path, admin, "", 200)), &got))
+		if got.URI != base+path {
+			t.Fatalf("filter mismatch: %s", got.URI)
+		}
+	}
+	if !strings.Contains(call("GET", "targets", delegated, "", 403), "access_denied") {
+		t.Fatal("missing admin denial")
+	}
+	call("POST", "revoke", delegated, `{"all":true}`, 403)
+	call("POST", "revoke", admin, `{"subject":{"issuer":"https://id.example","value":"alice","claim":"sub"}}`, 204)
+	for _, body := range []string{`{"audience":"solo-connector://g/k/ns/name/tool"}`, `{"subject":{"issuer":"https://id.example","value":"alice"}}`, `{"all":true}`} {
+		if !validRevocation([]byte(body)) {
+			t.Fatal("refused documented scope")
+		}
 	}
 }
