@@ -123,16 +123,33 @@ export function importSpec(raw: string, file = '') {
 		if (Object.hasOwn(result, '$ref')) throw Error('Chained OpenAPI references are unsupported.');
 		return result;
 	}
+	function normalizeBounds(data: Obj) {
+		for (const [key, exclusive] of [
+			['minimum', 'exclusiveMinimum'],
+			['maximum', 'exclusiveMaximum']
+		]) {
+			if (typeof data[exclusive] !== 'boolean') continue;
+			if (!text(spec.openapi).startsWith('3.0.') || typeof data[key] !== 'number')
+				throw Error('Invalid OpenAPI exclusive bound.');
+			if (data[exclusive]) {
+				data[exclusive] = data[key];
+				delete data[key];
+			} else delete data[exclusive];
+		}
+		return data;
+	}
 	function schema(value: unknown, depth = 0): unknown {
 		account(typeof value === 'string' ? value.length : 0);
 		if (depth > 32) throw Error('Schema is too large or recursive.');
 		if (Array.isArray(value)) return value.map(v => schema(v, depth + 1));
 		if (value && typeof value === 'object')
-			return Object.fromEntries(
-				Object.entries(resolve(value)).map(([k, v]) => {
-					account(k.length);
-					return [k, schema(v, depth + 1)];
-				})
+			return normalizeBounds(
+				Object.fromEntries(
+					Object.entries(resolve(value)).map(([k, v]) => {
+						account(k.length);
+						return [k, schema(v, depth + 1)];
+					})
+				)
 			);
 		return value;
 	}
@@ -222,7 +239,11 @@ export function importSpec(raw: string, file = '') {
 					name: key,
 					location: location as Argument['location'],
 					required: location === 'path' || p.required === true,
-					schema: { type: source.type, ...constraints, ...(desc ? { description: desc } : {}) }
+					schema: {
+						type: source.type,
+						...normalizeBounds(constraints),
+						...(desc ? { description: desc } : {})
+					}
 				});
 			}
 			if (op.requestBody) {

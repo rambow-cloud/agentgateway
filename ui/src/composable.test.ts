@@ -118,3 +118,27 @@ test('HTTPRoute prefixes use Gateway API literal paths and length limits', () =>
 	for (const path of ['/', '/pets%20list', '/' + 'a'.repeat(1023)])
 		assert.doesNotThrow(() => routeResources(d, { ...route, path }));
 });
+
+test('OpenAPI 3.0 exclusive bounds become numeric in arguments and nested JSON bodies', () => {
+	const param = {
+		type: 'integer',
+		minimum: 0,
+		exclusiveMinimum: true,
+		maximum: 8,
+		exclusiveMaximum: false
+	};
+	const spec = JSON.parse(raw);
+	const operation = spec.paths['/pet/{petId}'].get;
+	operation.parameters[0].schema = param;
+	operation.requestBody = {
+		content: { 'application/json': { schema: { type: 'object', properties: { limit: param } } } }
+	};
+	const args = importSpec(JSON.stringify(spec)).operations[1].args;
+	const expected = { type: 'integer', exclusiveMinimum: 0, maximum: 8 };
+	assert.deepEqual(args[0].schema, { ...expected, description: 'ID of pet to return' });
+	assert.deepEqual(args[1].schema.properties, { limit: expected });
+	spec.openapi = '3.1.0';
+	operation.parameters[0].schema = expected;
+	delete operation.requestBody;
+	assert.equal(importSpec(JSON.stringify(spec)).operations[1].args[0].schema.exclusiveMinimum, 0);
+});
