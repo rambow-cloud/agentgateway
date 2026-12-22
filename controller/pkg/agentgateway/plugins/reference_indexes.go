@@ -98,6 +98,10 @@ func DefaultReferenceTypes(agw *AgwCollections) ReferenceTypes {
 		wellknown.HTTPRouteGVK.GroupKind(),
 		wellknown.InferencePoolGVK.GroupKind(),
 	)
+	if agw.EnterpriseBackends != nil {
+		knownFromReferences.Insert(EnterpriseBackendGVK.GroupKind())
+		knownToReferences.Insert(EnterpriseBackendGVK.GroupKind())
+	}
 	if agw.Settings.EnableXBackend {
 		knownFromReferences.Insert(wellknown.XBackendGVK.GroupKind())
 		knownToReferences.Insert(wellknown.XBackendGVK.GroupKind())
@@ -120,6 +124,11 @@ func DefaultReferenceTypes(agw *AgwCollections) ReferenceTypes {
 				return []*api.PolicyTarget{{
 					Kind: utils.RouteTarget(namespace, string(name), wellknown.GRPCRouteGVK.Kind, sectionName),
 				}}, checkSectionedTarget(krtctx, agw.GRPCRoutes, gk.Kind, namespace, string(name), sectionName, validateGRPCRouteRule)
+			case EnterpriseBackendGVK.GroupKind():
+				if agw.EnterpriseBackends == nil {
+					return nil, fmt.Errorf("unsupported target kind %s", gk.Kind)
+				}
+				return []*api.PolicyTarget{{Kind: utils.TypedBackendTarget(gk.Kind, namespace, string(name), sectionName)}}, checkSectionedTarget(krtctx, agw.EnterpriseBackends, gk.Kind, namespace, string(name), sectionName, validateBackendSection)
 			case wellknown.AgentgatewayBackendGVK.GroupKind():
 				return []*api.PolicyTarget{{
 					Kind: utils.BackendTarget(namespace, string(name), sectionName),
@@ -181,10 +190,17 @@ func DefaultReferenceTypes(agw *AgwCollections) ReferenceTypes {
 					}}
 					targets = append(targets, ResolvedPolicySelectorTarget{Name: gwv1.ObjectName(ls.Name), Namespace: ls.Namespace, PolicyTargets: policyTargets, TargetErr: validateListenerSetListener(ls, sectionName)})
 				}
-			case wellknown.AgentgatewayBackendGVK.GroupKind():
-				for _, backend := range krt.Fetch(krtctx, agw.Backends, krt.FilterLabel(selector.MatchLabels), krt.FilterIndex(agw.BackendsByNamespace, policyNamespace)) {
+			case wellknown.AgentgatewayBackendGVK.GroupKind(), EnterpriseBackendGVK.GroupKind():
+				backends, index, kind := agw.Backends, agw.BackendsByNamespace, ""
+				if targetGK == EnterpriseBackendGVK.GroupKind() {
+					if agw.EnterpriseBackends == nil {
+						break
+					}
+					backends, index, kind = agw.EnterpriseBackends, agw.EnterpriseBackendsByNamespace, targetGK.Kind
+				}
+				for _, backend := range krt.Fetch(krtctx, backends, krt.FilterLabel(selector.MatchLabels), krt.FilterIndex(index, policyNamespace)) {
 					policyTargets := []*api.PolicyTarget{{
-						Kind: utils.BackendTarget(backend.Namespace, backend.Name, sectionName),
+						Kind: utils.TypedBackendTarget(kind, backend.Namespace, backend.Name, sectionName),
 					}}
 					targets = append(targets, ResolvedPolicySelectorTarget{Name: gwv1.ObjectName(backend.Name), Namespace: backend.Namespace, PolicyTargets: policyTargets, TargetErr: validateBackendSection(backend, sectionName)})
 				}
@@ -256,6 +272,8 @@ func DefaultReferenceTypes(agw *AgwCollections) ReferenceTypes {
 					},
 					Port: uint32(*port), //nolint:gosec // G115: validated 1-65535
 				}, nil
+			case EnterpriseBackendGVK.GroupKind():
+				return resolveEnterpriseBackend(krtctx, agw, ns, name)
 			case wellknown.XBackendGVK.GroupKind():
 				return resolveXBackend(krtctx, agw, ns, name, port)
 			case wellknown.AgentgatewayBackendGVK.GroupKind():
@@ -361,6 +379,8 @@ func DefaultRouteBackend(krtctx krt.HandlerContext, agw *AgwCollections, default
 				Message: fmt.Sprintf("Backend not found: %s", key),
 			}
 		}
+	case EnterpriseBackendGVK.GroupKind():
+		return resolveEnterpriseBackend(krtctx, agw, ns, name)
 	case wellknown.XBackendGVK.GroupKind():
 		return resolveXBackend(krtctx, agw, ns, name, port)
 	default:
