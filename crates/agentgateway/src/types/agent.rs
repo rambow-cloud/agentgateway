@@ -3202,6 +3202,7 @@ pub enum FrontendPolicy {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrafficPolicy {
+	BudgetEnforcement(Arc<http::budget::KubernetesBudgets>),
 	Timeout(timeout::Policy),
 	Retry(retry::Policy),
 	Delay(http::delay::Policy),

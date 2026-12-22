@@ -3075,6 +3075,10 @@ fn traffic_policy_from_proto(
 ) -> Result<TrafficPolicy, ProtoError> {
 	use crate::types::proto::agent::traffic_policy_spec as tps;
 	Ok(match &spec.kind {
+		Some(tps::Kind::BudgetEnforcement(p)) => TrafficPolicy::BudgetEnforcement(Arc::new(
+			http::budget::KubernetesBudgets::compile(p)
+				.map_err(|e| ProtoError::Generic(e.to_string()))?,
+		)),
 		Some(tps::Kind::Timeout(t)) => TrafficPolicy::Timeout(http::timeout::Policy {
 			request_timeout: t.request.as_ref().map(|d| (*d).try_into()).transpose()?,
 			backend_request_timeout: t
@@ -4562,6 +4566,7 @@ fn traffic_policy_kind_name(policy: &TrafficPolicy) -> &'static str {
 		TrafficPolicy::Retry(_) => "retry",
 		TrafficPolicy::Delay(_) => "delay",
 		TrafficPolicy::AI(_) => "ai",
+		TrafficPolicy::BudgetEnforcement(_) => "budgetEnforcement",
 		TrafficPolicy::Authorization(_) => "authorization",
 		TrafficPolicy::RequireAuthentication(_) => "requireAuthentication",
 		TrafficPolicy::LocalRateLimit(_) => "localRateLimit",
