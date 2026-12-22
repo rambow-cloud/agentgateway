@@ -102,7 +102,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	runProxy(t, before, after, checkBudget, nil)
 }
 
-func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(func(string) int, *atomic.Int32, func([]*api.Policy), func([]*api.Policy))) {
+func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(func(string) int, *atomic.Int32, func([]*api.Policy), func([]*api.Policy)), configure ...func(map[string]string)) {
 	binary := os.Getenv("AGENTGATEWAY_BIN")
 	if binary == "" {
 		t.Log("set AGENTGATEWAY_BIN and AGW_TEST_TENANT_DATABASE_URL for the live proxy check")
@@ -149,13 +149,17 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 		return &discovery.Resource{Name: name, Version: version, Resource: protoconv.MessageToAny(r)}
 	}
 	var resources []*discovery.Resource
-	for name, js := range map[string]string{
+	definitions := map[string]string{
 		"bind":     fmt.Sprintf(`{"bind":{"key":"http","port":%d,"protocol":"HTTP"}}`, port),
 		"listener": `{"listener":{"key":"red/ingress.http","bindKey":"http","name":{"gatewayName":"ingress","gatewayNamespace":"red","listenerName":"http"},"protocol":"HTTP"}}`,
 		"route":    `{"route":{"key":"red/chat.00.http","listenerKey":"red/ingress.http","name":{"kind":"HTTPRoute","namespace":"red","name":"chat"},"matches":[{"path":{"pathPrefix":"/"}}],"backends":[{"backend":{"backend":"red/model"},"weight":1}]}}`,
 		"probe":    fmt.Sprintf(`{"route":{"key":"red/probe.00.http","listenerKey":"red/ingress.http","name":{"kind":"HTTPRoute","namespace":"red","name":"probe"},"matches":[{"path":{"exact":"/probe"}}],"backends":[{"backend":{"inline":{"hostname":"127.0.0.1","port":%d}},"weight":1}]}}`, server.Listener.Addr().(*net.TCPAddr).Port),
 		"backend":  fmt.Sprintf(`{"backend":{"key":"red/model","name":{"name":"model","namespace":"red"},"ai":{"providerGroups":[{"providers":[{"name":"local","openai":{},"baseUrl":"%s/v1"}]}]}}}`, server.URL),
-	} {
+	}
+	for _, setup := range configure {
+		setup(definitions)
+	}
+	for name, js := range definitions {
 		r := &api.Resource{}
 		check(t, protojson.Unmarshal([]byte(js), r))
 		resources = append(resources, encode(name, "1", r))
