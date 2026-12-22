@@ -84,11 +84,13 @@ async function run() {
 			}
 			await link("Virtual Keys").click();
 			await expect(
-				page.getByRole("heading", { name: "API Keys", exact: true }),
+				page.getByRole("heading", { name: "No API keys", exact: true }),
 			).toBeVisible();
-			await expect(
-				page.getByRole("button", { name: /^New (global )?key$/i }),
-			).toHaveCount(user === "reader" ? 0 : 1);
+			const createKey = page.getByRole("button", {
+				name: /^New (global )?key$/i,
+			});
+			if (user === "reader") await expect(createKey).toHaveCount(0);
+			else await expect(createKey).toBeEnabled();
 			await snap("keys");
 			expect(errors).toEqual([]);
 			await page.close();
