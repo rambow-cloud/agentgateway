@@ -77,7 +77,7 @@ curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $CLIENT_
 
 按 [Solo 企业版的 UI 部署方式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/ui-observability/)，控制器只负责调谐。旧版 Operator 的 8080 页面和令牌输入框已移除。新版本默认关闭 UI。升级需使用包含本次更改的镜像和配套 Chart，旧版 enterprise-v0.1.0 不支持这些参数。若原来配置了 tlsSecret 和入口，升级前先准备新后端与登录方式，然后切换入口。
 
-Standalone 和 Kubernetes 共用同一个 React 应用、主导航、登录页和业务路由。两侧均提供 `/api/runtime` 和 `/api/config/resources/{kind}`。Standalone 从文件和 PostgreSQL 读取，集群后端只读当前命名空间的 Gateway、HTTPRoute、AgentgatewayBackend 和 AgentgatewayModel，返回清单所需字段。集群策略、绑定和预算仍由 CRD 管理，控制台不会另写一份本地配置。
+Standalone 和 Kubernetes 共用同一个 React 应用、主导航、登录页和业务路由。两侧均提供 `/api/runtime` 和 `/api/config/resources/{kind}`。Standalone 从文件和 PostgreSQL 读取，集群后端只读有效范围内的 Gateway、HTTPRoute、AgentgatewayBackend 和 AgentgatewayModel，返回清单所需字段。集群策略、绑定和预算仍由 CRD 管理，控制台不会另写一份本地配置。
 
 ### 直接连接外部 OIDC
 
@@ -91,6 +91,7 @@ kubectl -n "$NS" create secret generic ui-oidc \
 helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait \
   --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
   --set ui.enabled=true --set-string tlsSecret=access-ui-tls \
+  --set-string "ui.kubernetes.watchNamespaces[0]=$NS" \
   --set-string ui.oidc.issuer="${BACKEND_ISSUER:?}" \
   --set-string ui.oidc.clientId="${FRONTEND_CLIENT_ID:?}" \
   --set-string ui.backend.oidc.clientId="${BACKEND_CLIENT_ID:?}" \
@@ -104,9 +105,34 @@ kubectl -n "$NS" rollout status deploy/access-ui
 - **空 issuer 差异**。原版会启动仅供演示的 [autoAuth](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/)。此版本保留旧代理路径，避免现有集群升级时改变认证方式。回退前先恢复代理、TokenReview 及原有授权，确认入口不会绕过代理。
 - Standalone 保持 [ui.policies.oidc](contracts/standalone.yaml)，使用独立的回调配置和管理 API 身份验证，不需要集群 Secret。
 
+### 限制 OIDC 控制台的读取范围
+
+**升级前检查**　按[官方 Helm](https://docs.solo.io/agentgateway/kubernetes/latest/reference/helm/agentgateway/)规则，省略 `ui.kubernetes.watchNamespaces` 或传入空列表会让 OIDC 后端读取整个集群的清单。细粒度模式下也会加载所有命名空间的管理授权策略。任何能创建策略的人都能跨空间授予权限。启用前请核实各个空间的策略写入权限。上面的安装命令显式限制为本地空间。旧版 TokenReview 代理仍只在本地运行。
+
+例如使用以下 values 限定范围，将 `ctrl` 替换成真实控制器空间，预先创建各个空间。升级时带上原 OIDC values 与本文件，避免旧参数丢失。切换范围会重建 UI Pod，需重新登录。
+
+```yaml
+ui:
+  controller:
+    namespace: ctrl
+  kubernetes:
+    watchNamespaces: [team-a, team-b, team-a]
+```
+
+安装到 red 时，UI Deployment 的 `WATCH_NAMESPACES` 为 `team-a,team-b,ctrl,red`。每个空间单独授予 UI 服务账号清单读取权限。细粒度模式另外允许监听管理授权策略、更新其 status。流量控制器的凭据和旧资源写权限仍留在原空间。当前直接读取资源，不需要列举 Namespace。官方的 GatewayClass 读取主体是 k8sobjects 采集器，当前不部署该采集器，未将其权限转给 UI。
+
+```bash
+SA="system:serviceaccount:$NS:access-ui"
+kubectl auth can-i list httproutes.gateway.networking.k8s.io -n team-a --as="$SA"  # yes
+kubectl auth can-i list httproutes.gateway.networking.k8s.io -n other --as="$SA"   # no
+kubectl auth can-i list secrets -n team-a --as="$SA"                               # no
+```
+
+使用有 impersonate 权限的管理员运行检查。管理端 `GET /api/config/resources/traffic.route?namespace=team-a` 可收窄查询，越界返回 403。清单中保留 cluster、namespace、apiVersion、resourceKind 和 uid。授权决策直接读取当前范围内的策略，监听只用于驱动状态回写。此范围不控制预算发现。
+
 ### 按策略过滤 HTTPRoute
 
-[官方细粒度规则](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#how-policies-work)要求管理员也有显式授权。本阶段只开放安装空间的 HTTPRoute 查询，其他清单仍走全局角色。旧预算和绑定没有对应的主体信息，细粒度模式下暂时关闭这两项。请在隔离测试集群验证，暂勿切换现有生产环境。
+[官方细粒度规则](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#how-policies-work)要求管理员也有显式授权。本阶段按策略过滤监听范围内的 HTTPRoute 查询，其他清单仍走全局角色。旧预算和绑定没有对应的主体信息，细粒度模式下暂时关闭这两项。请在隔离测试集群验证，暂勿切换现有生产环境。
 
 1. 按[合约验证](contracts/README.md)生成 `AGW_CONTRACTS`。先确认集群没有其他控制器管理同一组策略。只在尚未安装该 CRD 时执行下列创建操作。如已有同名 CRD，先对照完整 spec 和所有权，不要直接覆盖。
 2. 核对 [admins](contracts/samples/admins.yaml) 中的组为受信的 IdP 管理组。将示例中的 `platform-admins` 替换为实际管理组。只允许受信平台管理员创建或编辑策略，包括在可监听的其他空间中。示例假定已按上节配置外部 OIDC，保留管理集群的 kubectl 权限。

@@ -33,7 +33,7 @@ type subject struct {
 }
 
 type Identity struct {
-	policyNamespace        string
+	namespaces             []string
 	fine                   bool
 	cluster                string
 	browser                *browserLogin
@@ -110,7 +110,10 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 	if err != nil {
 		return nil, err
 	}
-	id.policyNamespace = namespace
+	id.namespaces, err = watchNamespaces(os.Getenv("WATCH_NAMESPACES"), namespace)
+	if err != nil {
+		return nil, err
+	}
 	id.fine = mode == "fine-grained"
 	id.cluster = os.Getenv("LOCAL_CLUSTER_NAME")
 	if id.fine && id.cluster == "" {

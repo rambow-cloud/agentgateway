@@ -47,9 +47,8 @@ var native = schema.GroupVersionResource{Group: "agentgateway.dev", Version: "v1
 var secrets = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
 type Operator struct {
-	ManageGrants bool
-	Client       dynamic.Interface
-	Namespace    string
+	Client    dynamic.Interface
+	Namespace string
 }
 
 func (o Operator) namespaced(r schema.GroupVersionResource) dynamic.ResourceInterface {
@@ -62,14 +61,14 @@ func (o Operator) Run(ctx context.Context) error {
 	if len(validation.IsDNS1123Label(o.Namespace)) != 0 {
 		return errors.New("invalid operator namespace")
 	}
+	return o.watch(ctx, o.reconcile, resources["policies"], resources["roles"], resources["budgets"], native)
+}
+
+func (o Operator) watch(ctx context.Context, reconcile func(context.Context) error, watched ...schema.GroupVersionResource) error {
 	f := dynamicinformer.NewFilteredDynamicSharedInformerFactory(o.Client, 0, o.Namespace, nil)
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	defer q.ShutDown()
 	enqueue := func(any) { q.Add(o.Namespace) }
-	watched := []schema.GroupVersionResource{resources["policies"], resources["roles"], resources["budgets"], native}
-	if o.ManageGrants {
-		watched = append(watched, managementPolicies)
-	}
 	for _, gvr := range watched {
 		_, err := f.ForResource(gvr).Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, v any) { enqueue(v) }, DeleteFunc: enqueue})
 		if err != nil {
@@ -90,10 +89,7 @@ func (o Operator) Run(ctx context.Context) error {
 		if done {
 			return nil
 		}
-		err := o.reconcile(ctx)
-		if o.ManageGrants {
-			err = errors.Join(err, o.reconcileGrants(ctx))
-		}
+		err := reconcile(ctx)
 		if err != nil {
 			slog.Error("enterprise reconciliation failed", "namespace", o.Namespace, "error", err)
 			q.AddRateLimited(key)

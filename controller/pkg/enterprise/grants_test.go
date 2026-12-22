@@ -3,10 +3,12 @@ package enterprise
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,7 +124,7 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	if current("team-a-routes", metav1.ConditionTrue).GetResourceVersion() != p.GetResourceVersion() {
 		t.Fatal("updated unchanged status")
 	}
-	api := API{Operator: Operator{Client: client, Namespace: "team-a"}, Identity: &Identity{fine: true, cluster: "mgmt-cluster", policyNamespace: op.Namespace}}
+	api := API{Operator: Operator{Client: client, Namespace: "team-a"}, Identity: &Identity{fine: true, cluster: "mgmt-cluster", namespaces: []string{op.Namespace, "team-a", "team-b"}}}
 	caller := subject{user: "alice", groups: []string{"team-a", "finops"}, roles: []string{"global.Admin"}}
 	gs, err := api.grantsFor(ctx, caller)
 	check(t, err)
@@ -136,9 +138,9 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	}
 	visible := func(ctx context.Context, ns string, s subject) bool {
 		t.Helper()
-		api.Namespace = ns
+
 		w := httptest.NewRecorder()
-		api.listConfig(ctx, w, "traffic.route", api.managementAccess(ctx, s))
+		api.listConfig(ctx, w, "traffic.route", ns, api.managementAccess(ctx, s))
 		if w.Code != 200 {
 			t.Fatal(w.Code, w.Body)
 		}
@@ -160,7 +162,7 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	check(t, op.reconcileGrants(ctx))
 	p = current("team-a-routes", metav1.ConditionTrue)
 	allowed := api.managementAccess(ctx, caller)
-	if !allowed("traffic.route", "get", "orders") || allowed("traffic.route", "get", "private") {
+	if !allowed("traffic.route", "get", "team-a/orders") || allowed("traffic.route", "get", "team-a/private") {
 		t.Fatal("name constraint")
 	}
 	api.Identity.cluster = "remote"
@@ -170,7 +172,7 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	var browser *exec.Cmd
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
 		issuer, id := testIdentity(t)
-		id.fine, id.policyNamespace, id.cluster = true, op.Namespace, "mgmt-cluster"
+		id.fine, id.namespaces, id.cluster = true, api.Identity.namespaces, "mgmt-cluster"
 		api.Identity = id
 		obj := &object{Object: fields{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": fields{"name": "private", "namespace": "team-a"}, "spec": fields{}}}
 		_, err = client.Resource(inventory["traffic.route"]).Namespace("team-a").Create(ctx, obj, metav1.CreateOptions{})
@@ -201,5 +203,71 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	check(t, err)
 	if len(gs) != 0 {
 		t.Fatal("deleted or invalid grants still active")
+	}
+
+	// A policy in another watched namespace can grant access to both routes.
+	bg, stop := context.WithCancel(ctx)
+	defer stop()
+	api.Identity.cluster = "mgmt-cluster"
+	api.Identity.namespaces = []string{metav1.NamespaceAll}
+	check(t, api.Identity.StartPolicyWatches(bg, op))
+	elevated := samplePolicy(t, "admins")
+	elevated.SetNamespace("team-b")
+	elevated.Object["spec"].(fields)["principals"] = samplePolicy(t, "rbac").Object["spec"].(fields)["principals"]
+	_, err = client.Resource(managementPolicies).Namespace("team-b").Create(ctx, elevated, metav1.CreateOptions{})
+	check(t, err)
+	eventually(t, func() bool {
+		gs, err := api.grantsFor(ctx, caller)
+		return err == nil && gs.permits(httpRoutes, "view", nil)
+	})
+	query := func(ns string, code int) []fields {
+		t.Helper()
+		response := httptest.NewRecorder()
+		api.listConfig(ctx, response, "traffic.route", ns, api.managementAccess(ctx, caller))
+		if response.Code != code {
+			t.Fatal(ns, response.Code, response.Body)
+		}
+		if code != 200 {
+			return nil
+		}
+		var result struct{ Resources []fields }
+		check(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result.Resources
+	}
+	ids := map[string]any{}
+	for _, row := range query("", 200) {
+		if row["id"] != "orders" {
+			continue
+		}
+		if row["cluster"] != "mgmt-cluster" || row["resourceKind"] != "HTTPRoute" || row["apiVersion"] != "gateway.networking.k8s.io/v1" {
+			t.Fatal(row)
+		}
+		ids[row["namespace"].(string)] = row["uid"]
+	}
+	if len(ids) != 2 || ids["team-a"] == ids["team-b"] {
+		t.Fatal(ids)
+	}
+	if rows := query("team-b", 200); len(rows) != 1 || rows[0]["uid"] != ids["team-b"] {
+		t.Fatal(rows)
+	}
+	stop()
+	api.Identity.namespaces = []string{op.Namespace, "team-a"}
+	query("team-b", 403)
+	if rows := query("", 200); len(rows) != 0 {
+		t.Fatalf("out-of-scope policy still granted: %v", rows)
+	}
+}
+
+func TestWatchNamespaces(t *testing.T) {
+	for _, bad := range []string{"a,", ",b", "a,,b", "a,b/c", "*", "MixedCase"} {
+		if _, err := watchNamespaces(bad, "local"); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	for raw, want := range map[string][]string{"": {metav1.NamespaceAll}, "a,b,a": {"a", "b", "local"}, "local,a": {"local", "a"}} {
+		got, err := watchNamespaces(raw, "local")
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatal(raw, got, err)
+		}
 	}
 }

@@ -78,14 +78,41 @@ class OIDC(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             render("--set", "ui.rbac.mode=fine-grained")
         docs = render("-f", HERE / "oidc.yaml", "--set", "ui.rbac.mode=fine-grained")
-        def rules(name):
-            return [r for r in resource(docs, "Role", name)["rules"]
-                    if "enterpriseagentgateway.solo.io" in r["apiGroups"]]
-        self.assertEqual([r["verbs"] for r in rules("test-ui")], [["list"]])
-        self.assertEqual(rules("test-access")[1]["resources"], ["enterpriseagentgatewayrbacpolicies/status"])
-        self.assertEqual(rules("test-access")[1]["verbs"], ["update"])
-
+        inventory = resource(docs, "ClusterRole", "default-test-inventory")
+        policy = [r for r in inventory["rules"] if "enterpriseagentgateway.solo.io" in r["apiGroups"]]
+        self.assertEqual([r["verbs"] for r in policy], [["list", "watch"], ["update"]])
+        self.assertEqual(policy[1]["resources"], ["enterpriseagentgatewayrbacpolicies/status"])
+        for name in ("test-ui", "test-access"):
+            self.assertNotIn("enterpriseagentgateway.solo.io", str(resource(docs, "Role", name)))
         self.assertFalse(any(set(r["verbs"]) - {"list", "get"} for r in resource(docs, "Role", "test-ui")["rules"]))
+
+    def test_scope(self):
+        base = ["-f", HERE / "oidc.yaml", "--namespace", "ui", "--set", "ui.controller.namespace=ctrl"]
+        def namespaces(docs):
+            pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+            return [e["value"] for e in pod["containers"][0]["env"] if e["name"] == "WATCH_NAMESPACES"]
+        docs = render(*base)
+        self.assertEqual(namespaces(docs), [])
+        role = resource(docs, "ClusterRole", "ui-test-inventory")
+        self.assertTrue(all(r["verbs"] == ["list"] for r in role["rules"]))
+        self.assertNotIn("secrets", str(role))
+        scoped = ["--set-json", 'ui.kubernetes.watchNamespaces=["a","b","a"]']
+        docs = render(*base, *scoped)
+        self.assertEqual(namespaces(docs), ["a,b,ctrl,ui"])
+        for kind in ("Role", "RoleBinding"):
+            roles = [d for d in docs if d["kind"] == kind and d["metadata"]["name"] == "ui-test-inventory"]
+            self.assertEqual(sorted(r["metadata"]["namespace"] for r in roles), ["a", "b", "ctrl", "ui"])
+            for role in roles:
+                if kind == "RoleBinding":
+                    self.assertEqual(role["subjects"], [{"kind": "ServiceAccount", "name": "test-ui", "namespace": "ui"}])
+                else:
+                    self.assertTrue(all(r["verbs"] == ["list"] for r in role["rules"]))
+        self.assertFalse(any(d["kind"] == "ClusterRole" and "httproutes" in str(d) for d in docs))
+        with self.assertRaises(subprocess.CalledProcessError):
+            render(*scoped)
+        for bad in ('[""]', '["x,y"]', '"all"', '["A"]', '[12]'):
+            with self.assertRaises(subprocess.CalledProcessError):
+                render(*base, "--set-json", "ui.kubernetes.watchNamespaces=" + bad)
 
     def test_upgrade_without_cluster(self):
         for mode in ("coarse", "fine-grained"):

@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 var managementPolicies = schema.GroupVersionResource{Group: "enterpriseagentgateway.solo.io", Version: "v1alpha1", Resource: "enterpriseagentgatewayrbacpolicies"}
@@ -132,13 +133,39 @@ func statusOf(p *object) (policyStatus, error) {
 	return current, nil
 }
 
-// Check the CRD and list permission before serving fine-grained requests.
-func (o Operator) CheckGrantAccess(ctx context.Context) error {
-	if !o.ManageGrants {
+// Empty WATCH_NAMESPACES selects the Kubernetes all-namespaces endpoint.
+// Never interpret an empty element in a restricted set as cluster-wide access.
+func watchNamespaces(raw, local string) ([]string, error) {
+	if raw == "" {
+		return []string{metav1.NamespaceAll}, nil
+	}
+	var result []string
+	for _, ns := range append(strings.Split(raw, ","), local) {
+		if len(validation.IsDNS1123Label(ns)) != 0 {
+			return nil, errors.New("invalid WATCH_NAMESPACES")
+		}
+		if !slices.Contains(result, ns) {
+			result = append(result, ns)
+		}
+	}
+	return result, nil
+}
+
+// The UI owns management policy status. Keep the traffic controller's
+// permissions separate and confined to its installation namespace.
+func (id *Identity) StartPolicyWatches(ctx context.Context, o Operator) error {
+	if id == nil || !id.fine {
 		return nil
 	}
-	_, err := o.namespaced(managementPolicies).List(ctx, metav1.ListOptions{Limit: 1})
-	return err
+	for _, ns := range id.namespaces {
+		scope := o
+		scope.Namespace = ns
+		if _, err := scope.namespaced(managementPolicies).List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
+			return err
+		}
+		go scope.watch(ctx, scope.reconcileGrants, managementPolicies)
+	}
+	return nil
 }
 
 func (o Operator) reconcileGrants(ctx context.Context) error {
@@ -168,7 +195,7 @@ func (o Operator) reconcileGrants(ctx context.Context) error {
 		current.ObservedGeneration = p.GetGeneration()
 		p.Object["status"], err = runtime.DefaultUnstructuredConverter.ToUnstructured(&current)
 		if err == nil {
-			_, err = client.UpdateStatus(ctx, p, metav1.UpdateOptions{FieldManager: manager})
+			_, err = o.Client.Resource(managementPolicies).Namespace(p.GetNamespace()).UpdateStatus(ctx, p, metav1.UpdateOptions{FieldManager: manager})
 		}
 		if err != nil {
 			failures = append(failures, err)
@@ -193,28 +220,30 @@ func matchAny(entries []conjunction, facts map[string][]string) bool {
 type grants []grant
 
 func (a API) grantsFor(ctx context.Context, s subject) (grants, error) {
-	if a.Identity.policyNamespace == "" || s.user == "" {
+	if len(a.Identity.namespaces) == 0 || s.user == "" {
 		return nil, errors.New("missing policy namespace or identity")
-	}
-	list, err := a.Client.Resource(managementPolicies).Namespace(a.Identity.policyNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
 	}
 	facts := map[string][]string{"user": {s.user}, "groups": s.groups}
 	var matched grants
-	for i := range list.Items {
-		p := &list.Items[i]
-		status, err := statusOf(p)
-		if err != nil || p.GetDeletionTimestamp() != nil || status.ObservedGeneration != p.GetGeneration() {
-			continue
+	for _, ns := range a.Identity.namespaces {
+		list, err := a.Client.Resource(managementPolicies).Namespace(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
 		}
-		accepted := meta.FindStatusCondition(status.Conditions, "Accepted")
-		if accepted == nil || accepted.Status != metav1.ConditionTrue || accepted.ObservedGeneration != p.GetGeneration() {
-			continue
-		}
-		spec, err := parsePolicy(p)
-		if err == nil && matchAny(spec.Principals, facts) {
-			matched = append(matched, spec.Grants...)
+		for i := range list.Items {
+			p := &list.Items[i]
+			status, err := statusOf(p)
+			if err != nil || p.GetDeletionTimestamp() != nil || status.ObservedGeneration != p.GetGeneration() {
+				continue
+			}
+			accepted := meta.FindStatusCondition(status.Conditions, "Accepted")
+			if accepted == nil || accepted.Status != metav1.ConditionTrue || accepted.ObservedGeneration != p.GetGeneration() {
+				continue
+			}
+			spec, err := parsePolicy(p)
+			if err == nil && matchAny(spec.Principals, facts) {
+				matched = append(matched, spec.Grants...)
+			}
 		}
 	}
 	return matched, nil
@@ -249,8 +278,9 @@ func (a API) managementAccess(ctx context.Context, s subject) permissionCheck {
 			if verb == "list" {
 				return true
 			} // object checks follow before projection
-			return verb == "get" && gs.permits(httpRoutes, "view", map[string][]string{
-				"cluster": {a.Identity.cluster}, "namespace": {a.Namespace}, "name": {name},
+			ns, route, ok := strings.Cut(name, "/")
+			return ok && verb == "get" && gs.permits(httpRoutes, "view", map[string][]string{
+				"cluster": {a.Identity.cluster}, "namespace": {ns}, "name": {route},
 			})
 		case "budgets", "roles":
 			return false

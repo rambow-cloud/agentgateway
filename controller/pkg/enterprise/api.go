@@ -22,8 +22,8 @@ const uiOwner = "agentgateway-enterprise-ui"
 
 var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "policies": "Policy", "access": "RBACPolicy"}
 
-// The management server is pinned to exactly one namespace. A browser can
-// narrow its authority, but cannot pick a different namespace in a request.
+// Legacy writes stay in the installation namespace. Inventory reads may be
+// narrowed within the configured OIDC watch scope.
 type API struct {
 	Operator
 	Identity          *Identity
