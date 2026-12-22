@@ -1,0 +1,6 @@
+extensionDeployer:
+  enabled: false
+rateLimiter:
+  enabled: true
+extCache:
+  enabled: true

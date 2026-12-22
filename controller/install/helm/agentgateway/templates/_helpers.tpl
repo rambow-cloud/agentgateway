@@ -104,3 +104,12 @@ Otherwise (e.g., "latest", "dev"), return it unchanged.
 true
 {{- end -}}
 {{- end -}}
+
+{{- define "agentgateway.cachePassword" -}}
+{{- $auth := .Values.extCache.auth -}}
+{{- if $auth.enabled -}}
+{name: {{ required "extCache.auth.secretName required" $auth.secretName | quote }}, key: {{ required "extCache.auth.passwordKey required" $auth.passwordKey | quote }}}
+{{- else -}}
+{name: ext-cache-password, key: password}
+{{- end -}}
+{{- end }}

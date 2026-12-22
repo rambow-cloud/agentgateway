@@ -1,0 +1,92 @@
+{{- $c := .Values.extCache -}}
+{{- if $c.enabled }}
+{{- if or .Values.extensionDeployer.enabled $c.clustered $c.certs.enabled (ne $c.service.socket "tcp") }}
+{{- fail "Built-in ext-cache requires extensionDeployer.enabled=false and standalone TCP. Use rateLimiter.redis.external for managed TLS." }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- if not $c.auth.enabled }}
+{{- $previous := lookup "v1" "Secret" $ns "ext-cache-password" }}
+{{- if and $previous (ne (index ($previous.metadata.annotations | default dict) "meta.helm.sh/release-name") .Release.Name) }}
+{{- fail "ext-cache-password must belong to this release" }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata: {name: ext-cache-password, namespace: {{ $ns }}}
+data:
+  password: {{ if $previous }}{{ required "missing ext-cache password" $previous.data.password }}{{ else }}{{ randAlphaNum 64 | b64enc }}{{ end }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ext-cache-{{ $ns }}, namespace: {{ $ns }}}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ext-cache
+  namespace: {{ $ns }}
+  {{- with $c.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector: {app: ext-cache}
+  ports:
+  - {name: redis, port: {{ $c.service.port }}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ext-cache, namespace: {{ $ns }}}
+spec:
+  podSelector: {matchLabels: {app: ext-cache}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app: rate-limiter}}
+    ports:
+    - {port: {{ $c.service.port }}, protocol: TCP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ext-cache, namespace: {{ $ns }}}
+spec:
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: ext-cache}
+  template:
+    metadata:
+      labels: {app: ext-cache}
+    spec:
+      serviceAccountName: ext-cache-{{ $ns }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: redis
+        image: "{{ $c.image.registry | default "docker.io" }}/{{ $c.image.repository }}{{ if $c.image.digest }}@{{ $c.image.digest }}{{ else }}:{{ $c.image.tag }}{{ end }}"
+        imagePullPolicy: {{ $c.image.pullPolicy | default .Values.image.pullPolicy }}
+        securityContext:
+          {{- toYaml $c.securityContext | nindent 10 }}
+        resources:
+          {{- toYaml $c.resources | nindent 10 }}
+        readinessProbe:
+          {{- toYaml $c.pod.readinessProbe | nindent 10 }}
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef: {{ include "agentgateway.cachePassword" . }}
+        - {name: REDIS_PORT, value: {{ $c.service.port | quote }}}
+        # Keep credentials out of command-line arguments and deny access to other keys.
+        command: [sh, -ec]
+        args:
+        - |
+          test -n "$REDIS_PASSWORD"
+          hash=$(printf %s "$REDIS_PASSWORD" | sha256sum)
+          unset REDIS_PASSWORD
+          printf "user default on #%s ~agw:budget:* +@connection +client +evalsha +eval +get +set +ttl +exists +pexpire +time +command\n" "${hash%% *}" |
+            redis-server - --port "$REDIS_PORT" --save "" --appendonly no
+{{- end }}

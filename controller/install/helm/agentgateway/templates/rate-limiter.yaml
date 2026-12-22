@@ -1,0 +1,177 @@
+{{- $r := .Values.rateLimiter -}}
+{{- if $r.enabled }}
+{{- $redis := $r.redis }}
+{{- $probe := $r.pod.readinessProbe.httpGet }}
+{{- if .Values.extensionDeployer.enabled }}
+{{- fail "Helm-installed rateLimiter requires extensionDeployer.enabled=false" }}
+{{- end }}
+{{- if and (not .Values.extCache.enabled) (not $redis.external.url) (eq $redis.service.name "ext-cache") }}
+{{- fail "rateLimiter.enabled requires extCache.enabled=true, rateLimiter.redis.external.url, or rateLimiter.redis.service.name" }}
+{{- end }}
+{{- if or $r.watchNamespace $redis.clustered (ne $probe.path "/ready") (and (not $redis.external.url) (ne $redis.service.socket "tcp")) }}
+{{- fail "Budget RLS requires cluster-wide discovery, /ready, and a standalone TCP Redis endpoint" }}
+{{- end }}
+{{- $local := and (not $redis.external.url) (eq $redis.service.name "ext-cache") }}
+{{- if and $local $redis.auth.enabled (or (not .Values.extCache.auth.enabled) (ne $redis.auth.secretName .Values.extCache.auth.secretName) (ne $redis.auth.passwordKey .Values.extCache.auth.passwordKey) $redis.auth.usernameKey) }}
+{{- fail "Match rateLimiter.redis.auth with the extCache.auth password Secret" }}
+{{- end }}
+{{- if and $local (or $redis.certs.enabled (ne (int $redis.service.port) (int .Values.extCache.service.port))) }}
+{{- fail "Match the ext-cache port and use a managed Redis endpoint for authentication or TLS" }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- $sa := printf "rate-limiter-%s" $ns }}
+{{- $name := "rate-limiter-identity" }}
+{{- $existing := lookup "v1" "Secret" $ns $name }}
+apiVersion: v1
+kind: Secret
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+type: kubernetes.io/tls
+data:
+  {{- if $existing }}
+  {{- if ne (index ($existing.metadata.annotations | default dict) "meta.helm.sh/release-name") .Release.Name }}
+  {{- fail "rate-limiter-identity must belong to this release" }}
+  {{- end }}
+  {{- toYaml $existing.data | nindent 2 }}
+  {{- else }}
+  {{- $ca := genCA "budget-rls" 3650 }}
+  {{- $host := printf "rate-limiter.%s.svc" $ns }}
+  {{- $cert := genSignedCert $host nil (list $host) 3650 $ca }}
+  ca.crt: {{ $ca.Cert | b64enc }}
+  tls.crt: {{ $cert.Cert | b64enc }}
+  tls.key: {{ $cert.Key | b64enc }}
+  signing-key: {{ randAlphaNum 64 | b64enc }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $sa }}, namespace: {{ $ns }}}
+{{- if $r.installClusterRoles }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: {{ $sa }}}
+rules:
+- apiGroups: [enterpriseagentgateway.solo.io]
+  resources: [enterpriseagentgatewaybudgets]
+  verbs: [list, watch]
+- apiGroups: [ratelimit.solo.io]
+  resources: [ratelimitconfigs]
+  verbs: [list, watch]
+- apiGroups: [ratelimit.solo.io]
+  resources: [ratelimitconfigs/status]
+  verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: {{ $sa }}}
+subjects:
+- {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $sa }}}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: {{ $sa }}, namespace: {{ $ns }}}
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames: [agentgateway-enterprise-budget-dimensions]
+  verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ $sa }}, namespace: {{ $ns }}}
+subjects:
+- {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rate-limiter, namespace: {{ $ns }}}
+spec:
+  selector: {app: rate-limiter}
+  ports:
+  - {name: grpc, port: {{ $r.ports.grpc }}}
+  - {name: ready, port: {{ $probe.port }}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rate-limiter, namespace: {{ $ns }}}
+spec:
+  selector:
+    matchLabels: {app: rate-limiter}
+  template:
+    metadata:
+      labels: {app: rate-limiter}
+    spec:
+      serviceAccountName: {{ $sa }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: rate-limiter
+        {{- $controller := .Values.controller.image }}
+        {{- $repo := ternary $controller.repository $r.image.repository (eq $r.image.repository "rate-limiter") }}
+        {{- $tag := include "agentgateway.imageTag" ($r.image.tag | default $controller.tag | default .Values.image.tag | default .Chart.AppVersion) }}
+        image: "{{ $r.image.registry | default $controller.registry | default .Values.image.registry }}/{{ $repo }}{{ if $r.image.digest }}@{{ $r.image.digest }}{{ else }}:{{ $tag }}{{ end }}"
+        imagePullPolicy: {{ $r.image.pullPolicy | default $controller.pullPolicy | default .Values.image.pullPolicy }}
+        args: [rate-limiter]
+        securityContext:
+          {{- toYaml $r.securityContext | nindent 10 }}
+        resources:
+          {{- toYaml $r.resources | nindent 10 }}
+        readinessProbe:
+          {{- toYaml $r.pod.readinessProbe | nindent 10 }}
+        env:
+        - name: POD_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        - {name: RL_PORT_GRPC, value: {{ $r.ports.grpc | quote }}}
+        - {name: READY_PORT_HTTP, value: {{ $probe.port | quote }}}
+        - {name: REDIS_SOCKET_TYPE, value: "tcp"}
+        {{- if $redis.external.url }}
+        {{- if not (regexMatch "^([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:]+\\]):[0-9]+$" $redis.external.url) }}
+        {{- fail "rateLimiter.redis.external.url must be host:port; put credentials in a Secret" }}
+        {{- end }}
+        - {name: REDIS_DB, value: {{ $redis.external.db | quote }}}
+        - {name: REDIS_URL, value: {{ $redis.external.url | quote }}}
+        {{- else }}
+        - {name: REDIS_DB, value: {{ $redis.service.db | quote }}}
+        - {name: REDIS_URL, value: "{{ required "Redis service name required" $redis.service.name }}:{{ $redis.service.port }}"}
+        {{- end }}
+        {{- if $local }}
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef: {{ include "agentgateway.cachePassword" . }}
+        {{- else if $redis.auth.enabled }}
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: {{ required "Redis Secret required" $redis.auth.secretName | quote }}, key: {{ required "Redis password key required" $redis.auth.passwordKey | quote }}}
+        {{- with $redis.auth.usernameKey }}
+        - name: REDIS_USER
+          valueFrom:
+            secretKeyRef: {name: {{ $redis.auth.secretName | quote }}, key: {{ . | quote }}}
+        {{- end }}
+        {{- end }}
+        {{- if $redis.certs.enabled }}
+        - {name: REDIS_CA_CERT, value: "/etc/redis/ca.crt"}
+        {{- end }}
+        volumeMounts:
+        - {name: identity, mountPath: /etc/rls, readOnly: true}
+        {{- if $redis.certs.enabled }}
+        - {name: redis-ca, mountPath: /etc/redis, readOnly: true}
+        {{- end }}
+      volumes:
+      - name: identity
+        secret: {secretName: {{ $name }}}
+      {{- if $redis.certs.enabled }}
+      - name: redis-ca
+        secret:
+          secretName: {{ required "Redis CA secret required" $redis.certs.secretName | quote }}
+          items:
+          - {key: {{ required "Redis CA key required" $redis.certs.caCert | quote }}, path: ca.crt}
+      {{- end }}
+{{- end }}
