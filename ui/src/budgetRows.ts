@@ -162,9 +162,14 @@ export function filterBudgets(rows: BudgetRow[], filter: BudgetFilter, search: s
 	return rows.filter(
 		row =>
 			(filter === 'all' || budgetState(row) === filter) &&
-			[row.id, scope(row), ...entries(row).map(e => e.name)].some(value =>
-				value.toLowerCase().includes(query)
-			)
+			[
+				row.id,
+				scope(row),
+				...entries(row).flatMap(e => [
+					e.name,
+					...Object.entries(e.subject ?? {}).map(([key, value]) => `${key} = ${value}`)
+				])
+			].some(value => value.toLowerCase().includes(query))
 	);
 }
 

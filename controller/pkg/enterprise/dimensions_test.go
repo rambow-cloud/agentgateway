@@ -111,6 +111,8 @@ attributes:
 `
 	_, err := api.Client.Resource(configMaps).Namespace(systemNS).Create(t.Context(), &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: raw}}}, metav1.CreateOptions{})
 	check(t, err)
+	_, err = api.Client.Resource(enterpriseBudgets).Namespace(systemNS).Create(t.Context(), contractSample(t, "budget"), metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
 	origin := func(role string) string { return bearerUI(t, api, issuer.sign(fields{"Groups": []string{role}})) }
 	out, err := exec.CommandContext(t.Context(), "node", "dimensions.cjs", origin("writers"), origin("readers")).CombinedOutput()
 	if err != nil {

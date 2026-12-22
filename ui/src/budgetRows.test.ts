@@ -148,3 +148,13 @@ test('only current authorized measurements contribute to multi-entry totals', ()
 		'unknown'
 	);
 });
+
+test('filter by a custom dimension and its value across budget sources', () => {
+	const value = { ...entry, subject: { costCenter: 'research' } };
+	const local: BudgetRow = { kind: 'llm.budget', id: 'personal', source: 'file', value };
+	const managed: BudgetRow = { ...base, value: { budgets: [entry, { ...value, name: 'daily' }] } };
+	const rows = [base, local, managed];
+	for (const query of ['COSTCENTER', 'research', 'costCenter = research']) {
+		assert.deepEqual(filterBudgets(rows, 'all', query), [local, managed]);
+	}
+});

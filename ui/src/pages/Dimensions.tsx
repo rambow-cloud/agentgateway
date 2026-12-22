@@ -11,9 +11,10 @@ import {
 	getDimensions,
 	putDimensions
 } from '@/api/dimensionsApi';
+import { entries, scope } from '@/budgetRows';
 import { lazyEditor } from '@/components/lazyEditor';
 import { Field, PageHeader, StatusBanner } from '@/components/Primitives';
-import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
+import { invalidateConfigViews, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import { toYamlText } from '@/policies/policyUtils';
 import '@/pages/Dimensions.css';
 
@@ -59,6 +60,46 @@ export function DimensionsPage() {
 	return <Editor key={key} current={query.data} reload={() => query.refetch()} />;
 }
 
+// Use the same authorized projection as the Budgets page. The server checks
+// the full set of dependencies without revealing hidden names or subjects.
+function References({ removed }: { removed: string[] }) {
+	const enabled = useRuntimeInfo().data?.ui.features?.costManagement !== false;
+	const budgets = useConfigResourcesByKind('llm.budget', { enabled, watch: true });
+	if (!enabled || budgets.forbidden || budgets.error)
+		return <StatusBanner state="warn" title="Budget references unavailable" />;
+	if (!budgets.data || budgets.isFetching)
+		return <StatusBanner state="loading" title="Checking budget references" />;
+	const refs = budgets.data.resources.flatMap(row =>
+		entries(row).flatMap(entry => {
+			const ids = removed.filter(id => Object.hasOwn(entry.subject ?? {}, id));
+			if (!ids.length) return [];
+			const name = row.id === entry.name ? row.id : `${row.id} / ${entry.name}`;
+			return [`${scope(row)} · ${name} · ${ids.join(', ')}`];
+		})
+	);
+	return (
+		<StatusBanner
+			state="warn"
+			title={
+				budgets.data.partial
+					? 'Budget reference check incomplete'
+					: refs.length
+						? 'Referenced by visible budgets'
+						: 'No visible budget references'
+			}
+		>
+			{refs.length > 0 && (
+				<ul>
+					{refs.map(ref => (
+						<li key={ref}>{ref}</li>
+					))}
+				</ul>
+			)}
+			Only budgets you can view are shown. Other references may prevent removal.
+		</StatusBanner>
+	);
+}
+
 function Editor({ current, reload }: { current: DimensionConfig; reload: () => Promise<unknown> }) {
 	const client = useQueryClient();
 	const [draft, setDraft] = useState<DimensionConfig>();
@@ -69,14 +110,19 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 	const editable = current.editable && config.editable;
 	const stale = current.resourceVersion !== config.resourceVersion;
 	const all = [...value.hierarchy, ...value.attributes];
-	const invalid =
-		all.some(
-			d =>
-				!d.id.trim() ||
-				d.id !== d.id.trim() ||
-				['model', 'provider'].includes(d.id) ||
-				!d.expression.trim()
-		) || new Set(all.map(d => d.id)).size !== all.length;
+	const ids = new Set(all.map(d => d.id));
+	const removed = draft
+		? [...current.value.hierarchy, ...current.value.attributes]
+				.map(d => d.id)
+				.filter(id => !ids.has(id))
+		: [];
+	const invalid = all.some(d => !d.id.trim() || d.id !== d.id.trim() || !d.expression.trim())
+		? 'Enter an identifier without surrounding spaces and a CEL expression.'
+		: all.some(d => ['model', 'provider'].includes(d.id))
+			? 'Model and provider are reserved dimensions.'
+			: ids.size !== all.length
+				? 'Use each identifier only once across scopes and attributes.'
+				: '';
 	const save = useMutation({
 		mutationFn: (dryRun: boolean) => putDimensions(config, value, dryRun),
 		onSuccess: async (_, dryRun) => {
@@ -254,7 +300,7 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 							<Button
 								type="primary"
 								shape="round"
-								disabled={!draft || invalid || conflict}
+								disabled={!draft || !!invalid || conflict}
 								loading={save.isPending && !preview}
 								onClick={() => save.mutate(true)}
 							>
@@ -282,10 +328,10 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 			)}
 			{draft && invalid && (
 				<StatusBanner state="warn" title="Check dimension fields">
-					Each dimension needs a unique identifier and a CEL expression. Model and provider are
-					reserved.
+					{invalid}
 				</StatusBanner>
 			)}
+			{editable && !conflict && removed.length > 0 && <References removed={removed} />}
 			<fieldset disabled={save.isPending}>
 				{section(
 					'hierarchy',
