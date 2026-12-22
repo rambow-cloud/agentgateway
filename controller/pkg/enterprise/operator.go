@@ -164,7 +164,7 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 		return fields{}, "", "RoleNotGranted", nil
 	}
 	claims := fields{"namespace": o.Namespace, "route": p.GetName()}
-	// Only detached legacy policies opt into the official user dimension.
+	// Detached policies use a dedicated dimension over agwNative.user.
 	// Keep the original user attribution without creating a second debit.
 	ref := value(spec, "budgetRef")
 	migrated := ref == "" && p.GetAnnotations()[Group+"/monthly-user"] == "true"
@@ -212,9 +212,6 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 			assignment["user"] = user
 		}
 		meta := fields{"agwBinding": revision, "virtualKey": name, "role": spec["role"], "agwNative": assignment}
-		if migrated {
-			meta["user"] = assignment["user"]
-		}
 		entry, err := json.Marshal(fields{"keyHash": digest, "metadata": meta})
 		if err != nil {
 			return nil, "", "", err

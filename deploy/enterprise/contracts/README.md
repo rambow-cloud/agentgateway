@@ -48,7 +48,7 @@ umask 077
 dir=$(mktemp -d)
 snapshot() {
   local group=$1
-  kubectl get "enterpriseagentgatewaybudgets.$group,enterpriseagentgatewaypolicies.$group,enterpriseagentgatewayrolebindings.$group,enterpriseagentgatewayrbacpolicies.$group" -A -o json
+  kubectl get "enterpriseagentgatewaybudgets.$group,enterpriseagentgatewaypolicies.$group,enterpriseagentgatewayrolebindings.$group,enterpriseagentgatewayrbacpolicies.$group" -A --show-managed-fields -o json
 }
 snapshot enterprise.agentgateway.dev >"$dir/source.json"
 snapshot enterpriseagentgateway.solo.io >"$dir/target.json"
@@ -90,14 +90,14 @@ python3 deploy/enterprise/contracts/monthly.py "$AGW_CONTRACTS" \
 jq '.[] | {namespace,budget,blocked,reserveNotMigrated}' "$dir/monthly.json"
 ```
 
-返回 2 表示快照或契约无效，1 表示存在阻塞项。先解决每个 blocked 并重新导出完整快照。一个批次包含同一命名空间内共用该预算的所有路由。原角色授权和密钥由旧 Operator 继续维护。新策略只启用[官方预算执行](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/)，Same 会发现本空间所有预算。存在多套有效引用、目标预算、同名策略或跨空间发现冲突时停止自动转换。此预览不处理 Standalone 或迁移旧账本。
+返回 2 表示快照或契约无效，1 表示存在阻塞项。先解决每个 blocked 并重新导出完整快照。一个批次包含同一命名空间内共用该预算的所有路由。原角色授权和密钥由旧 Operator 继续维护。新策略只启用[官方预算执行](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/)，Same 会发现本空间所有预算。存在多套有效引用、目标预算、同名策略或跨空间发现冲突时停止自动转换。外部管理的策略必须在 GitOps 或 Helm 配置源处理，检查同步完成且不会恢复旧引用。此预览不处理 Standalone 或迁移旧账本。
 
-Namespace 转为无 subject 的条目。User 转为 user 通配条目，身份解析失败时 Block。旧策略解除引用时通过仅用于旧组的 enterprise.agentgateway.dev/monthly-user 注解保留原用户归属并填充 apiKey.user。必须先升级旧 Operator，核验 user 维度优先使用 apiKey.user，并复查其他使用该字段的权限规则。禁止使用可伪造的请求头作为身份。缺少用户或角色授权会阻止切换。月历、时区、单位、额度和超限动作保留。旧 reserve 无法等价转换，预览中的 reserveNotMigrated 供审计，新机制在响应后扣实际用量，可能超额。
+Namespace 转为无 subject 的条目。User 转为 legacyBudgetUser 通配条目，身份解析失败时 Block。旧策略解除引用时通过仅用于旧组的 enterprise.agentgateway.dev/monthly-user 注解保留原 agwNative.user。必须先升级旧 Operator，再将预览中的 requiredAttribute 追加到预算维度 attributes，核验 legacyBudgetUser 的表达式为 apiKey.agwNative.user。只用于预算，不允许用于角色授权，不改变全局 apiKey.user。禁止使用可伪造的请求头作为身份。缺少用户或角色授权会阻止切换。月历、时区、单位、额度和超限动作保留。旧 reserve 无法等价转换，预览中的 reserveNotMigrated 供审计，新机制在响应后扣实际用量，可能超额。
 
 1. 确认所有代理使用 PostgreSQL，维度有效。在月初切换，冻结所有相关配置，暂停流量，等待流式响应、旧预留和用量写入完成。备份源对象、策略、控制器版本和两套账本。确认新窗口无历史用量。中途回退也不会合并两套计数，不能在有业务用量的窗口无审核地切回旧额度。
 2. 每次只选择一个批次。逐条核对路由、绑定、UID 和版本。对 create 列表中的每个对象执行 kubectl create --dry-run=server --validate=strict，核对命名空间和目标 HTTPRoute。任何漂移或校验错误都应停止并重新生成。不要自动覆盖已有对象。
 3. 在流量仍暂停时，对 changes 中每个 route 依次应用 detach 的 JSON Patch，记录成功项。等待旧 Operator 同步代理，确认认证依然有效，agwNative 已没有 budget。创建 create 列表中的预算，再创建各条策略，记录创建的对象 UID。核对当前代的策略挂载和预算 Enforced 状态，再用受控请求核对每条路由只有一套扣费，确认用户跨密钥共享、不同用户分离后恢复流量。
-4. 若任一步失败，保持停流。核对 UID 后仅撤销本次成功创建的策略和预算，先删策略，确认所有代理已卸载后再删预算。仅对已解除引用的旧策略应用 restore，等待原授权和旧 budget 恢复。补丁含 UID 与版本或 spec 检查，重放或冲突时停下核查。比较账本，完成受控验收后再放量。不要在新策略生效时恢复旧引用。
+4. 若任一步失败，保持停流。核对 UID 后仅撤销本次成功创建的策略和预算，先删策略，确认所有代理已卸载后再删预算。仅对已解除引用的旧策略应用 restore，等待原授权和旧 budget 恢复。补丁含 UID 和资源版本或 generation 与 spec 检查，重放或冲突时停下核查。比较账本，完成受控验收后再放量。不要在新策略生效时恢复旧引用。
 
 以下示例只准备一批文件和执行服务端预检。补丁路径对应旧组的策略，切换与回滚各自执行上文的顺序。
 

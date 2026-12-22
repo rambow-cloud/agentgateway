@@ -45,13 +45,14 @@ class Monthly(unittest.TestCase):
         self.assertEqual(batch["reserveNotMigrated"], 20)
         budget, chat, embed = batch["create"]
         item, = budget["spec"]["budgets"]
-        self.assertEqual(item["subject"], {"user": "*"})
+        self.assertEqual(item["subject"], {"legacyBudgetUser": "*"})
         self.assertEqual(item["onUnresolvedSubject"], "Block")
         self.assertEqual(item["window"], self.budget["spec"]["window"])
         self.assertEqual([p["spec"]["targetRefs"][0]["name"] for p in (chat, embed)], ["chat", "embed"])
         for change in batch["changes"]:
             self.assertEqual(change["detach"][1]["value"], "98")
-            self.assertEqual(change["restore"][2]["value"], "shared")
+            self.assertEqual(change["restore"][1]["value"], 3)
+            self.assertEqual(change["restore"][3]["value"], "shared")
 
     def test_namespace(self):
         del self.budget["spec"]["scope"]
@@ -86,3 +87,14 @@ class Monthly(unittest.TestCase):
         self.assertIn("create", self.plan(existing)[0])
         existing["spec"]["traffic"]["entBudgetEnforcement"]["discovery"] = {"namespaces": {"from": "All"}}
         self.assertNotIn("create", self.plan(existing)[0])
+
+    def test_external_owner_and_role_conflicts(self):
+        role = {"apiVersion": GROUP, "kind": ROLE, "metadata": {"name": "admins"},
+                "spec": {"subjects": [{"dimensions": {"legacyBudgetUser": ["alice"]}}]}}
+        self.assertIn("blocked", self.plan(role)[0])
+        for key, value in (("ownerReferences", [{"kind": "Parent"}]), ("managedFields", [{"manager": "argocd"}]),
+                           ("labels", {"helm.toolkit.fluxcd.io/name": "test"}),
+                           ("annotations", {"enterprise.agentgateway.dev/gitops": "true"})):
+            self.policy["metadata"][key] = value
+            self.assertNotIn("create", self.plan()[0])
+            del self.policy["metadata"][key]

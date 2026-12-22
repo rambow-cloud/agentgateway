@@ -59,7 +59,7 @@ func exerciseMonthly(t *testing.T, op Operator) {
 			check(t, json.Unmarshal(raw, &key))
 			meta := key["metadata"].(fields)
 			claims := meta["agwNative"].(fields)
-			return claims["user"] == "staff" && (claims["budget"] != nil) == legacy && (meta["user"] == "staff") != legacy
+			return claims["user"] == "staff" && (claims["budget"] != nil) == legacy && meta["user"] == nil
 		})
 	}
 	check(t, patch(step.Detach))
@@ -76,4 +76,20 @@ func exerciseMonthly(t *testing.T, op Operator) {
 	check(t, patch(step.Restore))
 	wait(true)
 	require.Error(t, patch(step.Restore))
+	// Even another cutover of the very same spec must reject a stale restore.
+	var detach, restore []fields
+	check(t, json.Unmarshal(step.Detach, &detach))
+	check(t, json.Unmarshal(step.Restore, &restore))
+	current := get("policies", "chat")
+	detach[1]["value"] = current.GetResourceVersion()
+	restore[1]["value"] = current.GetGeneration() + 1
+	apply := func(ops []fields) {
+		raw, err := json.Marshal(ops)
+		check(t, err)
+		check(t, patch(raw))
+	}
+	apply(detach)
+	require.Error(t, patch(step.Restore))
+	apply(restore)
+	wait(true)
 }

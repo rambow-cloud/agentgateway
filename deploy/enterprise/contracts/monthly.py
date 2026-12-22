@@ -9,6 +9,7 @@ from preflight import PREFIX, inventory
 from verify import compare
 
 BUDGET, POLICY, ROLE = (PREFIX + suffix for suffix in ("Budget", "Policy", "RoleBinding"))
+DIMENSION = "legacyBudgetUser"
 USER = "enterprise.agentgateway.dev/monthly-user"
 GROUP = "enterpriseagentgateway.solo.io/v1alpha1"
 
@@ -32,8 +33,17 @@ def entry(spec):
         raise ValueError
     item = {"name": "monthly", "limit": limit, "window": window, "onBudgetExceeded": spec["onBudgetExceeded"]}
     if scope == "User":
-        item.update(subject={"user": "*"}, onUnresolvedSubject="Block")
+        item.update(subject={DIMENSION: "*"}, onUnresolvedSubject="Block")
     return item
+
+
+def externally_managed(meta):
+    keys = meta.get("labels", {}).keys() | meta.get("annotations", {}).keys()
+    return (meta.get("ownerReferences") or meta.get("labels", {}).get("app.kubernetes.io/managed-by") == "Helm"
+            or any(key == "enterprise.agentgateway.dev/gitops" or key.startswith(("argocd.argoproj.io/", "meta.helm.sh/"))
+                   or "toolkit.fluxcd.io/" in key for key in keys)
+            or any(re.search("argocd|flux|kustomize-controller|helm", field.get("manager", ""), re.I)
+                   for field in meta.get("managedFields", [])))
 
 
 def mapping(source, namespace, policy, personal):
@@ -54,7 +64,8 @@ def mapping(source, namespace, policy, personal):
     uid = {"op": "test", "path": "/metadata/uid", "value": meta["uid"]}
     detach = [uid, {"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},
               {"op": "remove", "path": "/spec/budgetRef"}]
-    restore = [uid, {"op": "test", "path": "/spec", "value": detached},
+    restore = [uid, {"op": "test", "path": "/metadata/generation", "value": meta["generation"] + 1},
+               {"op": "test", "path": "/spec", "value": detached},
                {"op": "add", "path": "/spec/budgetRef", "value": spec["budgetRef"]}]
     if USER in meta.get("annotations", {}):
         raise ValueError
@@ -78,6 +89,8 @@ def preview(source, target, schemas):
     # Same discovers every budget in a namespace. Existing selectors in other
     # namespaces can also pick up newly created resources.
     policies = [(ns, obj["spec"]) for (kind, ns, _), obj in current.items() if kind == POLICY]
+    used_for_roles = any(DIMENSION in subject.get("dimensions", {}) for (kind, _, _), obj in current.items()
+                         if kind == ROLE for subject in obj["spec"]["subjects"])
     batches = []
     for (ns, name), refs in sorted(groups.items()):
         row = {"namespace": ns, "budget": name}
@@ -98,6 +111,14 @@ def preview(source, target, schemas):
                        for owner, p in policies if (traffic := p.get("traffic", {}).get("entBudgetEnforcement")) is not None)):
             row["blocked"] = "overlapping budget discovery requires manual isolation"
             continue
+        if any(externally_managed(p["metadata"]) for p in refs):
+            row["blocked"] = "externally managed policy requires a change at its source"
+            continue
+        if "subject" in item:
+            if used_for_roles:
+                row["blocked"] = "legacy budget identity must not grant traffic roles"
+                continue
+            row["requiredAttribute"] = {"id": DIMENSION, "expression": "apiKey.agwNative.user"}
         try:
             changes = [mapping(old, ns, p, "subject" in item) for p in refs]
         except (KeyError, TypeError, ValueError):
