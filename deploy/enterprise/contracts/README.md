@@ -114,3 +114,4 @@ kubectl -n red patch enterpriseagentgatewaypolicies.enterprise.agentgateway.dev 
 ```
 
 配置好 AGW_CONTRACTS 和 KUBEBUILDER_ASSETS 后，运行 `go test -count=1 -v ./controller/pkg/enterprise -run '^TestNamespaceController$'`。临时 API Server 使用真实旧策略、授权、预算和 Secret，验证解除引用、创建两种新 CRD 对象、回滚和拒绝补丁重放。
+使用隔离的空 PostgreSQL 设置 AGW_TEST_TENANT_DATABASE_URL，并将 AGENTGATEWAY_BIN 指向已构建的代理。执行 `go test -count=1 -v ./controller/pkg/enterprise -run "^TestMonthlyProxy$"`，验证同一用户两把密钥共用月额度，其他用户独立计数。

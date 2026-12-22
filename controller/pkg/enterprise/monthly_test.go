@@ -3,9 +3,12 @@ package enterprise
 import (
 	"encoding/base64"
 	"encoding/json"
+	"github.com/agentgateway/agentgateway/api"
+	"google.golang.org/protobuf/encoding/protojson"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -92,4 +95,30 @@ func exerciseMonthly(t *testing.T, op Operator) {
 	require.Error(t, patch(step.Restore))
 	apply(restore)
 	wait(true)
+}
+
+// Verify the CEL used by the preview across two keys for one user and
+// another user. This fixture needs a fresh budget database.
+func TestMonthlyProxy(t *testing.T) {
+	if os.Getenv("AGENTGATEWAY_BIN") == "" {
+		t.Skip("requires live proxy")
+	}
+	auth := &api.Policy{}
+	check(t, protojson.Unmarshal([]byte(`{"key":"auth","traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[
+        {"key":"first","metadata":{"virtualKey":"one","agwNative":{"namespace":"red","route":"chat","user":"staff"}}},
+        {"key":"second","metadata":{"virtualKey":"two","agwNative":{"namespace":"red","route":"chat","user":"staff"}}},
+        {"key":"other","metadata":{"virtualKey":"three","agwNative":{"namespace":"red","route":"chat","user":"guest"}}}
+    ]}}}`), auth))
+	rule := &api.Policy{}
+	check(t, protojson.Unmarshal([]byte(`{"key":"monthly","traffic":{"budgetEnforcement":{"entries":[{
+        "name":"red/shared/monthly","limitUnit":"Tokens","amount":100,"windowUnit":"Month",
+        "alignment":"Calendar","timeZone":"UTC","subject":{"legacyBudgetUser":"*"},"blockUnresolved":true,"onExceeded":"Block"
+    }]}}}`), rule))
+	t.Setenv("BUDGET_BACKEND", "postgres")
+	runProxy(t, []*api.Policy{auth, rule}, nil, false, func(post func(string) int, calls *atomic.Int32, _, _ func([]*api.Policy)) {
+		require.Equal(t, 200, post("first"))
+		require.Equal(t, 429, post("second"))
+		require.Equal(t, 200, post("other"))
+		require.Equal(t, int32(2), calls.Load())
+	})
 }
