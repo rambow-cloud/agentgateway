@@ -83,10 +83,10 @@ func TestExtensionController(t *testing.T) {
 	require.Greater(t, get("Deployment", "rate-limiter").GetGeneration(), limiter.GetGeneration())
 	require.Equal(t, cache.GetGeneration(), get("Deployment", "ext-cache").GetGeneration())
 	external := params.DeepCopy()
-	require.NoError(t, unstructured.SetNestedMap(external.Object, fields{"redis": fields{"url": "redis.example:6379"}, "auth": fields{"secretName": "login"}}, "spec", "sharedExtensions", "extCache"))
+	require.NoError(t, unstructured.SetNestedMap(external.Object, fields{"redis": fields{"url": "redis.example:6379"}, "auth": fields{"secretName": "login", "usernameKey": "username"}}, "spec", "sharedExtensions", "extCache"))
 	require.ErrorContains(t, c.reconcileClass(ctx, class, external), "Redis credential unavailable")
 	require.Equal(t, cache.GetUID(), get("Deployment", "ext-cache").GetUID())
-	login := &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "metadata": fields{"name": "login", "namespace": systemNS}, "data": fields{"password": "eA=="}}}
+	login := &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "metadata": fields{"name": "login", "namespace": systemNS}, "data": fields{"password": "eA==", "username": "dXNlcg=="}}}
 	login, err = c.namespaced(secrets).Create(ctx, login, metav1.CreateOptions{})
 	require.NoError(t, err)
 	require.NoError(t, c.reconcileClass(ctx, class, external))
@@ -98,6 +98,20 @@ func TestExtensionController(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, c.reconcileClass(ctx, class, external))
 	require.Greater(t, get("Deployment", "rate-limiter").GetGeneration(), limiter.GetGeneration())
+	anonymous := external.DeepCopy()
+	require.NoError(t, unstructured.SetNestedMap(anonymous.Object, fields{"redis": fields{"url": "other.example:6379"}}, "spec", "sharedExtensions", "extCache"))
+	noCredentials := func() {
+		t.Helper()
+		require.NoError(t, c.reconcileClass(ctx, class, anonymous))
+		containers, _, err := unstructured.NestedSlice(get("Deployment", "rate-limiter").Object, "spec", "template", "spec", "containers")
+		require.NoError(t, err)
+		for _, v := range objects(containers[0].(fields), "env") {
+			require.NotContains(t, []string{"REDIS_PASSWORD", "REDIS_USER"}, value(v, "name"))
+		}
+	}
+	noCredentials()
+	sync()
+	noCredentials()
 	sync()
 	current, err := c.namespaced(secrets).Get(ctx, "login", metav1.GetOptions{})
 	require.NoError(t, err)

@@ -248,7 +248,7 @@ rules:
   verbs: [get, create, patch, delete]
 - apiGroups: [apps]
   resources: [deployments]
-  verbs: [get, create, patch, delete]
+  verbs: [get, create, update, delete]
 - apiGroups: [""]
   resources: [services]
   verbs: [get, create, patch, delete]
