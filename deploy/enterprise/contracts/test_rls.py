@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import unittest
 
-from verify import render
+from verify import documents, render
 
 HERE = Path(__file__).resolve().parent
 CHART = HERE.parents[2] / "controller/install/helm/agentgateway"
@@ -25,6 +25,29 @@ def env(c):
 
 
 class RLS(unittest.TestCase):
+    def test_per_class_templates(self):
+        apis = sum((["--api-versions", "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway" + kind]
+                    for kind in ("Budget", "Policy", "Parameters")), [])
+        apis.extend(["--api-versions", "ratelimit.solo.io/v1alpha1/RateLimitConfig"])
+        docs = render(CHART, *apis)
+        config = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-budget-extensions"))
+        self.assertEqual(set(config["data"]), {"cache.yaml", "limiter.yaml"})
+        manual = render(CHART, *apis, *LOCAL)
+        templates = [d for text in config["data"].values() for d in documents(text)]
+        expected = [d for d in manual if d["metadata"]["name"] in ("rate-limiter", "ext-cache")]
+        self.assertEqual(len(templates), 5)
+        self.assertCountEqual(templates, expected)
+        self.assertFalse(any(d["metadata"]["name"] in ("rate-limiter", "ext-cache", "rate-limiter-identity",
+                                                       "ext-cache-password") for d in docs))
+        def checksum(items):
+            pod = next(d for d in items if d["kind"] == "Deployment")["spec"]["template"]
+            self.assertIn({"name": "budget-extensions", "mountPath": "/etc/budget-extensions", "readOnly": True},
+                          pod["spec"]["containers"][0]["volumeMounts"])
+            return pod["metadata"]["annotations"]["checksum/budget-extensions"]
+        self.assertNotEqual(checksum(docs), checksum(render(CHART, *apis, "--set", "rateLimiter.image.tag=v1.2.3")))
+        for inactive in (manual, render(CHART, *apis[:-2]), render(CHART, *apis, "--set", "extensionDeployer.enabled=false")):
+            self.assertFalse(any(d["metadata"]["name"] == config["metadata"]["name"] for d in inactive))
+
     def test_shared_services(self):
         ref = json.loads((Path(os.environ["AGW_CONTRACTS"]) / "kubernetes-rls.json").read_bytes())
         docs = render(CHART, *LOCAL)

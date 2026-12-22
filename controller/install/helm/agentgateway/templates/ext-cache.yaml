@@ -1,10 +1,11 @@
+{{- $auto := include "agentgateway.classBudgets" . -}}
 {{- $c := .Values.extCache -}}
-{{- if $c.enabled }}
-{{- if or .Values.extensionDeployer.enabled $c.clustered $c.certs.enabled (ne $c.service.socket "tcp") }}
+{{- if or $c.enabled $auto }}
+{{- if or (and $c.enabled .Values.extensionDeployer.enabled) $c.clustered $c.certs.enabled (ne $c.service.socket "tcp") }}
 {{- fail "Built-in ext-cache requires extensionDeployer.enabled=false and standalone TCP. Use rateLimiter.redis.external for managed TLS." }}
 {{- end }}
 {{- $ns := .Release.Namespace }}
-{{- if not $c.auth.enabled }}
+{{- if and (not $auto) (not $c.auth.enabled) }}
 {{- $previous := lookup "v1" "Secret" $ns "ext-cache-password" }}
 {{- if and $previous (ne (index ($previous.metadata.annotations | default dict) "meta.helm.sh/release-name") .Release.Name) }}
 {{- fail "ext-cache-password must belong to this release" }}
@@ -20,7 +21,15 @@ apiVersion: v1
 kind: ServiceAccount
 metadata: {name: ext-cache-{{ $ns }}, namespace: {{ $ns }}}
 automountServiceAccountToken: false
+{{- if not $auto }}
 ---
+{{ include "agentgateway.cacheWorkloads" . }}
+{{- end }}
+{{- end }}
+
+{{- define "agentgateway.cacheWorkloads" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $c := .Values.extCache -}}
 apiVersion: v1
 kind: Service
 metadata:

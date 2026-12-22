@@ -1,11 +1,12 @@
+{{- $auto := include "agentgateway.classBudgets" . -}}
 {{- $r := .Values.rateLimiter -}}
-{{- if $r.enabled }}
+{{- if or $auto $r.enabled }}
 {{- $redis := $r.redis }}
 {{- $probe := $r.pod.readinessProbe.httpGet }}
-{{- if .Values.extensionDeployer.enabled }}
+{{- if and $r.enabled .Values.extensionDeployer.enabled }}
 {{- fail "Helm-installed rateLimiter requires extensionDeployer.enabled=false" }}
 {{- end }}
-{{- if and (not .Values.extCache.enabled) (not $redis.external.url) (eq $redis.service.name "ext-cache") }}
+{{- if and (not $auto) (not .Values.extCache.enabled) (not $redis.external.url) (eq $redis.service.name "ext-cache") }}
 {{- fail "rateLimiter.enabled requires extCache.enabled=true, rateLimiter.redis.external.url, or rateLimiter.redis.service.name" }}
 {{- end }}
 {{- if or $r.watchNamespace $redis.clustered (ne $probe.path "/ready") (and (not $redis.external.url) (ne $redis.service.socket "tcp")) }}
@@ -20,6 +21,7 @@
 {{- end }}
 {{- $ns := .Release.Namespace }}
 {{- $sa := printf "rate-limiter-%s" $ns }}
+{{- if not $auto }}
 {{- $name := "rate-limiter-identity" }}
 {{- $existing := lookup "v1" "Secret" $ns $name }}
 apiVersion: v1
@@ -42,6 +44,7 @@ data:
   signing-key: {{ randAlphaNum 64 | b64enc }}
   {{- end }}
 ---
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: {{ $sa }}, namespace: {{ $ns }}}
@@ -84,7 +87,20 @@ metadata: {name: {{ $sa }}, namespace: {{ $ns }}}
 subjects:
 - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $ns }}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
+{{- if not $auto }}
 ---
+{{ include "agentgateway.limiterWorkloads" . }}
+{{- end }}
+{{- end }}
+
+{{- define "agentgateway.limiterWorkloads" -}}
+{{- $r := .Values.rateLimiter -}}
+{{- $redis := $r.redis -}}
+{{- $probe := $r.pod.readinessProbe.httpGet -}}
+{{- $local := and (not $redis.external.url) (eq $redis.service.name "ext-cache") -}}
+{{- $ns := .Release.Namespace -}}
+{{- $sa := printf "rate-limiter-%s" $ns -}}
+{{- $name := "rate-limiter-identity" -}}
 apiVersion: v1
 kind: Service
 metadata: {name: rate-limiter, namespace: {{ $ns }}}

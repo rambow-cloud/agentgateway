@@ -119,3 +119,12 @@ true
 {name: ext-cache-password, key: password}
 {{- end -}}
 {{- end }}
+
+{{/* A plain OSS install must not start extension discovery or gain its RBAC. */}}
+{{- define "agentgateway.classBudgets" -}}
+{{- if and (.Values.extensionDeployer | default dict).enabled (include "agentgateway.budgetAPIs" .)
+      (.Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayParameters")
+      (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") -}}
+true
+{{- end -}}
+{{- end -}}

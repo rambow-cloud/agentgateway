@@ -1,5 +1,6 @@
+{{- $auto := include "agentgateway.classBudgets" . -}}
 {{- $rls := and (.Values.rateLimiter | default dict).enabled (include "agentgateway.budgetAPIs" .) (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") -}}
-{{- if and $rls (ne .Values.controller.xds.mode "tls") }}
+{{- if and (or $rls $auto) (ne .Values.controller.xds.mode "tls") }}
 {{- fail "RLS budget delivery requires controller.xds.mode=tls" }}
 {{- end }}
 apiVersion: apps/v1
@@ -28,6 +29,9 @@ spec:
   template:
     metadata:
       annotations:
+        {{- if $auto }}
+        checksum/budget-extensions: {{ include (print $.Template.BasePath "/budget-extensions.yaml") . | sha256sum }}
+        {{- end }}
         prometheus.io/path: "/metrics"
         prometheus.io/port: {{ .Values.controller.service.ports.metrics | default 9092 | quote}}
         {{- toYaml .Values.podAnnotations | nindent 8 }}
@@ -249,8 +253,11 @@ spec:
                   fieldPath: metadata.namespace
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or $rls .Values.controller.extraVolumeMounts }}
+          {{- if or $rls $auto .Values.controller.extraVolumeMounts }}
           volumeMounts:
+            {{- if $auto }}
+            - {name: budget-extensions, mountPath: /etc/budget-extensions, readOnly: true}
+            {{- end }}
             {{- if $rls }}
             - {name: budget-rls, mountPath: /etc/rls, readOnly: true}
             {{- end }}
@@ -261,8 +268,13 @@ spec:
       {{- with .Values.controller.extraContainers }}
       {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if or $rls .Values.controller.extraVolumes }}
+      {{- if or $rls $auto .Values.controller.extraVolumes }}
       volumes:
+        {{- if $auto }}
+        - name: budget-extensions
+          configMap:
+            name: {{ include "agentgateway.fullname" . }}-budget-extensions
+        {{- end }}
         {{- if $rls }}
         - name: budget-rls
           secret:
