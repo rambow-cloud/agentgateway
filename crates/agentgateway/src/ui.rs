@@ -129,6 +129,10 @@ pub fn router(
 	};
 	let router = Router::new()
 		.route(
+			"/api/config/fleet",
+			get(releases::list).post(releases::change),
+		)
+		.route(
 			"/api/scim/{organization}/v2/{kind}",
 			get(access::scim::serve).post(access::scim::serve),
 		)
@@ -138,11 +142,6 @@ pub fn router(
 				.put(access::scim::serve)
 				.patch(access::scim::serve)
 				.delete(access::scim::serve),
-		)
-		.route_layer(axum::middleware::map_response(access::scim::errors))
-		.route(
-			"/api/config/fleet",
-			get(releases::list).post(releases::change),
 		)
 		.route("/api/config/access/directory", get(access::directory))
 		.route("/api/config/access/activity", get(access::activity))
@@ -205,7 +204,8 @@ pub fn router(
 		.route_layer(axum::middleware::from_fn_with_state(
 			app.clone(),
 			audit::middleware,
-		));
+		))
+		.route_layer(axum::middleware::map_response(access::scim::errors));
 	// The gateway serves login and bundled assets on its public ui:login route.
 	// Static files carry no application data or validated identity. Keep all
 	// management API handlers above the authorization layer.

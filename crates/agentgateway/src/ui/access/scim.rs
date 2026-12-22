@@ -19,9 +19,9 @@ pub(in crate::ui) struct List {
 }
 
 // RFC 7644 §3.12. Do not echo submitted identity data or storage errors.
-pub(in crate::ui) async fn errors(res: Response) -> Response {
+pub(in crate::ui) async fn errors(path: axum::extract::MatchedPath, res: Response) -> Response {
 	let status = res.status();
-	if status.is_success() {
+	if status.is_success() || !path.as_str().starts_with("/api/scim/") {
 		return res;
 	}
 	let mut error = json!({"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],
@@ -32,10 +32,7 @@ pub(in crate::ui) async fn errors(res: Response) -> Response {
 	if status == StatusCode::PRECONDITION_REQUIRED {
 		error["detail"] = json!("Read the group and send its ETag with If-Match");
 	}
-	if status == StatusCode::CONFLICT {
-		error["scimType"] = json!("uniqueness");
-	}
-	(
+	let mut response = (
 		status,
 		[
 			("content-type", "application/scim+json"),
@@ -43,7 +40,13 @@ pub(in crate::ui) async fn errors(res: Response) -> Response {
 		],
 		Json(error),
 	)
-		.into_response()
+		.into_response();
+	for header in ["x-agentgateway-audit-id", "x-agentgateway-audit-incomplete"] {
+		if let Some(value) = res.headers().get(header) {
+			response.headers_mut().insert(header, value.clone());
+		}
+	}
+	response
 }
 
 fn fields(value: &Value, allowed: &[&str]) -> Result<(), ErrorResponse> {
@@ -111,6 +114,15 @@ fn resource(
 	Ok(value)
 }
 
+fn member_id<'a>(item: &'a Value, seen: &mut HashSet<&'a str>) -> Result<&'a str, ErrorResponse> {
+	fields(item, &["value", "display", "$ref", "type"])?;
+	let id = item["value"].as_str().ok_or_else(invalid)?;
+	if !seen.insert(id) || item.get("type").is_some_and(|t| t != "User") {
+		return Err(invalid());
+	}
+	Ok(id)
+}
+
 fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 	fields(body, &["schemas", "Operations"])?;
 	let operations = body["Operations"]
@@ -131,10 +143,12 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 				if current.get(path).is_none() {
 					current[path] = json!([]);
 				}
-				current[path]
-					.as_array_mut()
-					.ok_or_else(invalid)?
-					.extend(value.as_array().ok_or_else(invalid)?.iter().cloned());
+				let items = current[path].as_array_mut().ok_or_else(invalid)?;
+				for item in value.as_array().ok_or_else(invalid)? {
+					if !items.contains(item) {
+						items.push(item.clone());
+					}
+				}
 			},
 			("replace" | "add", "active" | "displayName") => current[path] = value.clone(),
 			("replace" | "add", "") => {
@@ -154,14 +168,14 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 				let members = current[path].as_array_mut().ok_or_else(invalid)?;
 				let mut seen = HashSet::new();
 				for item in value.as_array().ok_or_else(invalid)? {
-					fields(item, &["value", "display", "$ref", "type"])?;
-					let id = item["value"].as_str().ok_or_else(invalid)?;
-					if !seen.insert(id) {
-						return Err(invalid());
-					}
-					members.retain(|v| v["value"] != id);
-					if action == "add" {
-						members.push(item.clone());
+					let id = member_id(item, &mut seen)?;
+					match members.iter().position(|member| member["value"] == id) {
+						Some(i) if action == "remove" => {
+							members.remove(i);
+						},
+						None if action == "remove" => return Err(invalid()),
+						None => members.push(item.clone()),
+						Some(_) => {},
 					}
 				}
 			},
@@ -171,10 +185,12 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 					.and_then(|s| s.strip_suffix(']'))
 					.ok_or_else(invalid)?;
 				let id: String = serde_json::from_str(quoted).map_err(|_| invalid())?;
-				current["members"]
-					.as_array_mut()
-					.ok_or_else(invalid)?
-					.retain(|m| m["value"] != id);
+				let members = current["members"].as_array_mut().ok_or_else(invalid)?;
+				let position = members
+					.iter()
+					.position(|m| m["value"] == id)
+					.ok_or_else(invalid)?;
+				members.remove(position);
 			},
 			_ => return Err(invalid()),
 		}
@@ -281,11 +297,7 @@ fn sync_group(
 	if let Some(items) = body.get("members") {
 		let mut seen = HashSet::new();
 		for item in items.as_array().ok_or_else(invalid)? {
-			fields(item, &["value", "display", "$ref", "type"])?;
-			let id = item["value"].as_str().ok_or_else(invalid)?;
-			if !seen.insert(id) || item.get("type").is_some_and(|t| t != "User") {
-				return Err(invalid());
-			}
+			let id = member_id(item, &mut seen)?;
 			let sub = dir
 				.provisioned
 				.iter()
@@ -624,7 +636,13 @@ pub(in crate::ui) async fn serve(
 		None,
 		revoked,
 	)
-	.await?;
+	.await
+	.map_err(|e| match e {
+		ErrorResponse::GenerationConflict(_) if headers.contains_key("if-match") => {
+			ErrorResponse::Status(StatusCode::PRECONDITION_FAILED, "Directory changed".into())
+		},
+		other => other,
+	})?;
 	if method == Method::DELETE {
 		return Ok(StatusCode::NO_CONTENT.into_response());
 	}

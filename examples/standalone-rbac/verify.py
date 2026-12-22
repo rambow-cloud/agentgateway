@@ -10,6 +10,7 @@ import tempfile
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes
@@ -369,7 +370,8 @@ ui:
         request(port, "/api/scim/b/v2/Users", status=403, **service)
         person = dict(userName="scim-dev", displayName="Engineer", externalId="100")
         request(port, scim + "Users", "POST", person, 201, **service)
-        def rejected(path, method, data, status, **headers):
+
+        def scim_write(path, method, data, **headers):
             req = Request(
                 f"http://127.0.0.1:{port}{path}",
                 json.dumps(data).encode(),
@@ -377,16 +379,20 @@ ui:
                 method=method,
             )
             try:
-                with urlopen(req, timeout=10):
-                    raise AssertionError("Unexpectedly accepted SCIM request")
+                with urlopen(req, timeout=10) as response:
+                    return response.status
             except HTTPError as error:
                 with error:
-                    assert error.code == status
                     assert error.headers.get_content_type() == "application/scim+json"
+                    assert error.headers["X-Agentgateway-Audit-Id"]
                     result = json.load(error)
-                    assert result["status"] == str(status)
+                    assert result["status"] == str(error.code)
                     assert result["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:Error"]
-                    assert "scim-dev" not in str(result)
+                    assert "scim-dev" not in str(result) and "@" not in str(result)
+                    return error.code
+
+        def rejected(path, method, data, status, **headers):
+            assert scim_write(path, method, data, **headers) == status
 
         rejected(scim + "Users", "POST", person, 409)
         result = request(
@@ -405,7 +411,20 @@ ui:
         rejected(user_url, "PUT", dict(person, admins=["scim-dev"]), 400)
         rejected(user_url, "PUT", dict(person, emails=[email, email]), 400)
         rejected(user_url, "PATCH", dict(update, role="global.Admin"), 400)
-        assert request(port, user_url, **service) == saved
+        add_email = dict(Operations=[dict(op="add", path="emails", value=[email])])
+        assert request(port, user_url, "PATCH", add_email, **service) == saved
+        clear = dict(Operations=[dict(op="remove", path="emails")])
+        cleared = request(port, user_url, "PATCH", clear, **service)
+        assert "emails" not in cleared
+        version = {"If-Match": cleared["meta"]["version"]}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writes = [
+                pool.submit(scim_write, user_url, "PATCH", data, **version)
+                for data in (add_email, dict(Operations=[dict(op="replace", path="displayName", value="Staff")]))
+            ]
+            assert sorted(f.result() for f in writes) == [200, 412]
+        assert request(port, user_url, "PATCH", add_email, **service)["emails"] == [email]
+        assert request(port, user_url, "PATCH", add_email, **service)["emails"] == [email]
         request(port, scim + "Users", "POST", {"userName":"staff"}, 201, **service)
         staff = request(port, scim+"Users?filter=userName%20eq%20%22staff%22", **service)["Resources"][0]["id"]
         team = dict(displayName="Team", members=[dict(value=uid), dict(value=staff)])
@@ -418,6 +437,10 @@ ui:
         previous = request(port, group_url, **service)["meta"]["version"]
         rejected(group_url, "PUT", dict(team, members=[dict(value=uid)] * 2), 400)
         rejected(group_url, "PUT", dict(team, grants=[]), 400)
+        for item in [dict(value="missing"), dict(value=staff, type="Group")]:
+            invalid = dict(Operations=[dict(op="remove", path="members", value=[dict(value=uid), item])])
+            rejected(group_url, "PATCH", invalid, 400)
+        assert request(port, group_url, **service)["members"] == team["members"]
         bad = dict(Operations=[dict(op="add", path="members", value=[dict(value="other")])])
         request(port, group_url, "PATCH", bad, 400, **service)
         key = write("issueKey", user="scim-dev", scope=scope("scim-dev"), name="test")
