@@ -533,7 +533,10 @@ impl ExecutorResolver<'_> {
 impl<'a> VariableResolver<'a> for ExecutorResolver<'a> {
 	fn resolve(&self, variable: &str) -> Option<Value<'a>> {
 		if variable == crate::roles::ROLE_CONTEXT {
-			return self.roles.map(|r| r.resolve(self.executor));
+			return self
+				.roles
+				.filter(|_| self.executor.has_traffic_identity())
+				.map(|r| r.resolve(self.executor));
 		}
 		self.executor.field(variable)
 	}
@@ -595,6 +598,21 @@ impl<'a> Executor<'a> {
 			.map(|body| &body.0);
 		self.set_request_extensions(req.extensions());
 	}
+	// Optional authentication can leave all verified identities absent.
+	// Request headers, IP-derived workloads and TLS alone are not credentials.
+	fn has_traffic_identity(&self) -> bool {
+		self.jwt.deref().is_some()
+			|| self.api_key.deref().is_some()
+			|| self.basic_auth.deref().is_some()
+			|| self
+				.source
+				.deref()
+				.and_then(|s| s.tls_info.as_ref())
+				.is_some_and(|tls| {
+					tls.identity.is_some() || tls.certificate.as_ref().is_some_and(|pem| !pem.is_empty())
+				})
+	}
+
 	fn set_request_extensions(&mut self, ext: &'a Extensions) {
 		self.api_key = ExtensionOrDirect::Extension(ext);
 		self.jwt = ExtensionOrDirect::Extension(ext);
