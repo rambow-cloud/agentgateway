@@ -12,14 +12,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 
 	budgetconfig "github.com/agentgateway/agentgateway/controller/pkg/budgets"
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 )
 
 func (o Operator) syncBudgets(ctx context.Context, resources []*object, index budgetIndex, cm *object) error {
-	var keys sets.Set[string]
+	var keys budgetconfig.Dimensions
 	missing := cm == nil || cm.GetDeletionTimestamp() != nil
 	if !missing {
 		keys = budgetconfig.Keys(value(cm.Object, "data", dimensions.Key))
@@ -59,7 +58,7 @@ func (o Operator) syncBudgets(ctx context.Context, resources []*object, index bu
 }
 
 // Enforced describes configuration, independently of each proxy's connection.
-func budgetConditions(b *object, selected, missing bool, keys sets.Set[string]) (metav1.Condition, metav1.Condition) {
+func budgetConditions(b *object, selected, missing bool, keys budgetconfig.Dimensions) (metav1.Condition, metav1.Condition) {
 	accepted := metav1.Condition{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Valid", Message: "Budget is valid.", ObservedGeneration: b.GetGeneration()}
 	spec, _ := b.Object["spec"].(fields)
 	var warnings []string
@@ -87,9 +86,9 @@ func budgetConditions(b *object, selected, missing bool, keys sets.Set[string]) 
 		enforced.Reason = "DimensionsConfigInvalid"
 		enforced.Message = "The budget dimensions ConfigMap could not be parsed."
 	default:
-		if _, err := budgetconfig.Entries(b, keys); err != nil {
-			enforced.Reason = "EnforcementUnavailable"
-			enforced.Message = conditionText(err.Error())
+		if _, problem := budgetconfig.Entries(b, keys); problem != nil {
+			enforced.Reason = problem.Reason
+			enforced.Message = conditionText(problem.Message)
 		} else {
 			enforced.Status = metav1.ConditionTrue
 			enforced.Reason = "Enforced"
@@ -105,7 +104,8 @@ func (o Operator) updateBudgetStatus(ctx context.Context, b *object, accepted, e
 		return err
 	}
 	changed := meta.SetStatusCondition(&current.Conditions, accepted)
-	if !meta.SetStatusCondition(&current.Conditions, enforced) && !changed {
+	changed = meta.SetStatusCondition(&current.Conditions, enforced) || changed
+	if !meta.RemoveStatusCondition(&current.Conditions, "BackendDeprecated") && !changed {
 		return nil
 	}
 	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&current)

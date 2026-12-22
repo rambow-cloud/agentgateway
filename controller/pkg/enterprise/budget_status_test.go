@@ -66,10 +66,29 @@ func TestPostgresBudgetStatus(t *testing.T) {
 	cm, err := config.Create(ctx, &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: "invalid"}}}, metav1.CreateOptions{})
 	check(t, err)
 	condition(systemNS, "Enforced", "DimensionsConfigInvalid")
+	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: virtualKey, expression: 'jwt.'}]"}
+	cm, err = config.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	rejected := condition(systemNS, "Enforced", "InvalidDimensionExpression")
+	require.NotContains(t, rejected.Object["status"].(fields)["conditions"].([]any)[1].(fields)["message"], "jwt.")
 	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: virtualKey, expression: 'request.host'}]"}
 	_, err = config.Update(ctx, cm, metav1.UpdateOptions{})
 	check(t, err)
 	after := condition(systemNS, "Enforced", "Enforced")
+	status := after.Object["status"].(fields)
+	for _, kind := range []string{"BackendDeprecated", "External"} {
+		status["conditions"] = append(status["conditions"].([]any), fields{"type": kind, "status": "True", "reason": "RLSBudgetBackend", "message": "legacy", "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)})
+	}
+	_, err = op.namespaced(enterpriseBudgets).UpdateStatus(ctx, after, metav1.UpdateOptions{})
+	check(t, err)
+	require.Eventually(t, func() bool {
+		latest, e := op.namespaced(enterpriseBudgets).Get(ctx, after.GetName(), metav1.GetOptions{})
+		if e != nil {
+			return false
+		}
+		current, e := statusOf(latest)
+		return e == nil && meta.FindStatusCondition(current.Conditions, "BackendDeprecated") == nil && meta.FindStatusCondition(current.Conditions, "External") != nil
+	}, 10*time.Second, 50*time.Millisecond)
 	prev, _ := statusOf(before)
 	next, _ := statusOf(after)
 	require.Equal(t, metav1.ConditionTrue, meta.FindStatusCondition(next.Conditions, "Enforced").Status)

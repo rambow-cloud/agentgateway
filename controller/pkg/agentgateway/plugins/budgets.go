@@ -64,7 +64,7 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 			}
 
 			cfg, enabled := traffic["entBudgetEnforcement"].(map[string]any)
-			var keys sets.Set[string]
+			var keys budgets.Dimensions
 			if enabled {
 				cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
 				keys = budgetKeys(cm)
@@ -102,19 +102,19 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 	return AgwPlugin{ContributesPolicies: map[schema.GroupKind]PolicyPlugin{nativeGV.WithKind("EnterpriseAgentgatewayBudget").GroupKind(): {Build: build}}}
 }
 
-func budgetKeys(cm *core.ConfigMap) sets.Set[string] {
+func budgetKeys(cm *core.ConfigMap) budgets.Dimensions {
 	if cm == nil || cm.DeletionTimestamp != nil {
 		return nil
 	}
 	return budgets.Keys(cm.Data[dimensions.Key])
 }
 
-func budgetEntries(b *nativeObject, keys sets.Set[string]) []*api.BudgetEnforcement_Entry {
+func budgetEntries(b *nativeObject, keys budgets.Dimensions) []*api.BudgetEnforcement_Entry {
 	if b.GetDeletionTimestamp() != nil {
 		return nil
 	}
-	items, err := budgets.Entries(b, keys)
-	if err != nil {
+	items, problem := budgets.Entries(b, keys)
+	if problem != nil {
 		return nil
 	}
 	var out []*api.BudgetEnforcement_Entry
