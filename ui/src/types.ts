@@ -123,6 +123,7 @@ export type GatewayConfig = Omit<LocalConfig, 'llm' | 'mcp'> & {
 export type AdminConfigDump = StoresDump;
 
 export interface LogEntry {
+	parentSpanId?: string;
 	id: string;
 	startedAt: string;
 	completedAt: string;
@@ -172,6 +173,7 @@ export interface TimeRange {
 }
 
 export interface SearchLogsRequest {
+	query?: string;
 	limit?: number;
 	cursor?: string;
 	timeRange?: TimeRange;

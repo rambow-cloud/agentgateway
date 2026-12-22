@@ -61,6 +61,7 @@ import {
 	Tooltip
 } from '@/components/Primitives';
 import { ProviderIcon } from '@/components/ProviderIcon';
+import { TraceExplorer } from '@/components/TraceExplorer';
 import {
 	type AccessLogConfig,
 	promptCompletionLoggingEnabled,
@@ -70,7 +71,7 @@ import {
 	uiLogAttributeExpressions
 } from '@/config';
 import { contentKeys } from '@/contentKeys';
-import { queryParam, useStickyQueryParam } from '@/drawerRouteState';
+import { queryParam, useStickyQueryParam, writeQueryParam } from '@/drawerRouteState';
 import {
 	useConfigResourcesByKind,
 	useRawGatewayConfig,
@@ -105,6 +106,7 @@ import type {
 	TimeRange
 } from '@/types';
 export function LogsPage() {
+	const [view, setView] = useStickyQueryParam('view');
 	const features = useRuntimeInfo().data?.ui.features;
 	if (features?.logAccess?.logs === false)
 		return (
@@ -118,15 +120,24 @@ export function LogsPage() {
 	)
 		return (
 			<div className="page-stack">
-				<PageHeader title="Logs" />
+				<PageHeader title="Tracing" />
 				<StatusBanner state="info" title="Telemetry is not configured">
 					Connect a traffic log source to inspect requests, traces and token usage.
 				</StatusBanner>
 			</div>
 		);
-	return <TrafficLogs />;
+	if (view === 'requests' || queryParam('log'))
+		return (
+			<TrafficLogs
+				showSpans={() => {
+					writeQueryParam('log', null, 'replace');
+					setView('spans');
+				}}
+			/>
+		);
+	return <TraceExplorer showLogs={() => setView('requests')} />;
 }
-function TrafficLogs() {
+function TrafficLogs({ showSpans }: { showSpans: () => void }) {
 	const features = useRuntimeInfo().data?.ui.features;
 	const access = features?.logAccess;
 	const settingsAllowed = access?.settings !== false;
@@ -362,6 +373,7 @@ function TrafficLogs() {
 				}
 				actions={
 					<div className="button-row">
+						<Button onClick={showSpans}>Tracing</Button>
 						{features?.configuration !== false &&
 							features?.telemetry &&
 							access?.analytics !== false && <Link to="/llm/analytics">Analytics</Link>}
@@ -437,13 +449,15 @@ function TrafficLogs() {
 						allLabel="Any status"
 						onChange={values => setStatus(values.at(-1) ?? '')}
 					/>
-					<Checkbox
-						className="logs-stream-toggle"
-						checked={stream}
-						onChange={event => setStream(event.target.checked)}
-					>
-						Stream
-					</Checkbox>
+					{access?.stream !== false && (
+						<Checkbox
+							className="logs-stream-toggle"
+							checked={stream}
+							onChange={event => setStream(event.target.checked)}
+						>
+							Stream
+						</Checkbox>
+					)}
 					{hasAnalyticsFilters(logFilters) || status ? (
 						<Button
 							onClick={() => {

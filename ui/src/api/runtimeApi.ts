@@ -53,6 +53,8 @@ export interface RuntimeInfo {
 		features?: {
 			telemetry?: boolean;
 			logAccess?: {
+				tracePayloads?: boolean;
+				stream?: boolean;
 				logs: boolean;
 				analytics: boolean;
 				settings: boolean;
