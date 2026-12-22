@@ -12,6 +12,7 @@ use super::{
 	PersistedBudgetUsage, UnixDate,
 };
 
+const XDS_DB_TIMEOUT: Duration = Duration::from_secs(12);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const SQLITE_SCHEMA: &str = include_str!("sqlite_schema.sql");
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
@@ -51,18 +52,25 @@ impl BudgetPolicy {
 	}
 
 	async fn connect_xds(self: &Arc<Self>, database: &crate::database::BudgetDatabase) -> bool {
-		let pool = match database.connect().await {
-			Ok(pool) => pool,
-			Err(_) => {
-				tracing::warn!(target:"budget","budget Postgres unavailable, check DATABASE_URL and connection limits; enforcing in memory until reconnect");
+		let attempt = async {
+			let pool = database.connect().await?;
+			self
+				.initialize(pool)
+				.await
+				.context("failed to initialize budget schema or preload usage")
+		};
+		match tokio::time::timeout(XDS_DB_TIMEOUT, attempt).await {
+			Ok(Ok(())) => tracing::info!(target: "budget", "xDS budget database schema is ready"),
+			result => {
+				// Only log the top-level context, never credentials or SQL driver errors.
+				let reason = match result {
+					Ok(Err(e)) => e.to_string(),
+					_ => "budget database initialization timed out".to_owned(),
+				};
+				tracing::warn!(target: "budget", reason, "enforcing budgets in memory until reconnect");
 				return false;
 			},
-		};
-		if self.initialize(pool).await.is_err() {
-			tracing::warn!(target:"budget","failed to initialize budget schema or preload usage; enforcing in memory until retry");
-			return false;
 		}
-		tracing::info!(target:"budget","xDS budget database schema is ready");
 		true
 	}
 
@@ -98,7 +106,7 @@ impl BudgetPolicy {
 					.context("failed to prune expired budget usage")?;
 			},
 			crate::database::DatabasePool::Postgres(pool) => {
-				migrate_postgres(pool).await?;
+				migrate_postgres(pool, self.xds_postgres).await?;
 				if self.xds_postgres {
 					sqlx::query("DELETE FROM budget_flush_receipts WHERE expires_at <= $1")
 						.bind(now.timestamp_millis())
@@ -126,6 +134,7 @@ impl BudgetPolicy {
 		let policy = Arc::downgrade(self);
 		tokio::spawn(async move {
 			let mut interval = tokio::time::interval(FLUSH_INTERVAL);
+			interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 			interval.tick().await;
 			loop {
 				interval.tick().await;
@@ -202,6 +211,15 @@ impl BudgetPolicy {
 	/// Snapshots nonzero per-counter deltas, atomically increments them in the database, subtracts
 	/// only the successful snapshot, then reconciles totals written by concurrent workers.
 	pub async fn flush(&self) -> anyhow::Result<()> {
+		if self.xds_postgres {
+			return tokio::time::timeout(XDS_DB_TIMEOUT, self.flush_inner())
+				.await
+				.context("budget database sync timed out")?;
+		}
+		self.flush_inner().await
+	}
+
+	async fn flush_inner(&self) -> anyhow::Result<()> {
 		let Some(pool) = self.database.get() else {
 			return Ok(());
 		};
@@ -474,7 +492,7 @@ async fn write_counters(
 
 /// Runs the budget migrations. The migrator serializes concurrent proxies with an advisory lock
 /// and skips migrations already applied, so restarts do not take table locks.
-async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+async fn migrate_postgres(pool: &sqlx::PgPool, xds: bool) -> anyhow::Result<()> {
 	let started = std::time::Instant::now();
 	tracing::info!(
 		target: "budget",
@@ -499,7 +517,13 @@ async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 	// Keep budget migrations independent from any other SQLx-managed schema that
 	// may share this database.
 	migrator.dangerous_set_table_name(POSTGRES_MIGRATIONS_TABLE);
-	let result = migrator.run_direct(None, &mut *connection, false).await;
+	let mut result = migrator.run_direct(None, &mut *connection, false).await;
+	if xds && result.is_ok() {
+		// Do not introduce an unknown migration into Standalone's history.
+		let mut receipts = sqlx_macros::migrate!("./src/http/budget/xds_migrations");
+		receipts.dangerous_set_table_name("_agentgateway_xds_budget_migrations");
+		result = receipts.run_direct(None, &mut *connection, false).await;
+	}
 	if let Err(err) = connection.close().await {
 		tracing::warn!(target: "budget", ?err, "failed to close budget database migration connection");
 	}

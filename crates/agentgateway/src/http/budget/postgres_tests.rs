@@ -285,7 +285,7 @@ async fn upgrade_from_untracked_schema_keeps_rows() {
 		.fetch_one(&pool)
 		.await
 		.unwrap();
-		assert_eq!(applied, 3, "{case}: migrations not recorded");
+		assert_eq!(applied, 2, "{case}: migrations not recorded");
 		pool.close().await;
 	}
 }
@@ -585,17 +585,18 @@ async fn postgres_disconnected_proxies_recover_and_retry_unknown_commits() {
 
 	// Recreate the state after a successful commit whose reply never arrived.
 	let inspect = postgres.pool(&db, 1).await;
-	let (writer, batch) = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid)>(
-		"SELECT writer,batch FROM budget_flush_receipts LIMIT 1",
-	)
-	.fetch_one(&inspect)
-	.await
-	.unwrap();
+	let writer = first.flush_lock.lock().await.writer.unwrap();
+	let batch =
+		sqlx::query_scalar::<_, uuid::Uuid>("SELECT batch FROM budget_flush_receipts WHERE writer=$1")
+			.bind(writer)
+			.fetch_one(&inspect)
+			.await
+			.unwrap();
 	{
 		let mut state = first.flush_lock.lock().await;
 		let mut counter = first.counters.get_mut(&id).unwrap();
 		counter.pending = Decimal::from(3);
-		state.writer = Some(writer);
+
 		state.in_flight = Some((
 			batch,
 			vec![PendingBudgetUsage {
@@ -614,4 +615,59 @@ async fn postgres_disconnected_proxies_recover_and_retry_unknown_commits() {
 		assert_eq!(proxy.counters.get(&id).unwrap().amount, Decimal::from(11));
 		assert!(proxy.counters.get(&id).unwrap().pending.is_zero());
 	}
+}
+
+#[tokio::test]
+async fn locked_database_does_not_block_xds_startup_or_sync() {
+	let Some(postgres) = TestPostgres::from_env() else {
+		return;
+	};
+	let db = postgres.create_database("locked").await;
+	let cfg = crate::database::BudgetDatabase {
+		options: postgres.server.clone().database(&db),
+		max_connections: Some(1),
+	};
+	let existing = Arc::new(BudgetPolicy::new(true));
+	existing.initialize_xds(cfg.clone()).await;
+	let group = calendar_group("red", "UTC");
+	existing.register_scope(&group).unwrap();
+	let inspect = postgres.pool(&db, 1).await;
+	let mut lock = inspect.begin().await.unwrap();
+	sqlx::query("LOCK TABLE budget_usage IN ACCESS EXCLUSIVE MODE")
+		.execute(&mut *lock)
+		.await
+		.unwrap();
+	let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+	usage.total_tokens = Some(7);
+	existing.settle(&group, &usage);
+	let starting = Arc::new(BudgetPolicy::new(true));
+	let (_, failed) = tokio::time::timeout(Duration::from_secs(15), async {
+		tokio::join!(starting.initialize_xds(cfg), existing.flush())
+	})
+	.await
+	.expect("blocked SQL must time out");
+	assert!(failed.is_err());
+	assert!(starting.database.get().is_none());
+	assert!(existing.check(&group).unwrap().is_some());
+	lock.rollback().await.unwrap();
+	tokio::time::timeout(Duration::from_secs(24), async {
+		loop {
+			if existing.flush().await.is_ok() && starting.database.get().is_some() {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(200)).await;
+		}
+	})
+	.await
+	.unwrap();
+	starting.flush().await.unwrap();
+	starting.register_scope(&group).unwrap();
+	assert_eq!(
+		starting
+			.counters
+			.get(&group.id(&group.budgets[0]))
+			.unwrap()
+			.amount,
+		Decimal::from(7)
+	);
 }

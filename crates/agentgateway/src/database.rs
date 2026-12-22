@@ -27,7 +27,12 @@ impl BudgetDatabase {
 		PgPoolOptions::new()
 			.acquire_timeout(Duration::from_secs(3))
 			.max_connections(self.max_connections.unwrap_or(DEFAULT_MAX_CONNECTIONS))
-			.connect_with(self.options.clone())
+			.connect_with(
+				self
+					.options
+					.clone()
+					.options([("statement_timeout", "11000")]),
+			)
 			.await
 			.map(DatabasePool::Postgres)
 			.map_err(|_| {
