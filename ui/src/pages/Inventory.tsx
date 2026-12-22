@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
-import { Button, Input, Space, Table, Tag } from 'antd';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Button, Descriptions, Input, Select, Space, Table, Tag } from 'antd';
 import { Bot, ChevronRight, Network, RefreshCw, Route, Search, Server } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { ConfigResource, ConfigResourceKind } from '@/api/configResourcesApi';
 import { analyticsSummary } from '@/api/logsApi';
@@ -171,17 +171,102 @@ function summary(row: ConfigResource) {
 	}
 }
 
+type Filters = Partial<Record<'cluster' | 'namespace' | 'resource' | 'q', string>>;
+type InventoryState = {
+	filters: Filters;
+	change: (next: Filters, replace?: boolean) => void;
+	managed: boolean;
+};
+
+function identity(row: ConfigResource) {
+	return row.uid || `${row.source}:${row.id}`;
+}
+
+function InventoryFilters({
+	state,
+	resources
+}: {
+	state: InventoryState;
+	resources: ConfigResource[];
+}) {
+	const { filters, change } = state;
+	return (
+		<>
+			{(['cluster', 'namespace'] as const).map(key => {
+				const values = resources
+					.filter(row => key === 'cluster' || !filters.cluster || row.cluster === filters.cluster)
+					.map(row => row[key])
+					.filter((v): v is string => !!v);
+				const options = Array.from(new Set(values))
+					.sort()
+					.map(value => ({ value, label: value }));
+				return (
+					<Select
+						key={key}
+						aria-label={key === 'cluster' ? 'Cluster' : 'Namespace'}
+						style={{ minWidth: 160 }}
+						allowClear
+						showSearch
+						placeholder={key === 'cluster' ? 'All clusters' : 'All namespaces'}
+						options={options}
+						value={filters[key]}
+						onChange={value =>
+							change(
+								key === 'cluster' ? { cluster: value, namespace: undefined } : { namespace: value }
+							)
+						}
+					/>
+				);
+			})}
+		</>
+	);
+}
+
+function ResourceDetails({ row, state }: { row: ConfigResource; state: InventoryState }) {
+	const [first, second] = summary(row);
+	const labels =
+		row.kind === 'traffic.gateway'
+			? ['Class', 'Listeners']
+			: row.kind === 'traffic.route'
+				? ['Gateways', 'Destinations']
+				: row.kind === 'llm.model'
+					? ['Provider', 'Match']
+					: ['Type', 'Name'];
+	return (
+		<Panel>
+			<div className="key-toolbar">
+				<h2>{row.id}</h2>
+				<Button onClick={() => state.change({ resource: undefined })}>Back to list</Button>
+			</div>
+			<Descriptions column={{ xs: 1, sm: 2 }}>
+				{row.namespace && <Descriptions.Item label="Namespace">{row.namespace}</Descriptions.Item>}
+				{row.cluster && <Descriptions.Item label="Cluster">{row.cluster}</Descriptions.Item>}
+				{row.resourceKind && <Descriptions.Item label="Kind">{row.resourceKind}</Descriptions.Item>}
+				{row.apiVersion && (
+					<Descriptions.Item label="API version">{row.apiVersion}</Descriptions.Item>
+				)}
+				<Descriptions.Item label={labels[0]}>{first || '—'}</Descriptions.Item>
+				<Descriptions.Item label={labels[1]}>{second || '—'}</Descriptions.Item>
+			</Descriptions>
+		</Panel>
+	);
+}
+
 function Resources({
 	kind,
 	title,
-	preview = false
+	preview = false,
+	state
 }: {
 	kind: ConfigResourceKind;
 	title: string;
 	preview?: boolean;
+	state?: InventoryState;
 }) {
 	const query = useConfigResourcesByKind(kind);
-	const [search, setSearch] = useState('');
+	const [localSearch, setSearch] = useState('');
+	const filters = state?.filters;
+	const search = filters?.q ?? localSearch;
 	if (preview && query.forbidden) return null;
 	if (query.forbidden)
 		return (
@@ -195,12 +280,40 @@ function Resources({
 				{query.error.message}
 			</StatusBanner>
 		);
-	const rows =
-		query.data?.resources
-			.map(row => ({ id: row.id, source: row.source, uid: row.uid, details: summary(row) }))
-			.filter(row =>
-				[row.id, ...row.details].join(' ').toLowerCase().includes(search.toLowerCase().trim())
-			) ?? [];
+	const resources = query.data?.resources ?? [];
+	const rows = resources
+		.filter(
+			row =>
+				(!filters?.cluster || filters.cluster === row.cluster) &&
+				(!filters?.namespace || filters.namespace === row.namespace)
+		)
+		.map(row => ({ ...row, details: summary(row) }))
+		.filter(row =>
+			[row.id, row.cluster, row.namespace, ...row.details]
+				.join(' ')
+				.toLowerCase()
+				.includes(search.toLowerCase().trim())
+		);
+	if (state && filters?.resource && !query.isLoading) {
+		const selected = rows.find(row => identity(row) === filters.resource);
+		if (selected) return <ResourceDetails row={selected} state={state} />;
+		return (
+			<StatusBanner state="warn" title="Resource unavailable">
+				This resource is outside your current view or no longer available.
+				<Button
+					onClick={() =>
+						state.change(
+							{ resource: undefined, cluster: undefined, namespace: undefined, q: undefined },
+							true
+						)
+					}
+				>
+					Back to list
+				</Button>
+			</StatusBanner>
+		);
+	}
+
 	return (
 		<Panel>
 			<div className="key-toolbar">
@@ -222,9 +335,14 @@ function Resources({
 							placeholder={`Search ${title.toLowerCase()}`}
 							aria-label={`Search ${title.toLowerCase()}`}
 							value={search}
-							onChange={e => setSearch(e.target.value)}
+							onChange={e =>
+								state
+									? state.change({ q: e.target.value || undefined }, true)
+									: setSearch(e.target.value)
+							}
 							allowClear
 						/>
+						{state?.managed && <InventoryFilters state={state} resources={resources} />}
 						<Button
 							aria-label="Refresh"
 							icon={<RefreshCw size={15} />}
@@ -245,8 +363,28 @@ function Resources({
 						title: 'Name',
 						dataIndex: 'id',
 						sorter: (a, b) => a.id.localeCompare(b.id),
-						render: name => <strong>{name}</strong>
+						render: (name, row) =>
+							state ? (
+								<Button
+									type="link"
+									className="inventory-name"
+									onClick={() => state.change({ resource: identity(row) })}
+								>
+									{name}
+								</Button>
+							) : (
+								<strong>{name}</strong>
+							)
 					},
+
+					...(state?.managed
+						? (['namespace', 'cluster'] as const).map(key => ({
+								title: key === 'namespace' ? 'Namespace' : 'Cluster',
+								dataIndex: key,
+								sorter: (a: ConfigResource, b: ConfigResource) =>
+									(a[key] || '').localeCompare(b[key] || '')
+							}))
+						: []),
 					{
 						title:
 							kind === 'traffic.route' ? 'Gateways' : kind === 'llm.model' ? 'Provider' : 'Type',
@@ -277,6 +415,23 @@ function Resources({
 export function InventoryPage() {
 	const { collection } = useParams({ from: '/app/inventory/$collection' });
 	const runtime = useRuntimeInfo();
+	const filters = useSearch({ from: '/app/inventory/$collection' });
+	const navigate = useNavigate({ from: '/inventory/$collection' });
+	const subject = runtime.data?.user?.subject;
+	const previous = useRef(subject);
+	useEffect(() => {
+		if (previous.current !== undefined && previous.current !== subject) {
+			void navigate({ search: {}, replace: true });
+		}
+		previous.current = subject;
+	}, [navigate, subject]);
+	const state: InventoryState = {
+		filters,
+		managed: runtime.data?.ui.gatewayMode === 'managed',
+		change: (next, replace = false) => {
+			void navigate({ replace, search: { ...filters, ...next }, resetScroll: false });
+		}
+	};
 	const item = collections.find(i => i.key === collection);
 	if (!item) return <StatusBanner state="warn" title="Unknown collection" />;
 	return (
@@ -289,7 +444,7 @@ export function InventoryPage() {
 					)
 				}
 			/>
-			<Resources key={item.kind} kind={item.kind} title={item.label} />
+			<Resources key={item.kind} kind={item.kind} title={item.label} state={state} />
 		</div>
 	);
 }
