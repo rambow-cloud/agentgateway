@@ -3,6 +3,7 @@ package enterprise
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -170,8 +171,40 @@ func TestBudgetDiscoveryWatch(t *testing.T) {
 	}
 	o := current("proxy", "True")
 	require.Nil(t, attachmentStatus(o, inWithPolicy(in, o)))
+	issuer, id := testIdentity(t)
+	id.namespaces = []string{systemNS, "team-a"}
+	id.cluster = "local"
+	a := API{Operator: op, Identity: id, CostManagement: true}
+	options := func(group string, code int) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/config/budget-namespaces", nil)
+		req.Header.Set("Authorization", "Bearer "+issuer.sign(fields{"Groups": []string{group}}))
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, req)
+		require.Equal(t, code, w.Code, w.Body.String())
+		return w.Body.String()
+	}
+	verify := func(system, team bool) {
+		t.Helper()
+		require.JSONEq(t, fmt.Sprintf(`{"cluster":"local","partial":false,"namespaces":[{"name":"agentgateway-system","covered":%t},{"name":"team-a","covered":%t}]}`, system, team), options("writers", 200))
+	}
+	verify(true, false)
+	require.JSONEq(t, `{"cluster":"local","partial":false,"namespaces":[]}`, options("readers", 200))
+	a.DisableCostWrites = true
+	options("writers", 403)
+	a.DisableCostWrites = false
+	o.Object["spec"].(fields)["traffic"].(fields)["entBudgetEnforcement"] = fields{"discovery": fields{"namespaces": fields{"from": "Selector", "selector": fields{"matchLabels": fields{"kubernetes.io/metadata.name": "team-a"}}}}}
+	updated, err := policies.Update(ctx, o, metav1.UpdateOptions{})
+	check(t, err)
+	require.False(t, attachedBudgetPolicy(updated), "stale generation")
+	current("proxy", "True")
+	verify(false, true)
+	id.namespaces = []string{"team-a"}
+	require.JSONEq(t, `{"cluster":"local","partial":false,"namespaces":[{"name":"team-a","covered":false}]}`, options("writers", 200))
+	id.namespaces = []string{systemNS, "team-a"}
 	check(t, gateways.Delete(ctx, gw.GetName(), metav1.DeleteOptions{}))
 	o = current("StatusSummary", "False")
+	verify(false, false)
 	delete(o.Object["spec"].(fields)["traffic"].(fields), "entBudgetEnforcement")
 	_, err = policies.Update(ctx, o, metav1.UpdateOptions{})
 	check(t, err)

@@ -338,6 +338,8 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A -o 
 
 在 `status.ancestors` 中查找 `agentgateway.dev/budget-controller`。未解析目标会产生 StatusSummary 和 Attached=False。Attached=True 仅说明目标已解析。此组件尚未将发现的原生预算下发到数据面，不能据此认定请求会被拦截。卸载前先移除策略中的 entBudgetEnforcement 并等待对应状态消失，然后执行 `kubectl delete -f deploy/enterprise/budget-controller.yaml`。
 
+[创建预算](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/#solo-ui)前，OIDC 控制台可用 GET `/api/config/budget-namespaces` 查询可选空间。在启用 costManagement 和 costManagementWrites 时，UI 账户仅按 watchNamespaces 中的名称 get Namespace（含控制器和发布空间）。监听全集群时才授予 list。返回的 covered 表示监听范围内有策略在当前代已挂载并通过 Same、Selector 或 All 发现该空间。外部空间的策略不可见，需将策略所在空间也纳入监听范围。partial 表示查询不完整。该接口不返回标签、网关或策略内容。命名空间候选只检查管理授权中的空间条件，保存时还会按条目名称、主体和当前授权重新校验。
+
 ## 通过管理 API 维护预算维度
 
 开启 OIDC 和 `ui.features.costManagement`。如果 UI 与控制面部署在不同的空间，将 `ui.controller.namespace` 设置为控制面所在的空间，并确认其中存在 `agentgateway-enterprise-budget-dimensions` ConfigMap。UI 服务账号仅对这个维度 ConfigMap 获得 get 权限，打开 `ui.features.costManagementWrites` 时额外授予 update。应用按[全局角色](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)控制访问。

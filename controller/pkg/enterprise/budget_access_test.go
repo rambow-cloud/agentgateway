@@ -152,3 +152,13 @@ func TestNativeBudgetBrowser(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+func TestBudgetNamespaceGrants(t *testing.T) {
+	scope := []conjunction{{All: []condition{{"namespace", []string{"team-a"}}, {"subject.user", []string{"alice"}}}}}
+	b := budgetAccess{writes: true, fine: true, grants: grants{{Access: "manage", Resource: budgets, Constraints: scope}, {Access: "view", Resource: budgetEntries}}}
+	require.True(t, b.candidateNamespace("team-a"))
+	require.False(t, b.candidateNamespace("team-b"))
+	require.False(t, b.canWrite("team-a", "global", fields{"budgets": []any{fields{"name": "global"}}}))
+	b.grants[0].Access = "view"
+	require.False(t, b.candidateNamespace("team-a"))
+}

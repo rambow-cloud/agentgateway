@@ -142,6 +142,20 @@ class OIDC(unittest.TestCase):
         self.assertIn({"name": "AGW_DIRECTORY_URL", **secret}, pod["containers"][0]["env"])
         self.assertNotIn("AGW_DIRECTORY_URL", str(resource(docs, "Deployment", "test-access")))
 
+    def test_budget_namespaces(self):
+        base = ["-f", HERE / "oidc.yaml", "--namespace", "console", "--set", "ui.features.costManagement=true"]
+        name = "console-test-budget-namespaces"
+        for extra, rule in [([], {"verbs": ["list"]}),
+                            (["--set-json", 'ui.kubernetes.watchNamespaces=["a","b"]'],
+                             {"verbs": ["get"], "resourceNames": ["a","b","console"]})]:
+            docs = render(*base, "--set", "ui.features.costManagementWrites=true", *extra)
+            self.assertEqual(resource(docs, "ClusterRole", name)["rules"],
+                             [{"apiGroups": [""], "resources": ["namespaces"], **rule}])
+            self.assertEqual(resource(docs, "ClusterRoleBinding", name)["subjects"],
+                             [{"kind":"ServiceAccount", "name":"test-ui", "namespace":"console"}])
+        docs = render(*base, "--set", "ui.features.costManagementWrites=false")
+        self.assertFalse(any(d["metadata"]["name"] == name for d in docs))
+
     def test_dimension_permissions(self):
         base = ["-f", HERE / "oidc.yaml", "--namespace", "console", "--set", "ui.controller.namespace=ctrl"]
         for writes in ("true", "false"):
