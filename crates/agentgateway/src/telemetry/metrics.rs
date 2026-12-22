@@ -341,6 +341,11 @@ pub struct OutboundCallLabels {
 	pub subtype: OutboundCallSubtype,
 }
 
+#[derive(Copy, Clone, Hash, Debug, PartialEq, Eq, EncodeLabelSet)]
+pub struct BudgetMiss {
+	pub action: &'static str,
+}
+
 type Counter = Family<Prehashed<HTTPLabels>, counter::Counter>;
 type Histogram<T> = Family<T, PromHistogram, HistogramConstructor>;
 type TCPCounter = Family<TCPLabels, counter::Counter>;
@@ -405,6 +410,8 @@ pub struct Metrics {
 	// metrics for guardrail checks (allow/mask/reject) for request/response
 	pub guardrail_checks: Family<GuardrailLabels, counter::Counter>,
 
+	pub budget_no_match_requests: Family<BudgetMiss, counter::Counter>,
+	pub budget_unresolved_subject_rejections: counter::Counter,
 	pub cost_catalog_lookups: Family<CostCatalogLookupLabels, counter::Counter>,
 
 	// metrics for request retries
@@ -700,6 +707,20 @@ impl Metrics {
 				registry.register(
 					"guardrail_checks",
 					"Total number of guardrail checks",
+					m.clone(),
+				);
+				m
+			},
+			budget_no_match_requests: build(
+				&mut registry,
+				"budget_no_match_requests",
+				"Parsed inference requests without a matching attribute budget",
+			),
+			budget_unresolved_subject_rejections: {
+				let m = counter::Counter::default();
+				registry.register(
+					"budget_unresolved_subject_rejections",
+					"Requests denied for unresolved budget subjects",
 					m.clone(),
 				);
 				m

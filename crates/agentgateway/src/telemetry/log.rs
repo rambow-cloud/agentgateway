@@ -1258,6 +1258,7 @@ impl RequestLog {
 			llm_request: None,
 			llm_response: Default::default(),
 			original_model: None,
+			budget_no_match_action: None,
 			guardrails: Default::default(),
 			mcp_guardrails: Default::default(),
 			pending_budgets: Vec::new(),
@@ -1532,6 +1533,7 @@ pub struct RequestLog {
 	pub llm_request: Option<llm::LLMRequest>,
 	pub llm_response: AsyncLog<llm::LLMInfo>,
 	pub original_model: Option<String>,
+	pub(crate) budget_no_match_action: Option<&'static str>,
 	pub guardrails: GuardrailLog,
 	pub mcp_guardrails: McpGuardrailsLog,
 	pub pending_budgets: Vec<crate::http::budget::MatchedBudgets>,
@@ -2219,6 +2221,10 @@ impl Drop for DropOnLog {
 						.map(ValueBag::capture_serde1),
 				),
 				("agw.ai.original_model", log.original_model.untrusted()),
+				(
+					"agw.ai.budgets.no_match_action",
+					log.budget_no_match_action.map(Into::into),
+				),
 				("gen_ai.usage.input_tokens", input_tokens.map(Into::into)),
 				(
 					"gen_ai.usage.cache_creation.input_tokens",
@@ -3207,6 +3213,48 @@ mod tests {
 
 	fn test_request_log() -> RequestLog {
 		test_request_log_with_registry().0
+	}
+
+	#[test]
+	fn attribute_budget_retries_count_one_miss_and_never_charge_a_denial() {
+		use crate::http::budget::{AttributeBudgets, BudgetPolicy, LocalNoMatchingBudget};
+		let policy = BudgetPolicy::default();
+		let req = crate::http::Request::default();
+		let mut disabled = test_request_log();
+		policy
+			.apply_attributes(&req, "mini", "openai", Some(&mut disabled))
+			.unwrap();
+		assert!(disabled.budget_no_match_action.is_none());
+		for (action, name) in [
+			(LocalNoMatchingBudget::Allow, "ALLOW"),
+			(LocalNoMatchingBudget::Block, "BLOCK"),
+		] {
+			let mut reg = crate::http::budget::BudgetRegistration::default();
+			reg.attributes =
+				AttributeBudgets::compile(&[], &LoggingFields::default(), false, Some(action)).unwrap();
+			policy.apply_registration(reg).unwrap();
+			let (mut log, registry) = test_request_log_with_registry();
+			for _ in 0..2 {
+				let outcome = policy.apply_attributes(&req, "mini", "openai", Some(&mut log));
+				if name == "ALLOW" {
+					outcome.unwrap();
+				} else {
+					assert_eq!(
+						outcome.unwrap_err().into_response_with_grpc(false).status(),
+						403
+					);
+				}
+			}
+			assert_eq!(log.budget_no_match_action, Some(name));
+			assert!(log.budget_settlements.is_empty());
+			let metrics = encoded_metrics(&registry);
+			assert!(
+				metrics.contains(&format!(
+					"budget_no_match_requests_total{{action=\"{name}\"}} 1"
+				)),
+				"{metrics}"
+			);
+		}
 	}
 
 	fn metric_test_llm_request() -> llm::LLMRequest {

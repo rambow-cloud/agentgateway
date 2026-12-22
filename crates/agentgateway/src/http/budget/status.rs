@@ -89,7 +89,7 @@ impl BudgetPolicy {
 			.iter()
 			.filter_map(|counter| {
 				let definition = counter.definition.as_ref()?;
-				if !include(definition) {
+				if counter.key().starts_with("attribute:") || !include(definition) {
 					return None;
 				}
 				let limit = definition.budget.limit.amount.decimal();

@@ -115,7 +115,7 @@ impl NormalizedLocalConfig {
 		.await;
 		scope.finish(result.is_ok());
 		let mut t = result?;
-		t.budget_registration = registration_policy.registration();
+		t.budget_registration = registration_policy.registration(t.budget_registration.attributes);
 		Ok(t)
 	}
 }
@@ -464,6 +464,12 @@ pub struct LocalConfig {
 
 #[apply(schema_de!)]
 pub struct LocalLLMConfig {
+	/// Independently enforced budgets selected by request attributes.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	budgets: Vec<http::budget::AttributeBudget>,
+	/// Controls parsed inference requests that match no attribute budget.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	on_no_matching_budget: Option<http::budget::LocalNoMatchingBudget>,
 	/// discovery controls wildcard expansion in the models endpoint. Defaults to the local catalog.
 	#[serde(default)]
 	discovery: llm::discovery::Discovery,
@@ -3532,6 +3538,15 @@ async fn convert(
 		crate::config::standard_attributes(raw_attributes.as_ref())
 			.context("invalid config.standardAttributes")?,
 	);
+	let mut budget_registration = http::budget::BudgetRegistration::default();
+	if let Some(llm) = &llm {
+		budget_registration.attributes = http::budget::AttributeBudgets::compile(
+			&llm.budgets,
+			&standard_attributes,
+			config.database.is_some(),
+			llm.on_no_matching_budget,
+		)?;
+	}
 	let session_attribute = crate::config::session_attribute(raw_attributes.as_ref())
 		.context("invalid config.standardAttributes.session")?;
 	merge_deprecated_frontend_policies(config, &mut frontend_policies)?;
@@ -3904,7 +3919,7 @@ async fn convert(
 		runtime_config,
 		standard_attributes,
 		session_attribute,
-		budget_registration: Default::default(),
+		budget_registration,
 		model_catalog,
 		binds: all_binds,
 		listener_routes: all_listener_routes,
@@ -5232,6 +5247,8 @@ async fn convert_llm_config(
 	Vec<BackendWithPolicies>,
 )> {
 	let LocalLLMConfig {
+		budgets: _,
+		on_no_matching_budget: _,
 		discovery,
 		path_prefix,
 		gateways: _,

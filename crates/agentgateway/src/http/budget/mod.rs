@@ -14,6 +14,8 @@ use crate::cel::LLMContext;
 use crate::proxy::ProxyError;
 use crate::{apply, schema_de, serde_dur};
 
+mod attributes;
+pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBudget};
 mod database;
 mod status;
 
@@ -140,6 +142,47 @@ pub struct Budget {
 	pub on_budget_exceeded: BudgetExceededAction,
 }
 
+impl Budget {
+	pub(crate) fn validate(&self) -> anyhow::Result<()> {
+		if let Some(window) = &self.window {
+			let window_ms = window.rolling.as_millis();
+			anyhow::ensure!(
+				window_ms > 0,
+				"budget rolling windows must be greater than zero"
+			);
+			anyhow::ensure!(
+				window_ms <= i64::MAX as u128,
+				"budget rolling window is too large"
+			);
+			budget_window(Utc::now(), window.rolling)?;
+		}
+		let amount = self.limit.amount.decimal().normalize();
+		let multiplier = match self.limit.unit {
+			BudgetLimitUnit::Usd => {
+				anyhow::ensure!(
+					amount.scale() <= 9,
+					"USD budget limits support at most 9 fractional digits"
+				);
+				NANODOLLARS_PER_USD
+			},
+			BudgetLimitUnit::Tokens => {
+				anyhow::ensure!(
+					amount.fract().is_zero(),
+					"token budget limits must be whole numbers"
+				);
+				1
+			},
+		};
+		anyhow::ensure!(
+			amount
+				.checked_mul(Decimal::from(multiplier))
+				.is_some_and(|n| n <= Decimal::from(i64::MAX)),
+			"budget limit exceeds database integer range"
+		);
+		Ok(())
+	}
+}
+
 #[apply(schema_de!)]
 pub struct BudgetLimit {
 	pub unit: BudgetLimitUnit,
@@ -256,13 +299,26 @@ impl BudgetExceededAction {
 
 #[derive(Debug, Clone)]
 pub struct MatchedBudgets {
+	pub(crate) attribute: bool,
 	pub(crate) api_key: String,
 	pub(crate) api_key_id: String,
 	pub(crate) budgets: Vec<Budget>,
 }
 
+impl MatchedBudgets {
+	fn id(&self, budget: &Budget) -> String {
+		if self.attribute {
+			format!("attribute:{}", self.api_key_id)
+		} else {
+			budget_id(&self.api_key_id, budget)
+		}
+	}
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct BudgetPolicy {
+	#[serde(skip)]
+	attributes: Arc<arc_swap::ArcSwap<AttributeBudgets>>,
 	/// All known counters, including preloaded rows whose configuration has not been registered.
 	#[serde(skip)]
 	counters: Arc<DashMap<String, BudgetCounter>>,
@@ -279,7 +335,10 @@ pub struct BudgetPolicy {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct BudgetRegistration(HashMap<String, BudgetDefinition>);
+pub(crate) struct BudgetRegistration {
+	keys: HashMap<String, BudgetDefinition>,
+	pub(crate) attributes: AttributeBudgets,
+}
 
 /// Deferred charge captured while applying the budget policy and settled once LLM response usage
 /// and cost are available.
@@ -339,6 +398,7 @@ impl BudgetPolicy {
 	/// counters and database handles, but records definitions separately until the candidate wins.
 	pub(crate) fn registration_policy(&self) -> Self {
 		Self {
+			attributes: Default::default(),
 			counters: self.counters.clone(),
 			database: self.database.clone(),
 			flush_lock: self.flush_lock.clone(),
@@ -346,34 +406,37 @@ impl BudgetPolicy {
 		}
 	}
 
-	pub(crate) fn registration(&self) -> BudgetRegistration {
-		BudgetRegistration(
-			self
+	pub(crate) fn registration(&self, attributes: AttributeBudgets) -> BudgetRegistration {
+		BudgetRegistration {
+			attributes,
+			keys: self
 				.registration
 				.as_ref()
 				.expect("registration policy")
 				.iter()
 				.map(|definition| (definition.key().clone(), definition.value().clone()))
 				.collect(),
-		)
+		}
 	}
 
 	/// Replaces the complete configured definition set after a local configuration reload succeeds.
 	/// Counters without a definition are retained so persisted usage can be reattached later.
 	pub(crate) fn apply_registration(&self, registration: BudgetRegistration) -> anyhow::Result<()> {
 		let now = Utc::now();
-		for (budget_id, definition) in &registration.0 {
+		for (budget_id, definition) in &registration.keys {
 			self.configure_counter(budget_id, definition, now)?;
 		}
 		for mut counter in self.counters.iter_mut() {
-			if !registration.0.contains_key(counter.key()) {
+			if !counter.key().starts_with("attribute:") && !registration.keys.contains_key(counter.key())
+			{
 				counter.definition = None;
 			}
 		}
+		self.attributes.store(Arc::new(registration.attributes));
 		// TODO: temporary migration from key-hash budget ids.
 		if self.database.get().is_some()
 			&& registration
-				.0
+				.keys
 				.values()
 				.any(|definition| definition.legacy_id.is_some())
 		{
@@ -447,7 +510,7 @@ impl BudgetPolicy {
 		let now = Utc::now();
 		let mut blocked = None;
 		for budget in &budgets.budgets {
-			let budget_id = budget_id(&budgets.api_key_id, budget);
+			let budget_id = budgets.id(budget);
 			let (used, window_end, rolling) = {
 				let mut counter = self
 					.counters
@@ -535,7 +598,7 @@ impl BudgetPolicy {
 				continue;
 			};
 
-			let budget_id = budget_id(&budgets.api_key_id, budget);
+			let budget_id = budgets.id(budget);
 			let Some(mut counter) = self.counters.get_mut(&budget_id) else {
 				tracing::warn!(target: "budget", budget_id, "budget counter was not registered before settlement");
 				continue;
@@ -562,6 +625,9 @@ impl BudgetPolicy {
 }
 
 impl BudgetSettlement {
+	pub(crate) fn is_attribute(&self) -> bool {
+		self.budgets.attribute
+	}
 	pub fn settle(self, response: &LLMContext) {
 		self.policy.settle(&self.budgets, response);
 	}
@@ -687,7 +753,9 @@ mod tests {
 			.unwrap();
 		assert_eq!(policy.status(None).unwrap().budgets[0].name, "old");
 
-		policy.apply_registration(candidate.registration()).unwrap();
+		policy
+			.apply_registration(candidate.registration(Default::default()))
+			.unwrap();
 		let status = policy.status(None).unwrap();
 		assert_eq!(status.budgets.len(), 1);
 		assert_eq!(status.budgets[0].name, "new");
