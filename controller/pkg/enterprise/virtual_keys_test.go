@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -146,6 +147,32 @@ func TestVirtualKeySets(t *testing.T) {
 	external := call("alice", "engineering", "GET", keyChange{}, "", 200)
 	require.Contains(t, external, `"id":"ok"`)
 	require.NotContains(t, external, "clear-")
+	// No self-service escalation through legacy claims. Conflicting top-level
+	// metadata wins and both the key and the original nested fields survive.
+	legacy := `{"key":"test-existing","metadata":{"id":"a","user":"alice","group":"finance","team":"current","custom":{"team":"old","costCenter":"shared","user":"mallory","key":"bad","n":9007199254740993}}}`
+	current.SetLabels(map[string]string{keySetLabel: "demo"})
+	current.Object["data"].(fields)["a"] = base64.StdEncoding.EncodeToString([]byte(legacy))
+	current, err = keys.Update(ctx, current, metav1.UpdateOptions{})
+	check(t, err)
+	update := keyChange{Cluster: "local", Namespace: "team-a", KeySet: "llm-keys", IDs: []string{"a"}}
+	rv := current.GetResourceVersion()
+	call("alice", "engineering", "PATCH", update, rv, 403)
+	id.fine = false
+	call("root", "admins", "PATCH", update, "", 428)
+	call("root", "admins", "PATCH", update, "stale", 409)
+	update.IDs = append(update.IDs, "missing")
+	call("root", "admins", "PATCH", update, rv, 403)
+	require.Equal(t, rv, get().GetResourceVersion())
+	update.IDs = update.IDs[:1]
+	call("root", "admins", "PATCH", update, rv, 204)
+	upgraded := get()
+	decoded, err := base64.StdEncoding.DecodeString(upgraded.Object["data"].(fields)["a"].(string))
+	check(t, err)
+	require.JSONEq(t, `{"key":"test-existing","metadata":{"id":"a","user":"alice","group":"finance","team":"current","costCenter":"shared","n":9007199254740993,"custom":{"team":"old","costCenter":"shared","user":"mallory","key":"bad","n":9007199254740993}}}`, string(decoded))
+	require.Contains(t, string(decoded), "9007199254740993")
+	call("root", "admins", "PATCH", update, upgraded.GetResourceVersion(), 204)
+	require.Equal(t, upgraded.GetResourceVersion(), get().GetResourceVersion())
+	require.NotContains(t, call("root", "admins", "GET", keyChange{}, "", 200), `"legacy":true`)
 	a.CostManagement = false
 	call("alice", "engineering", "GET", keyChange{}, "", 403)
 }
@@ -160,7 +187,7 @@ func TestVirtualKeyBrowser(t *testing.T) {
 	a := API{Operator: Operator{Client: contractCluster(t), Namespace: "team-a"}, Identity: id, CostManagement: true}
 	data := fields{}
 	for name, group := range map[string]string{"carol": "finance", "dave": "engineering"} {
-		entry, err := json.Marshal(fields{"key": "test-only-" + name, "metadata": fields{"id": name, "user": name + "@example.com", "group": group}})
+		entry, err := json.Marshal(fields{"key": "test-only-" + name, "metadata": fields{"id": name, "user": name + "@example.com", "group": group, "custom": fields{"team": name + "-team"}}})
 		check(t, err)
 		data[name] = string(entry)
 	}
