@@ -47,8 +47,9 @@ var native = schema.GroupVersionResource{Group: "agentgateway.dev", Version: "v1
 var secrets = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
 type Operator struct {
-	Client    dynamic.Interface
-	Namespace string
+	ManageGrants bool
+	Client       dynamic.Interface
+	Namespace    string
 }
 
 func (o Operator) namespaced(r schema.GroupVersionResource) dynamic.ResourceInterface {
@@ -65,7 +66,11 @@ func (o Operator) Run(ctx context.Context) error {
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	defer q.ShutDown()
 	enqueue := func(any) { q.Add(o.Namespace) }
-	for _, gvr := range []schema.GroupVersionResource{resources["policies"], resources["roles"], resources["budgets"], native} {
+	watched := []schema.GroupVersionResource{resources["policies"], resources["roles"], resources["budgets"], native}
+	if o.ManageGrants {
+		watched = append(watched, managementPolicies)
+	}
+	for _, gvr := range watched {
 		_, err := f.ForResource(gvr).Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, v any) { enqueue(v) }, DeleteFunc: enqueue})
 		if err != nil {
 			return err
@@ -86,6 +91,9 @@ func (o Operator) Run(ctx context.Context) error {
 			return nil
 		}
 		err := o.reconcile(ctx)
+		if o.ManageGrants {
+			err = errors.Join(err, o.reconcileGrants(ctx))
+		}
 		if err != nil {
 			slog.Error("enterprise reconciliation failed", "namespace", o.Namespace, "error", err)
 			q.AddRateLimited(key)

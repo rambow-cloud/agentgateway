@@ -154,6 +154,9 @@ func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind string,
 	}
 	rows := make([]fields, 0, len(list.Items))
 	for i := range list.Items {
+		if a.Identity != nil && a.Identity.fine && kind == "traffic.route" && !allowed(kind, "get", list.Items[i].GetName()) {
+			continue
+		}
 		rows = append(rows, projectInventory(kind, &list.Items[i]))
 	}
 	respond(w, fields{"resources": rows})

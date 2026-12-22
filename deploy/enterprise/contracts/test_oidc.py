@@ -70,9 +70,20 @@ class OIDC(unittest.TestCase):
             docs = render(*base, "--set-json", "ui.rbac.roleMapping.defaultRoles=" + json.dumps(value))
             self.assertEqual(settings(docs)["defaultRoles"], value)
         for override in ["ui.rbac.roleMapping.defaultRoles=false", "ui.rbac.roleMapping.defaultRoles[0]=1",
-                         "ui.backend.oidc.secretRef=", "ui.oidc.clientId=", "ui.rbac.mode=fine-grained"]:
+                         "ui.backend.oidc.secretRef=", "ui.oidc.clientId=", "ui.rbac.mode=invalid"]:
             with self.assertRaises(subprocess.CalledProcessError):
                 render(*base, "--set", override)
+
+    def test_fine_grained(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            render("--set", "ui.rbac.mode=fine-grained")
+        docs = render("-f", HERE / "oidc.yaml", "--set", "ui.rbac.mode=fine-grained")
+        def rules(name):
+            return [r for r in resource(docs, "Role", name)["rules"]
+                    if "enterpriseagentgateway.solo.io" in r["apiGroups"]]
+        self.assertEqual([r["verbs"] for r in rules("test-ui")], [["list"]])
+        self.assertEqual(rules("test-access")[1]["resources"], ["enterpriseagentgatewayrbacpolicies/status"])
+        self.assertEqual(rules("test-access")[1]["verbs"], ["update"])
 
     def test_existing_proxy(self):
         docs = render()

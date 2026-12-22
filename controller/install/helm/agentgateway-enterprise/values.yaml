@@ -11,6 +11,7 @@ resources:
   limits:
     memory: 256Mi
 ui:
+  cluster: mgmt-cluster
   playgroundOrigin: ""
   enabled: false
   features:

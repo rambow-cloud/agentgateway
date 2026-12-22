@@ -43,7 +43,10 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 	if err != nil {
 		return err
 	}
-	operator := enterprise.Operator{Client: client, Namespace: ns}
+	operator := enterprise.Operator{Client: client, Namespace: ns, ManageGrants: os.Getenv("MANAGEMENT_RBAC_MODE") == "fine-grained"}
+	if err := operator.CheckGrantAccess(ctx); err != nil {
+		return err
+	}
 	if ui == "" {
 		return operator.Run(ctx)
 	}

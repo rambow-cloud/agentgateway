@@ -8,13 +8,16 @@
 {{- end -}}
 
 {{- $ui := .Values.ui -}}
+{{- if and $ui.enabled (not (has $ui.rbac.mode (list "coarse" "fine-grained"))) }}
+{{- fail "ui.rbac.mode must be coarse or fine-grained" }}
+{{- end }}
+{{- if and $ui.enabled (eq $ui.rbac.mode "fine-grained") (not $ui.oidc.issuer) }}
+{{- fail "fine-grained authorization requires an OIDC issuer" }}
+{{- end }}
 {{- if and $ui.enabled $ui.oidc.issuer }}
 {{- $backend := $ui.backend.oidc -}}
 {{- if not (or $backend.secret $backend.secretRef) -}}
 {{- fail "ui.backend.oidc.secret or ui.backend.oidc.secretRef must be set" -}}
-{{- end -}}
-{{- if ne $ui.rbac.mode "coarse" -}}
-{{- fail "Only coarse OIDC authorization is supported until fine-grained grants are installed" -}}
 {{- end -}}
 {{- if $backend.secret }}
 apiVersion: v1

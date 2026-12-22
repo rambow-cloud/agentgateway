@@ -33,6 +33,9 @@ type subject struct {
 }
 
 type Identity struct {
+	policyNamespace        string
+	fine                   bool
+	cluster                string
 	browser                *browserLogin
 	verify                 *oidc.IDTokenVerifier
 	audiences              []string
@@ -74,9 +77,13 @@ func LoadIdentity(ctx context.Context, kube kubernetes.Interface, namespace stri
 func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, secretFile string, client *http.Client) (*Identity, error) {
 	issuer := os.Getenv("KAGENT_ENTERPRISE_UI_OIDC_ISSUER")
 	if issuer == "" {
+		if os.Getenv("MANAGEMENT_RBAC_MODE") == "fine-grained" {
+			return nil, errors.New("fine-grained authorization requires an OIDC issuer")
+		}
 		return nil, nil
 	}
-	if os.Getenv("MANAGEMENT_RBAC_MODE") != "coarse" {
+	mode := os.Getenv("MANAGEMENT_RBAC_MODE")
+	if mode != "coarse" && mode != "fine-grained" {
 		return nil, errors.New("unsupported OIDC authorization mode")
 	}
 	uiID := os.Getenv("KAGENT_ENTERPRISE_UI_OIDC_UI_CLIENT_ID")
@@ -102,6 +109,12 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 	id, err := newIdentity(os.Getenv("MANAGEMENT_RBAC_USER_CLAIM"), os.Getenv("MANAGEMENT_RBAC_GROUPS_CLAIM"), mapping)
 	if err != nil {
 		return nil, err
+	}
+	id.policyNamespace = namespace
+	id.fine = mode == "fine-grained"
+	id.cluster = os.Getenv("LOCAL_CLUSTER_NAME")
+	if id.fine && id.cluster == "" {
+		return nil, errors.New("missing local cluster name")
 	}
 	id.audiences = []string{uiID, backendID}
 	if extra := os.Getenv("KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE"); extra != "" {

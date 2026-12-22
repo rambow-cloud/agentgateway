@@ -1,0 +1,14 @@
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayRBACPolicy
+metadata:
+  name: admins
+  namespace: agentgateway-system
+spec:
+  principals:
+  - all:
+    - attribute: groups
+      values: [platform-admins]
+  grants:
+  - name: everything
+    resource: "agentgateway:*"
+    accessLevel: manage
