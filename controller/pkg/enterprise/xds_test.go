@@ -3,6 +3,7 @@ package enterprise
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -125,6 +126,10 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	check(t, err)
 	addr := binding.Addr().String()
 	port := binding.Addr().(*net.TCPAddr).Port
+	admin, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	adminAddr := admin.Addr().String()
+	check(t, admin.Close())
 	check(t, binding.Close())
 	encode := func(name, version string, r *api.Resource) *discovery.Resource {
 		return &discovery.Resource{Name: name, Version: version, Resource: protoconv.MessageToAny(r)}
@@ -167,7 +172,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "-f", file)
-	cmd.Env = append(os.Environ(), "DATABASE_URL="+db, "NAMESPACE=red", "GATEWAY=ingress", "XDS_ADDRESS=http://"+xds.Addr().String(), "ADMIN_ADDR=127.0.0.1:0", "STATS_ADDR=127.0.0.1:0", "READINESS_ADDR=127.0.0.1:0", "UI_READ_ONLY=true", "ADMIN_UI_ENABLED=false")
+	cmd.Env = append(os.Environ(), "DATABASE_URL="+db, "NAMESPACE=red", "GATEWAY=ingress", "XDS_ADDRESS=http://"+xds.Addr().String(), "ADMIN_ADDR="+adminAddr, "STATS_ADDR=127.0.0.1:0", "READINESS_ADDR=127.0.0.1:0", "UI_READ_ONLY=true", "ADMIN_UI_ENABLED=false")
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	cmd.Stdout = &log
@@ -224,6 +229,20 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 			t.Fatalf("probe: HTTP %d %s", resp.StatusCode, body)
 		}
 	}
+	budgetStatus := func(query string) []fields {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+adminAddr+"/api/budgets/status"+query, nil)
+		check(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		check(t, err)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("budget status HTTP %d", resp.StatusCode)
+		}
+		var data struct{ Budgets []fields }
+		check(t, json.NewDecoder(resp.Body).Decode(&data))
+		return data.Budgets
+	}
 	acked("1")
 	eventually(t, func() bool { return post("unknown") == 401 })
 	probe()
@@ -253,10 +272,27 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		if code := post("test-virtual-key"); code != 429 {
 			t.Fatalf("budget: HTTP %d", code)
 		}
+		rows := budgetStatus("")
+		if len(rows) != 1 || value(rows[0], "name") != "team-b/team-budgets/team" || value(rows[0], "usage", "used") != "110" || value(rows[0], "usage", "remaining") != "0" {
+			t.Fatalf("incorrect native usage: %v", rows)
+		}
+		window := rows[0]["window"].(fields)
+		start, end := window["start"].(float64), window["end"].(float64)
+		now := float64(time.Now().UnixMilli())
+		if now < start || now >= end || end-start != window["durationMs"] || window["expired"] != false || rows[0]["usage"].(fields)["exceeded"] != true {
+			t.Fatalf("incorrect budget window: %v", rows)
+		}
+		if len(budgetStatus("?apiKeyName=test-virtual-key")) != 0 {
+			t.Fatal("native counters leaked into per-key lookup")
+		}
+		t.Logf("observed 110/100 tokens on admin listener in [%v, %v)", start, end)
 	}
 	ads.updates <- policies(after, "4")
 	acked("4")
 	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
+	if checkBudget && len(budgetStatus("")) != 0 {
+		t.Fatal("withdrawn budget still visible on admin listener")
+	}
 	t.Log("live proxy: HTTP 401, 403, 200, then denied after revocation")
 	service.Stop()
 	started := time.Now()

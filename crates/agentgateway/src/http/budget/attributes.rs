@@ -349,6 +349,62 @@ impl BudgetPolicy {
 		Ok(())
 	}
 
+	// Counters outlive policies to preserve spend across restarts and temporary
+	// withdrawals. Only report scopes still covered by a current xDS entry.
+	pub(crate) fn append_native_status(
+		&self,
+		status: &mut BudgetStatusResponse,
+		policies: &[Arc<KubernetesBudgets>],
+	) {
+		if !self.xds_postgres || policies.is_empty() {
+			return;
+		}
+		let mut active = HashMap::new();
+		for p in policies {
+			for entry in &p.attributes.entries {
+				active.insert(entry.name.as_str(), (entry, &p.windows[&entry.name]));
+			}
+		}
+		let now =
+			UnixDate::from_timestamp_millis(status.observed_at).expect("observed at is a UTC timestamp");
+		let mut rows = vec![];
+		for counter in self.counters.iter() {
+			let Some(def) = counter.definition.as_ref() else {
+				continue;
+			};
+			let Some(window) = def.kubernetes_window.as_ref() else {
+				continue;
+			};
+			let Some(&(entry, current)) = active.get(def.budget.name.as_str()) else {
+				continue;
+			};
+			if window != current || def.budget.limit.unit != entry.limit.unit {
+				continue;
+			}
+			let Ok((_, scope)) =
+				serde_json::from_str::<(String, BTreeMap<String, String>)>(&def.api_key_id)
+			else {
+				continue;
+			};
+			if entry.subject.len() != scope.len()
+				|| !entry
+					.subject
+					.iter()
+					.all(|(k, want)| scope.get(k).is_some_and(|v| want == "*" || want == v))
+			{
+				continue;
+			}
+			// Limit and action may have changed without changing the counter identity.
+			let mut copy = counter.value().clone();
+			copy.definition.as_mut().unwrap().budget = entry.budget();
+			if let Some(row) = Self::snapshot(&copy, now) {
+				rows.push((counter.key().clone(), row));
+			}
+		}
+		rows.sort_by(|(a, x), (b, y)| (&x.name, a).cmp(&(&y.name, b)));
+		status.budgets.extend(rows.into_iter().map(|(_, row)| row));
+	}
+
 	pub(crate) fn attribute_status(
 		&self,
 		resource: &serde_json::Value,
@@ -663,5 +719,26 @@ team: 'request.headers["x-team"]'
 		policy.settle(&bob[2], &usage);
 		assert_eq!(used(&bob[2]), Decimal::from(10));
 		assert_eq!(used(&carol[2]), Decimal::ZERO);
+		let status = |spec: &BudgetEnforcement| {
+			let mut snapshot = policy.status(None).unwrap();
+			assert!(snapshot.budgets.is_empty());
+			let active = Arc::new(KubernetesBudgets::compile(spec).unwrap());
+			policy.append_native_status(&mut snapshot, &[active.clone(), active]);
+			snapshot.budgets
+		};
+		assert_eq!(status(&spec).len(), 6);
+		let mut edited = spec.clone();
+		edited.entries = vec![spec.entries[3].clone()];
+		edited.entries[0].amount = 200;
+		let rows = status(&edited);
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0].usage.remaining, "95");
+		edited.entries[0]
+			.subject
+			.insert("user".into(), "eve".into());
+		assert!(status(&edited).is_empty());
+		edited.entries[0].subject = spec.entries[3].subject.clone();
+		edited.entries[0].window_unit = "Month".into();
+		assert!(status(&edited).is_empty());
 	}
 }

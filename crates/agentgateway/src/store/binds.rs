@@ -1064,6 +1064,17 @@ impl Store {
 		self.policies_for_target_oldest_first(target).rev()
 	}
 
+	pub(crate) fn budget_policies(&self) -> Vec<Arc<http::budget::KubernetesBudgets>> {
+		self
+			.policies_by_key
+			.values()
+			.filter_map(|policy| match policy.policy.as_traffic_route_phase()? {
+				TrafficPolicy::BudgetEnforcement(b) if !b.disabled => Some(b.clone()),
+				_ => None,
+			})
+			.collect()
+	}
+
 	pub fn route_policies(&self, path: &RoutePath<'_>) -> RoutePolicies {
 		let listener_name = &path.listener;
 
