@@ -212,9 +212,12 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 		http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
 		return
 	}
-	var paths map[string][]string
+	var paths, mcpPaths map[string][]string
 	if routing && !partial {
-		paths = playgroundPaths(lists, a.Playground, refs)
+		paths = playgroundPaths(lists, a.Playground, refs, chatPath)
+		if refs.backends {
+			mcpPaths = playgroundPaths(lists, a.Playground, refs, mcpPath)
+		}
 	}
 	for _, list := range lists {
 		for i := range list.Items {
@@ -229,6 +232,11 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 			row := projectInventory(kind, obj, refs)
 			if routing {
 				row["playgroundPaths"] = paths[string(obj.GetUID())]
+				if paths := mcpPaths[string(obj.GetUID())]; len(paths) == 1 {
+					row["mcpPath"] = paths[0]
+				}
+			}
+			if routing || kind == "llm.provider" && a.Playground != "" && obj.GetKind() == "EnterpriseAgentgatewayBackend" {
 				row["resourceVersion"] = obj.GetResourceVersion()
 			}
 			row["namespace"], row["cluster"] = obj.GetNamespace(), "mgmt-cluster"

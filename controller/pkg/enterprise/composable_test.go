@@ -32,9 +32,6 @@ func TestComposableAdmission(t *testing.T) {
 		}
 	}
 
-	if os.Getenv("AGW_TEST_BROWSER") != "1" {
-		return
-	}
 	ctx := t.Context()
 	issuer, id := testIdentity(t)
 	id.namespaces, id.cluster = []string{systemNS}, "mgmt-cluster"
@@ -46,13 +43,20 @@ func TestComposableAdmission(t *testing.T) {
 		return fields{"type": key, "status": "True", "reason": key, "message": "verified", "observedGeneration": route.GetGeneration(), "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
 	}
 	route.Object["status"] = fields{"parents": []any{fields{"parentRef": gateway, "controllerName": "agentgateway.dev/agentgateway", "conditions": []any{condition("Accepted"), condition("ResolvedRefs")}}}}
-	_, err = api.namespaced(inventory["traffic.route"]).UpdateStatus(ctx, route, metav1.UpdateOptions{})
+	route, err = api.namespaced(inventory["traffic.route"]).UpdateStatus(ctx, route, metav1.UpdateOptions{})
 	check(t, err)
 	token := issuer.sign(fields{"Groups": []string{"readers"}})
+	upstream := petstoreGateway(t)
+	api.Playground = upstream.URL
+	api.playgroundTransport = upstream.Client().Transport
 	restricted := api
 	fine := *id
 	fine.fine = true
 	restricted.Identity = &fine
+	checkMcpAccess(t, api, restricted, token, route)
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		return
+	}
 	if out, err := exec.CommandContext(ctx, "node", "composable.cjs", bearerUI(t, api, token), bearerUI(t, restricted, token)).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
