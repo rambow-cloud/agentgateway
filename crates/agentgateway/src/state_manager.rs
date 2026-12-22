@@ -329,7 +329,6 @@ impl LocalClient {
 			.logging
 			.standard_attributes
 			.store(config.standard_attributes);
-		self.config.logging.session.store(config.session_attribute);
 		info!("loaded config");
 		self
 			.config

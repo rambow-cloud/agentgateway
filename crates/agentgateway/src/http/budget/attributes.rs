@@ -37,7 +37,7 @@ pub(crate) enum UnresolvedSubjectAction {
 }
 
 #[apply(schema_de!)]
-#[derive(Default, Copy)]
+#[derive(Default, Copy, PartialEq)]
 pub(crate) enum LocalNoMatchingBudget {
 	#[default]
 	#[serde(rename = "Allow")]
@@ -554,7 +554,8 @@ impl BudgetPolicy {
 		}
 		self
 			.attributes
-			.load()
+			.read()
+			.unwrap()
 			.entries
 			.contains(&entry)
 			.then_some(entry)
@@ -640,16 +641,34 @@ impl BudgetPolicy {
 	#[allow(clippy::result_large_err)]
 	pub(crate) fn apply_attributes(
 		&self,
-		native: Option<(&KubernetesBudgets, Arc<LoggingFields>)>,
+		native: Option<(
+			&KubernetesBudgets,
+			Arc<crate::telemetry::log::StandardAttributes>,
+		)>,
 		req: &crate::http::Request,
 		model: &str,
 		provider: &str,
 		log: Option<&mut RequestLog>,
 	) -> Result<(), ProxyError> {
-		let local = self.attributes.load();
-		let attrs = native
-			.as_ref()
-			.map_or(local.as_ref(), |(p, _)| &p.attributes);
+		let current;
+		let local;
+		let attrs = if let Some((policy, _)) = &native {
+			&policy.attributes
+		} else {
+			current = self.attributes.read().unwrap();
+			local = log.as_deref().map_or_else(
+				|| current.clone(),
+				|l| l.cel.standard_attributes.budgets.clone(),
+			);
+			// A mapping-only change can use the original expressions. A rule
+			// change must never reinstall obsolete limits into the active ledger.
+			if !Arc::ptr_eq(&local, &current)
+				&& (local.entries != current.entries || local.on_miss != current.on_miss)
+			{
+				return Err(ProxyError::MeteringUnavailable);
+			}
+			&local
+		};
 		if native.as_ref().is_some_and(|(p, _)| p.rls.is_some()) {
 			return Ok(());
 		}
@@ -666,7 +685,7 @@ impl BudgetPolicy {
 			.map_err(ProxyError::Processing)?;
 		let matches = attrs
 			.matches(
-				native.as_ref().map(|(p, fields)| (*p, fields.as_ref())),
+				native.as_ref().map(|(p, fields)| (*p, &fields.fields)),
 				req,
 				model,
 				provider,
@@ -760,7 +779,7 @@ pub(super) mod tests {
 		policy.initialize(pool.clone()).await.unwrap();
 		let idle = Arc::new(BudgetPolicy::default());
 		idle.initialize(pool.clone()).await.unwrap();
-		idle.attributes.store(Arc::new(attrs.clone()));
+		*idle.attributes.write().unwrap() = Arc::new(attrs.clone());
 		let long = scope(&"x".repeat(8000));
 		assert!(long[1].id(&long[1].budgets[0]).len() < 100);
 		let matched = scope("A");
@@ -832,7 +851,7 @@ pub(super) mod tests {
 		let policy = Arc::new(BudgetPolicy::default());
 		policy.initialize(pool.clone()).await.unwrap();
 		let attrs = Arc::new(rules());
-		policy.attributes.store(attrs.clone());
+		*policy.attributes.write().unwrap() = attrs.clone();
 		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
 		usage.total_tokens = Some(110);
 		for team in ["A", "B"] {
@@ -846,7 +865,7 @@ pub(super) mod tests {
 		let writer = policy;
 		let policy = Arc::new(BudgetPolicy::default());
 		policy.initialize(reader).await.unwrap();
-		policy.attributes.store(attrs.clone());
+		*policy.attributes.write().unwrap() = attrs.clone();
 		let value = serde_json::json!({"name":"team","subject":{"model":"mini","team":"*","provider":"openai"},"limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Block","onUnresolvedSubject":"Block"});
 		let statuses = || policy.wildcard_status(&value, None);
 		let rows = statuses();

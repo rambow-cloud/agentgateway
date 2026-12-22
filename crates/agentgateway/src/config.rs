@@ -746,10 +746,6 @@ pub fn parse_config(
 					standard_attributes(raw.standard_attributes.as_ref())
 						.ctx("invalid config.standardAttributes")?,
 				)),
-				session: Arc::new(arc_swap::ArcSwapOption::new(
-					session_attribute(raw.standard_attributes.as_ref())
-						.ctx("invalid config.standardAttributes.session")?,
-				)),
 		},
 		dns: client::Config {
 			resolver_cfg,
@@ -839,7 +835,7 @@ fn logging_fields(fields: Option<RawLoggingFields>) -> anyhow::Result<LoggingFie
 
 pub(crate) fn standard_attributes(
 	standard_attributes: Option<&crate::RawStandardAttributes>,
-) -> anyhow::Result<LoggingFields> {
+) -> anyhow::Result<crate::telemetry::log::StandardAttributes> {
 	let mut add = vec![
 		(
 			"agentgateway.user".to_string(),
@@ -869,7 +865,7 @@ pub(crate) fn standard_attributes(
 		);
 		add.push((format!("agentgateway.{key}"), value.clone()));
 	}
-	Ok(LoggingFields {
+	let fields = LoggingFields {
 		remove: Arc::default(),
 		add: Arc::new(
 			add
@@ -881,15 +877,35 @@ pub(crate) fn standard_attributes(
 				})
 				.collect::<Result<OrderedStringMap<_>, _>>()?,
 		),
-	})
-}
-pub(crate) fn session_attribute(
-	standard_attributes: Option<&crate::RawStandardAttributes>,
-) -> anyhow::Result<Option<Arc<cel::Expression>>> {
-	let Some(session) = standard_attributes.and_then(|attributes| attributes.session.as_ref()) else {
-		return Ok(None);
 	};
-	Ok(Some(Arc::new(cel::Expression::new_strict(session)?)))
+	let mut result = crate::telemetry::log::StandardAttributes {
+		fields,
+		..Default::default()
+	};
+	if let Some(raw) = standard_attributes {
+		result.session = raw
+			.session
+			.as_deref()
+			.map(cel::Expression::new_strict)
+			.transpose()
+			.context("invalid config.standardAttributes.session")?
+			.map(Arc::new);
+		// Same sorted JSON input as deploy/enterprise/contracts/attributes.py.
+		let mut source = raw.custom.clone();
+		for (key, value) in [
+			("session", &raw.session),
+			("user", &raw.user),
+			("group", &raw.group),
+		] {
+			if let Some(value) = value {
+				source.insert(key.into(), value.clone());
+			}
+		}
+		result.revision = Some(hex::encode(crate::crypto::digest::sha256(
+			&serde_json::to_vec(&source)?,
+		)));
+	}
+	Ok(result)
 }
 
 #[cfg(test)]

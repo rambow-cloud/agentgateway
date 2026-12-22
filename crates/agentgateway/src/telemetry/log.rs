@@ -425,10 +425,7 @@ pub struct Config {
 	pub fields: LoggingFields,
 	/// Compiled standard attributes, replaced on config reload and snapshotted per request.
 	#[serde(skip)]
-	pub standard_attributes: Arc<arc_swap::ArcSwap<LoggingFields>>,
-	/// Compiled `standardAttributes.session`, replaced on config reload.
-	#[serde(skip)]
-	pub session: Arc<arc_swap::ArcSwapOption<cel::Expression>>,
+	pub standard_attributes: Arc<arc_swap::ArcSwap<StandardAttributes>>,
 	/// Level sets the level for logs
 	pub level: String,
 	/// Format sets the logging format (text or json)
@@ -536,9 +533,17 @@ where
 	}
 }
 
+fn audit_field(k: &str) -> bool {
+	matches!(
+		k,
+		"agw.metering.event_id" | "agw.metering.scope" | "agw.dimensions.revision"
+	)
+}
+
 impl LoggingFields {
 	pub fn has(&self, k: &str) -> bool {
-		(!self.remove.is_empty() && self.remove.contains(k)) || self.add.contains_key(k)
+		(!self.remove.is_empty() && self.remove.contains(k))
+			|| (!audit_field(k) && self.add.contains_key(k))
 	}
 
 	pub fn has_otel(&self, k: &str) -> bool {
@@ -618,6 +623,22 @@ impl TraceSampler {
 	}
 }
 
+/// Published as a unit so a request retains the same session, dimensions and revision.
+#[derive(Default, Debug)]
+pub struct StandardAttributes {
+	pub(crate) budgets: Arc<crate::http::budget::AttributeBudgets>,
+	pub fields: LoggingFields,
+	pub session: Option<Arc<cel::Expression>>,
+	pub revision: Option<String>,
+}
+
+impl std::ops::Deref for StandardAttributes {
+	type Target = LoggingFields;
+	fn deref(&self) -> &Self::Target {
+		&self.fields
+	}
+}
+
 #[derive(Debug)]
 pub struct CelLogging {
 	pub cel_context: cel::ContextBuilder,
@@ -625,7 +646,7 @@ pub struct CelLogging {
 	pub fields: LoggingFields,
 	pub otlp_filter: Option<Arc<cel::Expression>>,
 	pub otlp_fields: LoggingFields,
-	pub standard_attributes: LoggingFields,
+	pub standard_attributes: Arc<StandardAttributes>,
 	pub database_fields: LoggingFields,
 	pub metric_fields: MetricFields,
 	pub otel_attribute_names: semconv::OtelAttributeNames,
@@ -662,7 +683,10 @@ impl<'a> CelLoggingExecutor<'a> {
 		&self,
 		fields: &'a OrderedStringMap<Arc<Expression>>,
 	) -> Vec<(Cow<str>, Option<Value>)> {
-		self.eval_keep_empty(fields, false)
+		let mut values = self.eval_keep_empty(fields, false);
+		// Filter after expansion so flattened maps cannot forge an audit field either.
+		values.retain(|(k, _)| !audit_field(k));
+		values
 	}
 
 	pub fn eval_keep_empty(
@@ -772,7 +796,7 @@ impl<'a> CelLoggingExecutor<'a> {
 
 impl CelLogging {
 	pub fn new(cfg: Config, metrics: MetricsConfig) -> Self {
-		let standard_attributes = cfg.standard_attributes.load().as_ref().clone();
+		let standard_attributes = cfg.standard_attributes.load_full();
 		let mut cel_context = cel::ContextBuilder::new();
 		if let Some(f) = &cfg.filter {
 			cel_context.register_log_expression(f.as_ref());
@@ -1742,7 +1766,7 @@ impl Drop for DropOnLog {
 			}
 
 			let mcp = log.mcp_status.take();
-			if let Some(mut capture) = log.meter.take() {
+			let metered = log.meter.take().and_then(|mut capture| {
 				capture.attempt(
 					log.retry_attempt.unwrap_or_default(),
 					log.status,
@@ -1751,8 +1775,10 @@ impl Drop for DropOnLog {
 					mcp.as_ref(),
 					self.body_pending || downstream_disconnect || log.error.is_some(),
 				);
+				let audit = capture.audit();
 				capture.finish();
-			}
+				audit
+			});
 			let guardrails = log.guardrails.take().filter(|g| !g.is_empty());
 			let request_handle = log.request_handle.take();
 			let delegated_provider_request_handle = log.delegated_provider_request_handle.take();
@@ -2231,6 +2257,23 @@ impl Drop for DropOnLog {
 						.map(ValueBag::capture_serde1),
 				),
 				("agw.ai.original_model", log.original_model.untrusted()),
+				(
+					"agw.metering.event_id",
+					metered.as_ref().map(|(id, _)| id.as_str().into()),
+				),
+				(
+					"agw.metering.scope",
+					metered.as_ref().map(|(_, scope)| (*scope).into()),
+				),
+				(
+					"agw.dimensions.revision",
+					log
+						.cel
+						.standard_attributes
+						.revision
+						.as_deref()
+						.map(Into::into),
+				),
 				(
 					"agw.ai.budgets.no_match_action",
 					log.budget_no_match_action.map(Into::into),
@@ -3204,7 +3247,7 @@ mod tests {
 			otlp_filter: None,
 			otlp_fields: LoggingFields::default(),
 			metric_fields: MetricFields::default(),
-			standard_attributes: LoggingFields::default(),
+			standard_attributes: Default::default(),
 			database_fields: LoggingFields::default(),
 			otel_attribute_names: Default::default(),
 		};
@@ -3320,6 +3363,57 @@ mod tests {
 	}
 
 	#[test]
+	fn inflight_local_budget_cannot_replace_reloaded_scope() {
+		use crate::http::budget::{AttributeBudgets, BudgetPolicy, BudgetRegistration};
+		let policy = BudgetPolicy::default();
+		let req = crate::http::Request::default();
+		let resource = |unit: &str| {
+			serde_json::json!({
+				"name":"staff","subject":{"user":"alice"},"limit":{"unit":unit,"amount":500},"onBudgetExceeded":"Block"
+			})
+		};
+		let start = |unit: &str, user: &str| {
+			let mut log = test_request_log();
+			let raw = crate::RawStandardAttributes {
+				user: Some(format!("'{user}'")),
+				..Default::default()
+			};
+			let mut fields = crate::config::standard_attributes(Some(&raw)).unwrap();
+			let entry = serde_json::from_value(resource(unit)).unwrap();
+			fields.budgets = Arc::new(AttributeBudgets::compile(&[entry], &fields, true, None).unwrap());
+			let mut reg = BudgetRegistration::default();
+			reg.attributes = fields.budgets.clone();
+			policy.apply_registration(reg).unwrap();
+			log.cel.standard_attributes = Arc::new(fields);
+			log
+		};
+		let admit =
+			|log: &mut RequestLog| policy.apply_attributes(None, &req, "mini", "openai", Some(log));
+		let mut admitted = start("Tokens", "alice");
+		let mut waiting = start("Tokens", "alice");
+		let mut bob = start("Tokens", "bob");
+		admit(&mut admitted).unwrap();
+		assert_eq!(admitted.budget_settlements.len(), 1);
+		admit(&mut bob).unwrap();
+		assert!(bob.budget_settlements.is_empty());
+		let mut active = start("USD", "alice");
+		admit(&mut active).unwrap();
+		let mut usage = crate::cel::LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(110);
+		usage.provider_input_tokens = Some(110);
+		usage.cost = Some(Default::default());
+		usage.cost.as_mut().unwrap().input = rust_decimal::Decimal::ONE;
+		active.budget_settlements.pop().unwrap().settle(&usage);
+		assert!(matches!(
+			admit(&mut waiting),
+			Err(crate::proxy::ProxyError::MeteringUnavailable)
+		));
+		admitted.budget_settlements.pop().unwrap().settle(&usage);
+		let status = policy.attribute_status(&resource("USD"), None).unwrap();
+		assert_eq!(status.usage.used, "1");
+	}
+
+	#[test]
 	fn attribute_budget_retries_count_one_miss_and_never_charge_a_denial() {
 		use crate::http::budget::{AttributeBudgets, BudgetPolicy, LocalNoMatchingBudget};
 		let policy = BudgetPolicy::default();
@@ -3334,10 +3428,14 @@ mod tests {
 			(LocalNoMatchingBudget::Block, "BLOCK"),
 		] {
 			let mut reg = crate::http::budget::BudgetRegistration::default();
-			reg.attributes =
-				AttributeBudgets::compile(&[], &LoggingFields::default(), false, Some(action)).unwrap();
-			policy.apply_registration(reg).unwrap();
+			reg.attributes = Arc::new(
+				AttributeBudgets::compile(&[], &LoggingFields::default(), false, Some(action)).unwrap(),
+			);
 			let (mut log, registry) = test_request_log_with_registry();
+			Arc::get_mut(&mut log.cel.standard_attributes)
+				.unwrap()
+				.budgets = reg.attributes.clone();
+			policy.apply_registration(reg).unwrap();
 			for _ in 0..2 {
 				let outcome = policy.apply_attributes(None, &req, "mini", "openai", Some(&mut log));
 				if name == "ALLOW" {

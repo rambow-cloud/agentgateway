@@ -950,7 +950,7 @@ impl HTTPProxy {
 			},
 		);
 		log.version = Some(req.version());
-		http::session::apply(self.inputs.cfg.logging.session.load().as_deref(), &mut req);
+		http::session::apply(log.cel.standard_attributes.session.as_deref(), &mut req);
 		dtrace::snapshot!(Request, "initial request", &req);
 
 		// Now check if we actually have a listener - fail after tracing is set up
@@ -2725,6 +2725,13 @@ async fn process_llm_request(
 	})
 }
 
+fn dimensions(inputs: &ProxyInputs, log: Option<&RequestLog>) -> Arc<log::StandardAttributes> {
+	log.map_or_else(
+		|| inputs.cfg.logging.standard_attributes.load_full(),
+		|l| l.cel.standard_attributes.clone(),
+	)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::result_large_err)]
 async fn make_backend_call(
@@ -2746,14 +2753,14 @@ async fn make_backend_call(
 			log.add(|log| log.path_match = Some(path_match));
 		}
 		let client = PolicyClient::new(inputs.clone()).with_parent(&req);
+		let fields = dimensions(&inputs, log.as_deref());
 		let resolved = router
 			.resolve_with_budget(&mut req, &inputs.model_catalog, &client, &|request| {
 				route_policies.budgets.as_deref().is_some_and(|policy| {
-					inputs.cfg.budget_policy.prefers_cheaper(
-						policy,
-						&inputs.cfg.logging.standard_attributes.load(),
-						request,
-					)
+					inputs
+						.cfg
+						.budget_policy
+						.prefers_cheaper(policy, &fields, request)
 				})
 			})
 			.await;
@@ -3272,7 +3279,7 @@ async fn send_backend_call(
 						let native = llm_request_policies
 							.budgets
 							.as_deref()
-							.map(|p| (p, inputs.cfg.logging.standard_attributes.load_full()));
+							.map(|p| (p, dimensions(&inputs, log.as_deref())));
 						let model = llm_request.request_model.as_str();
 						if let Some((policy, fields)) = &native
 							&& policy.using_rls()

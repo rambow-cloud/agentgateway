@@ -361,9 +361,7 @@ pub struct NormalizedLocalConfig {
 	#[serde(skip)]
 	pub(crate) runtime_config: RuntimeConfigInfo,
 	#[serde(skip)]
-	pub(crate) standard_attributes: Arc<crate::telemetry::log::LoggingFields>,
-	#[serde(skip)]
-	pub(crate) session_attribute: Option<Arc<crate::cel::Expression>>,
+	pub(crate) standard_attributes: Arc<crate::telemetry::log::StandardAttributes>,
 	#[serde(skip)]
 	pub(crate) budget_registration: crate::http::budget::BudgetRegistration,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -3550,21 +3548,19 @@ async fn convert(
 		.cloned()
 		.map(serde_json::from_value::<crate::RawStandardAttributes>)
 		.transpose()?;
-	let standard_attributes = Arc::new(
-		crate::config::standard_attributes(raw_attributes.as_ref())
-			.context("invalid config.standardAttributes")?,
-	);
+	let mut standard_attributes = crate::config::standard_attributes(raw_attributes.as_ref())
+		.context("invalid config.standardAttributes")?;
 	let mut budget_registration = http::budget::BudgetRegistration::default();
 	if let Some(llm) = &llm {
-		budget_registration.attributes = http::budget::AttributeBudgets::compile(
+		budget_registration.attributes = Arc::new(http::budget::AttributeBudgets::compile(
 			&llm.budgets,
 			&standard_attributes,
 			config.database.is_some(),
 			llm.on_no_matching_budget,
-		)?;
+		)?);
 	}
-	let session_attribute = crate::config::session_attribute(raw_attributes.as_ref())
-		.context("invalid config.standardAttributes.session")?;
+	standard_attributes.budgets = budget_registration.attributes.clone();
+	let standard_attributes = Arc::new(standard_attributes);
 	merge_deprecated_frontend_policies(config, &mut frontend_policies)?;
 	let mut all_policies = vec![];
 	let mut all_backends = vec![];
@@ -3595,13 +3591,7 @@ async fn convert(
 		&gateway_refs,
 	);
 	runtime_config.client_setup = client_setup;
-	// Compare the effective file with the applied revision without exposing CEL or credentials.
-	if let Some(map) = attributes.and_then(|value| value.as_object()) {
-		let sorted = map.iter().collect::<std::collections::BTreeMap<_, _>>();
-		runtime_config.standard_attributes_revision = Some(hex::encode(crate::crypto::digest::sha256(
-			&serde_json::to_vec(&sorted)?,
-		)));
-	}
+	runtime_config.standard_attributes_revision = standard_attributes.revision.clone();
 	if let Some(rbac) = rbac {
 		if config.rbac.is_some() {
 			bail!("choose either top-level rbac or legacy config.rbac")
@@ -3941,7 +3931,6 @@ async fn convert(
 	let normalized = NormalizedLocalConfig {
 		runtime_config,
 		standard_attributes,
-		session_attribute,
 		budget_registration,
 		model_catalog,
 		binds: all_binds,
