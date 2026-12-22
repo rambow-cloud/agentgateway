@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { sendChatCompletion, sendMcpJsonRpc } from '#api/playgroundApi.ts';
+import { playgroundURL, sendChatCompletion, sendMcpJsonRpc } from '#api/playgroundApi.ts';
 
 const options = {
 	baseUrl: 'https://gateway.example.test/',
@@ -94,4 +94,25 @@ test('aborting an MCP call stops the fetch and prevents follow-up calls', async 
 	await assert.rejects(pending, { name: 'AbortError' });
 	await assert.rejects(send(), { name: 'AbortError' });
 	assert.equal(count, 1);
+});
+
+test('routing uses the same API prefix and reports route and model errors separately', async t => {
+	const route = { query: 'uid=test', apiBase: '/proxy' };
+	assert.equal(
+		playgroundURL(route.apiBase, 'connect', route.query),
+		'/proxy/api/playground/connect?uid=test'
+	);
+	for (const base of ['//external.test', 'https://other.test', '/\\other.test'])
+		assert.throws(() => playgroundURL(base, 'chat', ''));
+	let status = 409;
+	t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+		assert.equal(url, '/proxy/api/playground/chat?uid=test');
+		assert.equal(new Headers(init.headers).get('X-Inference-Key'), 'inference');
+		assert.equal(new Headers(init.headers).has('Authorization'), false);
+		return new Response(null, { status });
+	});
+	const send = () => sendChatCompletion({ ...options, apiKey: 'inference', route });
+	await assert.rejects(send(), /Route unavailable/);
+	status = 422;
+	await assert.rejects(send(), /Model unavailable/);
 });

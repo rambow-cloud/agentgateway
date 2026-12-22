@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestPlaygroundStream(t *testing.T) {
 	_, err := api.namespaced(enterpriseModels).Create(ctx, model, metav1.CreateOptions{FieldValidation: "Strict"})
 	check(t, err)
 	routes := api.namespaced(inventory["traffic.route"])
-	parent := fields{"name": "agentgateway-proxy"}
+	parent := fields{"name": "agentgateway-proxy", "namespace": api.Namespace}
 	route, err := routes.Create(ctx, &object{Object: fields{"kind": "HTTPRoute", "apiVersion": "gateway.networking.k8s.io/v1", "metadata": fields{"name": "openai"}, "spec": fields{"parentRefs": []any{parent}, "rules": []any{fields{"matches": []any{fields{"path": fields{"type": "PathPrefix", "value": "/openai"}}}, "backendRefs": []any{fields{"name": "chat", "port": int64(8080)}}}}}}}, metav1.CreateOptions{})
 	check(t, err)
 	condition := func(key string) fields {
@@ -59,6 +60,10 @@ func TestPlaygroundStream(t *testing.T) {
 			return
 		}
 		prompt := body.Messages[len(body.Messages)-1].Content
+		if prompt == "missing" {
+			http.Error(w, "private diagnostic", 404)
+			return
+		}
 		if prompt == "deny" {
 			http.Error(w, "private diagnostic", 403)
 			return
@@ -96,12 +101,43 @@ func TestPlaygroundStream(t *testing.T) {
 	for key, bad := range map[string]string{"namespace": "team-a", "uid": "other", "revision": "stale", "name": "unavailable", "path": "/other/v1/chat/completions"} {
 		original := q.Get(key)
 		q.Set(key, bad)
-		probe(403)
+		probe(409)
 		q.Set(key, original)
 	}
 	id.fine = true
-	probe(403)
+	probe(409)
 	id.fine = false
+	// An accepted route is relevant even when RBAC hides it from the viewer.
+	id.namespaces = append(id.namespaces, "team-a")
+	for _, path := range []string{"/openai", "/openai/v1/chat/completions"} {
+		other := route.DeepCopy()
+		other.SetNamespace("team-a")
+		other.SetName("restricted")
+		other.SetUID("")
+		other.SetResourceVersion("")
+		other.SetManagedFields(nil)
+		match := objects(objects(other.Object["spec"].(fields), "rules")[0], "matches")[0]
+		if path != "/openai" {
+			match["path"] = fields{"type": "Exact", "value": path}
+		}
+		otherRoutes := client.Resource(inventory["traffic.route"]).Namespace("team-a")
+		other, err = otherRoutes.Create(ctx, other, metav1.CreateOptions{})
+		check(t, err)
+		other.Object["status"] = route.Object["status"]
+		_, err = otherRoutes.UpdateStatus(ctx, other, metav1.UpdateOptions{})
+		check(t, err)
+		probe(409)
+		local := api
+		id.fine = true
+		w := httptest.NewRecorder()
+		local.listConfig(ctx, w, "traffic.route", api.Namespace, func(kind, verb, key string) bool { return verb == "list" || key == api.Namespace+"/openai" })
+		if w.Code != 200 || strings.Contains(w.Body.String(), "restricted") || strings.Contains(w.Body.String(), "/v1/chat/completions") || !strings.Contains(w.Body.String(), "openai") {
+			t.Fatal(w.Body)
+		}
+		id.fine = false
+		check(t, otherRoutes.Delete(ctx, other.GetName(), metav1.DeleteOptions{}))
+		probe(204)
+	}
 	if out, err := exec.CommandContext(ctx, "node", "playground.cjs", bearerUI(t, api, token), gateway.URL, disabled).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}

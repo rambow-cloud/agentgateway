@@ -1,6 +1,11 @@
+export function playgroundURL(base: string, action: 'connect' | 'chat', query: string) {
+	if (base && (!base.startsWith('/') || base.startsWith('//') || /[\\?#\s]/.test(base)))
+		throw new Error('Playground requires a same-origin API path.');
+	return `${base.replace(/\/+$/, '')}/api/playground/${action}?${query}`;
+}
 export async function sendChatCompletion(args: {
 	baseUrl: string;
-	route?: string;
+	route?: { query: string; apiBase: string };
 	model: string;
 	apiKey?: string;
 	useSession?: boolean;
@@ -13,7 +18,7 @@ export async function sendChatCompletion(args: {
 	headers?: Record<string, string>;
 }) {
 	const url = args.route
-		? `/api/playground/chat?${args.route}`
+		? playgroundURL(args.route.apiBase, 'chat', args.route.query)
 		: `${args.baseUrl.replace(/\/$/, '')}/v1/chat/completions`;
 	const headers: Record<string, string> = {
 		...(args.route ? { 'X-Requested-With': 'agentgateway' } : args.headers),
@@ -40,6 +45,10 @@ export async function sendChatCompletion(args: {
 			stream_options: args.onText ? { include_usage: true } : undefined
 		})
 	});
+	if (args.route && response.status === 409)
+		throw new Error('Route unavailable or changed. Select a current route.');
+	if (args.route && response.status === 422)
+		throw new Error('Model unavailable or request rejected. Check the selected model and inputs.');
 	if (response.status === 403)
 		throw new Error('Inference access denied (403). Check your inference credentials.');
 	if (

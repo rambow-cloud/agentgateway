@@ -14,6 +14,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -47,40 +48,87 @@ func chatPath(m fields) string {
 	return ""
 }
 
-func playgroundPaths(route *object, origin string, scope visibility) []string {
-	spec, _ := route.Object["spec"].(fields)
-	status, _ := route.Object["status"].(fields)
-	parents := routeParents(route, spec, status, scope)
-	if !slices.ContainsFunc(parents, func(p fields) bool {
-		c, _ := p["conditions"].(fields)
-		return c["Accepted"] == "True" && c["ResolvedRefs"] == "True"
-	}) {
-		return nil
-	}
+// A listener may resolve a chat request to a different, more specific route.
+// Index all accepted routes before filtering for the viewer. An empty owner
+// means multiple routes can match. Non-literal matches block conservatively.
+func playgroundPaths(lists []*unstructured.UnstructuredList, origin string, scope visibility) map[string][]string {
 	endpoint, err := url.Parse(origin)
 	if err != nil || endpoint.Scheme != "https" || origin != "https://"+endpoint.Host {
 		return nil
 	}
-	if hosts, _ := spec["hostnames"].([]any); len(hosts) > 0 && !slices.ContainsFunc(hosts, func(v any) bool {
-		host, _ := v.(string)
-		return endpoint.Hostname() == host || strings.HasPrefix(host, "*.") && strings.HasSuffix(endpoint.Hostname(), host[1:])
-	}) {
-		return nil
+	exact, prefix := map[string]string{}, map[string]string{}
+	record := func(index map[string]string, path, uid string) {
+		if old, ok := index[path]; ok && old != uid {
+			uid = ""
+		}
+		index[path] = uid
 	}
-	var paths []string
-	for _, rule := range objects(spec, "rules") {
-		if len(objects(rule, "backendRefs")) == 0 {
-			continue
-		}
-		matches := objects(rule, "matches")
-		if len(matches) == 0 {
-			matches = []fields{{}}
-		}
-		for _, match := range matches {
-			if path := chatPath(match); path != "" && !slices.Contains(paths, path) {
-				paths = append(paths, path)
+	paths := map[string][]string{}
+	for _, list := range lists {
+		for i := range list.Items {
+			route := &list.Items[i]
+			spec, _ := route.Object["spec"].(fields)
+			status, _ := route.Object["status"].(fields)
+			if hosts, _ := spec["hostnames"].([]any); len(hosts) > 0 && !slices.ContainsFunc(hosts, func(v any) bool {
+				host, _ := v.(string)
+				return endpoint.Hostname() == host || strings.HasPrefix(host, "*.") && strings.HasSuffix(endpoint.Hostname(), host[1:])
+			}) {
+				continue
+			}
+			accepted, resolved := false, false
+			for _, p := range routeParents(route, spec, status, scope) {
+				c, _ := p["conditions"].(fields)
+				if c["Accepted"] == "True" {
+					accepted = true
+					resolved = resolved || c["ResolvedRefs"] == "True"
+				}
+			}
+			if !accepted {
+				continue
+			}
+			uid := string(route.GetUID())
+			for _, rule := range objects(spec, "rules") {
+				matches := objects(rule, "matches")
+				if len(matches) == 0 {
+					matches = []fields{{}}
+				}
+				for _, m := range matches {
+					if method := value(m, "method"); method != "" && method != "POST" {
+						continue
+					}
+					path := value(m, "path", "value")
+					switch value(m, "path", "type") {
+					case "Exact":
+						record(exact, path, uid)
+					case "", "PathPrefix":
+						record(prefix, strings.TrimSuffix(path, "/"), uid)
+					default:
+						record(prefix, "", uid)
+					}
+					if resolved && route.GetDeletionTimestamp() == nil && len(objects(rule, "backendRefs")) > 0 {
+						if candidate := chatPath(m); candidate != "" && !slices.Contains(paths[uid], candidate) {
+							paths[uid] = append(paths[uid], candidate)
+						}
+					}
+				}
 			}
 		}
+	}
+	for uid, candidates := range paths {
+		paths[uid] = slices.DeleteFunc(candidates, func(path string) bool {
+			if owner, ok := exact[path]; ok && owner != uid {
+				return true
+			}
+			for {
+				if owner, ok := prefix[path]; ok && owner != uid {
+					return true
+				}
+				if path == "" {
+					return false
+				}
+				path = path[:strings.LastIndexByte(path, '/')]
+			}
+		})
 	}
 	return paths
 }
@@ -90,27 +138,31 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	ns, name := q.Get("namespace"), q.Get("name")
 	if a.Identity == nil || a.Playground == "" || !allowed("llm.model", "list", "") || !allowed("traffic.route", "list", "") || !allowed("traffic.gateway", "list", "") ||
 		len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 || a.Identity.fine && !allowed("traffic.route", "get", ns+"/"+name) {
-		http.Error(w, "Route unavailable", 403)
+		http.Error(w, "Route unavailable", 409)
 		return
 	}
 	scope := visibility{namespaces: a.Identity.namespaces, gateways: true}
 	if !scope.visible(ns) {
-		http.Error(w, "Route unavailable", 403)
+		http.Error(w, "Route unavailable", 409)
 		return
 	}
-	lists, failed := a.scopedLists(ctx, inventory["traffic.route"], []string{ns}, metav1.ListOptions{FieldSelector: "metadata.name=" + name})
-	if failed || len(lists) != 1 {
+	lists, failed := a.scopedLists(ctx, inventory["traffic.route"], scope.namespaces, metav1.ListOptions{})
+	if failed || ctx.Err() != nil {
 		http.Error(w, "Unable to verify route", 503)
 		return
 	}
-	path := q.Get("path")
-	if len(lists[0].Items) != 1 {
-		http.Error(w, "Route unavailable", 403)
-		return
+	path, uid := q.Get("path"), q.Get("uid")
+	current := false
+	for _, list := range lists {
+		for i := range list.Items {
+			route := &list.Items[i]
+			if route.GetName() == name && route.GetNamespace() == ns && string(route.GetUID()) == uid && route.GetResourceVersion() == q.Get("revision") {
+				current = true
+			}
+		}
 	}
-	route := &lists[0].Items[0]
-	if route.GetName() != name || route.GetNamespace() != ns || string(route.GetUID()) != q.Get("uid") || route.GetResourceVersion() != q.Get("revision") || !slices.Contains(playgroundPaths(route, a.Playground, scope), path) {
-		http.Error(w, "Route unavailable or changed", 403)
+	if !current || !slices.Contains(playgroundPaths(lists, a.Playground, scope)[uid], path) {
+		http.Error(w, "Route unavailable or changed", 409)
 		return
 	}
 	if r.URL.Path == "/api/playground/connect" {
@@ -147,6 +199,10 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		http.Error(w, "Inference access denied", 403)
+		return
+	}
+	if resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 422 {
+		http.Error(w, "Model or request unavailable", 422)
 		return
 	}
 	format, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))

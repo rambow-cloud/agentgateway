@@ -102,6 +102,13 @@ async function run() {
 					/private diagnostic|First response/,
 				);
 				await snap("denied");
+				if (mode === "kubernetes") {
+					await send("missing");
+					await expect(
+						page.getByText(/Model unavailable or request rejected/),
+					).toBeVisible();
+					await snap("missing");
+				}
 				await send("cancel");
 				await expect(page.getByText("First", { exact: true })).toBeVisible();
 				await button("Cancel").click();

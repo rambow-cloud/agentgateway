@@ -16,8 +16,13 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
-import { requestApi } from '@/api/base';
-import { type McpAuth, sendChatCompletion, sendMcpJsonRpc } from '@/api/playgroundApi';
+import { apiBase } from '@/api/base';
+import {
+	type McpAuth,
+	playgroundURL,
+	sendChatCompletion,
+	sendMcpJsonRpc
+} from '@/api/playgroundApi';
 import { claudeSubscriptionWarning } from '@/claudeSubscription';
 import {
 	ButtonLink,
@@ -202,7 +207,9 @@ function PlaygroundContent({
 	const [connected, setConnected] = useState(!route);
 	const connect = useMutation({
 		mutationFn: async () => {
-			const response = await requestApi(`/api/playground/connect?${route?.query}`, {
+			const response = await fetch(playgroundURL(apiBase, 'connect', route?.query ?? ''), {
+				redirect: 'error',
+				credentials: 'same-origin',
 				method: 'POST',
 				headers: { 'X-Requested-With': 'agentgateway' }
 			});
@@ -547,7 +554,7 @@ function PlaygroundContent({
 				const started = performance.now();
 				const response = await sendChatCompletion({
 					baseUrl: llmBaseUrl,
-					route: route?.query,
+					route: route ? { query: route.query, apiBase } : undefined,
 					model: requestModel,
 					apiKey: selectedKeyValue,
 					useSession: usingSession,
