@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -238,7 +241,8 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	query := func(ns string, code int) []fields {
 		t.Helper()
 		response := httptest.NewRecorder()
-		api.listConfig(ctx, response, "traffic.route", ns, api.managementAccess(ctx, caller))
+		req := httptest.NewRequest("GET", "/api/config/resources/traffic.route?namespace="+url.QueryEscape(ns), nil)
+		require.True(t, api.console(ctx, response, req, caller.user, api.managementAccess(ctx, caller)))
 		if response.Code != code {
 			t.Fatal(ns, response.Code, response.Body)
 		}
@@ -262,9 +266,29 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	if len(ids) != 2 || ids["team-a"] == ids["team-b"] {
 		t.Fatal(ids)
 	}
-	if rows := query("team-b", 200); len(rows) != 1 || rows[0]["uid"] != ids["team-b"] {
-		t.Fatal(rows)
+	// Routes are read-only in the console. Change just one via the Gateway API,
+	// then compare both the aggregate and namespace-filtered projections.
+	before := query("team-b", 200)
+	require.Len(t, before, 1)
+	require.Equal(t, ids["team-b"], before[0]["uid"])
+	routes := client.Resource(inventory["traffic.route"]).Namespace("team-a")
+	route, err := routes.Get(ctx, "orders", metav1.GetOptions{})
+	check(t, err)
+	require.Equal(t, ids["team-a"], string(route.GetUID()))
+	check(t, unstructured.SetNestedStringSlice(route.Object, []string{"orders.example.test"}, "spec", "hostnames"))
+	_, err = routes.Update(ctx, route, metav1.UpdateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	require.Equal(t, before, query("team-b", 200))
+	teamA := query("team-a", 200)
+	require.ElementsMatch(t, query("", 200), append(teamA, before...))
+	var hosts any
+	for _, row := range teamA {
+		if row["uid"] == ids["team-a"] {
+			hosts = row["value"].(fields)["hostnames"]
+		}
 	}
+	require.Equal(t, []any{"orders.example.test"}, hosts)
+	query("team-a/../team-b", 403)
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
 		issuer, id := testIdentity(t)
 		id.fine, id.cluster, id.namespaces = true, api.Identity.cluster, api.Identity.namespaces
