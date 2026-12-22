@@ -164,7 +164,7 @@ kubectl -n "$NS" wait --for=condition=Accepted "$POLICY/admins" --timeout=90s
 check_admins ready
 ```
 
-4. 确认策略状态及 Accepted 条件都已观察到当前代。若旧条件仍然存在，检查 UI 日志并等待调谐完成，再重新执行 `check_admins ready`。重新登录，核对管理员和无授权用户的路由及预算列表。按 [team-a-routes](contracts/samples/rbac.yaml) 验证空间约束，集群约束匹配 `ui.cluster`。策略被删除、状态过期或被拒绝时不授予权限。修改组后重新登录。
+4. 确认策略状态及 Accepted 条件都已观察到当前代。若旧条件仍然存在，检查 UI 日志并等待调谐完成，再重新执行 `check_admins ready`。重新登录，核对管理员和无授权用户的路由列表。已开启 `ui.features.costManagement=true` 时，一并核对预算列表。按 [team-a-routes](contracts/samples/rbac.yaml) 验证空间约束，集群约束匹配 `ui.cluster`。策略被删除、状态过期或被拒绝时不授予权限。修改组后重新登录。
 5. 管理员策略误删时，使用保留的 kubectl 会话执行 `create_admins`，重新等待 Accepted 并运行 `check_admins ready`。策略仍在时从受审计的配置修复，保留其他团队策略。必须回退时先限制入口并检查全局角色，避免扩大已有权限。执行以下操作后重新登录，验证无映射的用户不能依靠残留策略继续管理预算。保留 CRD 和策略便于核对及恢复。
 
 ```bash
