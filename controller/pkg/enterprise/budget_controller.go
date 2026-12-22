@@ -37,6 +37,7 @@ type BudgetStatusController struct {
 	RLS               bool
 	RateLimitAPI      bool
 	RateLimitDelivery bool
+	Extensions        *ExtensionController
 	limits            cache.Store
 }
 
@@ -76,6 +77,9 @@ func (o BudgetStatusController) watch(ctx context.Context, writeBudgetStatus boo
 	return watchInformers(ctx, "budgets", func(ctx context.Context) error {
 		input := budgetInputs{controllerName: o.ControllerName, namespaces: read(namespaceResource), classes: read(gatewayClasses), gateways: read(inventory["traffic.gateway"]), routes: read(inventory["traffic.route"]), policies: read(enterprisePolicies), budgets: read(enterpriseBudgets)}
 		index := input.build()
+		if o.RLS && o.Extensions != nil {
+			o.Extensions.markUnavailable(input, index)
+		}
 		var failures []error
 		if writeBudgetStatus {
 			item, _, err := config.GetStore().GetByKey(o.Namespace + "/" + dimensions.Name)

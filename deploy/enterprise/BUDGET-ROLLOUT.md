@@ -14,6 +14,31 @@ kubectl wait --for=condition=Established --timeout=60s \
   crd/enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io
 ```
 
+### 按 GatewayClass 自动部署
+
+根据[官方部署选择](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/setup/customize/extensions/choose/)和[限流架构](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/rate-limiting/)，自动模式下，同一 GatewayClass 的 Gateway 共用限流服务和缓存。不同类的内置缓存各自计数。若需要安装内所有类共用 PostgreSQL 预算，按下文迁移。仅为使用 PostgreSQL 预算无需安装 RLS。
+
+自动模式使用默认的 `extensionDeployer.enabled=true` 和认证的 TLS xDS。除上述三种 CRD 外还需建立 EnterpriseAgentgatewayParameters。先安装 CRD 再升级控制面，让 Helm 发现 API。不要同时启用 Helm 手动安装的 rateLimiter 和 extCache。第一个受管 Gateway 使用该类时，控制器在自身命名空间创建工作负载。下面以默认名称为例，使用自定义类时替换 `class`。
+
+```bash
+kubectl wait --for=condition=Established --timeout=60s \
+  crd/enterpriseagentgatewayparameters.enterpriseagentgateway.solo.io
+chart=controller/install/helm/agentgateway
+helm upgrade agw "$chart" -n agw-system --wait -f "$AGW_VALUES"
+class=agentgateway
+kubectl get gatewayclass "$class" -o jsonpath='{.spec.parametersRef}'
+kubectl -n agw-system get deployments -l 'app in (rate-limiter,ext-cache)'
+kubectl -n agw-system rollout status "deployment/rate-limiter-$class"
+kubectl -n agw-system rollout status "deployment/ext-cache-$class"
+kubectl get ratelimitconfigs.ratelimit.solo.io -A
+```
+
+仅在 GatewayClass 引用的 [EnterpriseAgentgatewayParameters](contracts/samples/parameters.yaml) 中设置 `spec.sharedExtensions`。保留原代理配置并使用实际命名空间。整个字段省略时默认部署两个预算组件。显式配置时建议同时写明 `ratelimiter.enabled` 和 `extCache.enabled`。受信控制器命名空间中的参数可以设置 `extCache.redis.url` 和 `extCache.auth.secretName` 使用已有 Redis，此时跳过内置缓存的检查。先核对外部 Redis 数据、凭证和连通性，再切换。停用内置缓存会清空旧计数。当前控制器仅管理这里的两个预算组件。
+
+按类迁移时对每个类执行服务检查。保留旧服务直至全部代理完成滚动。若切换至 Helm 共享服务，按[官方切换说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/setup/customize/extensions/change/)在验证流量后人工清理旧资源。控制器不会迁移已有计数或自动接管同名服务。检查预算状态时，`Enforced` 代表已配置，实际执行还要通过带身份的模型请求及 Redis 或 PostgreSQL 用量核对。
+
+### Helm 手动部署
+
 本项目支持 Helm 显式安装共享服务。只在新建演练环境使用以下样例。将完整控制面参数和镜像版本保存在受保护的 values 文件中，保持现有 Secret 引用。旧安装保留原服务及 Redis 连接。内置 ext-cache 只在内存计数，重启会丢失数据，也不允许从外部导出快照。需要可恢复的旧计数时，预先使用支持快照的外部单机 Redis，按供应商流程创建加密快照并在隔离实例验证恢复。不要把 RLS 签名密钥、数据库 URL 或凭据贴到 Issue。
 
 ```bash

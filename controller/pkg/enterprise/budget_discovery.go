@@ -23,6 +23,7 @@ type targetKey struct {
 }
 
 type enforcement struct {
+	rlsUnavailable bool
 	gateways       sets.Set[types.NamespacedName]
 	budgets        sets.Set[types.NamespacedName]
 	blockUnmatched bool

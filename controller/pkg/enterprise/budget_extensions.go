@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 
@@ -29,9 +31,10 @@ type ExtensionController struct {
 	ControllerName string
 	Filter         func(any) bool
 	Templates      *extensions.Templates
+	applied        atomic.Pointer[map[types.UID]int64]
 }
 
-func (c ExtensionController) Start(ctx context.Context) error {
+func (c *ExtensionController) Start(ctx context.Context) error {
 	factory := dynamicinformer.NewDynamicSharedInformerFactory(c.Client, 0)
 	gateways := inventory["traffic.gateway"]
 	read := func(gvr schema.GroupVersionResource) []*object {
@@ -50,6 +53,7 @@ func (c ExtensionController) Start(ctx context.Context) error {
 			active.Insert(value(gw.Object, "spec", "gatewayClassName"))
 		}
 		parameters := read(enterpriseParameters)
+		applied := map[types.UID]int64{}
 		var failures []error
 		for _, class := range classes {
 			if !active.Has(class.GetName()) {
@@ -57,14 +61,45 @@ func (c ExtensionController) Start(ctx context.Context) error {
 			}
 			params, err := classParameters(class, parameters)
 			if err == nil {
-				err = c.reconcileClass(ctx, class, params)
+				var plan extensions.Plan
+				plan, err = c.Templates.Render(class, params)
+				if err == nil {
+					err = c.applyClass(ctx, class, plan)
+					if err == nil && plan.Identity != "" {
+						applied[class.GetUID()] = class.GetGeneration()
+					}
+				}
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("GatewayClass %s: %w", class.GetName(), err))
 			}
 		}
+		c.applied.Store(&applied)
 		return errors.Join(failures...)
 	}, gatewayClasses, gateways, enterpriseParameters)
+}
+
+// A single accepted RateLimitConfig is shared by all RLS replicas. Only
+// report enforcement when every targeted class has a configured service.
+func (c *ExtensionController) markUnavailable(input budgetInputs, index budgetIndex) {
+	applied := c.applied.Load()
+	configured := sets.New[string]()
+	if applied != nil {
+		for _, class := range input.classes {
+			if generation, ok := (*applied)[class.GetUID()]; ok && generation == class.GetGeneration() {
+				configured.Insert(class.GetName())
+			}
+		}
+	}
+	ready := sets.New[types.NamespacedName]()
+	for _, gw := range input.gateways {
+		if configured.Has(value(gw.Object, "spec", "gatewayClassName")) {
+			ready.Insert(identityOf(gw))
+		}
+	}
+	for _, policy := range index.policies {
+		policy.rlsUnavailable = !ready.IsSuperset(policy.gateways)
+	}
 }
 
 func classParameters(class *object, params []*object) (*object, error) {
@@ -84,11 +119,7 @@ func classParameters(class *object, params []*object) (*object, error) {
 
 // Only explicit configuration retires components. A missing Gateway or
 // temporarily inaccessible parameters must not erase Redis counters.
-func (c ExtensionController) reconcileClass(ctx context.Context, class, params *object) error {
-	desired, err := c.Templates.Render(class, params)
-	if err != nil {
-		return err
-	}
+func (c *ExtensionController) applyClass(ctx context.Context, class *object, desired extensions.Plan) error {
 	all, err := c.Templates.Render(class, nil)
 	if err != nil {
 		return err
@@ -216,7 +247,7 @@ func extensionOwned(obj, class *object) bool {
 		labels[extensions.ClassLabel] == extensions.Suffix(class.GetName()) && labels[extensions.ManagedLabel] == "true"
 }
 
-func (c ExtensionController) ensureCredential(ctx context.Context, class *object, secret *core.Secret, identity bool) (string, error) {
+func (c *ExtensionController) ensureCredential(ctx context.Context, class *object, secret *core.Secret, identity bool) (string, error) {
 	cli := c.namespaced(secrets)
 	existing, err := cli.Get(ctx, secret.Name, metav1.GetOptions{})
 	create := apierrors.IsNotFound(err)

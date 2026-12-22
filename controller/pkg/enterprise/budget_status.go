@@ -42,7 +42,14 @@ func (o BudgetStatusController) syncBudgets(ctx context.Context, resources []*ob
 		refs := selected[identityOf(b)]
 		accepted, enforced := budgetConditions(b, len(refs) > 0, missing, keys)
 		if o.RLS && len(refs) > 0 {
-			if err := o.syncRateLimit(ctx, b, expressions, &enforced); err != nil {
+			delivery := o
+			for _, id := range refs {
+				if index.policies[id].rlsUnavailable {
+					delivery.RateLimitDelivery = false
+					break
+				}
+			}
+			if err := delivery.syncRateLimit(ctx, b, expressions, &enforced); err != nil {
 				failures = append(failures, err)
 			}
 		}

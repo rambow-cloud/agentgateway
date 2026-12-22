@@ -23,9 +23,10 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 )
 
-// The controller reads the signing key once. Store only the public CA
+// Keep only public service details
 // and budget UIDs in the shared policy collections.
 type BudgetRLS struct {
+	resolve func(krt.HandlerContext, types.NamespacedName) *BudgetRLS
 	service *api.BudgetEnforcement_RateLimitService
 	sign    func(string) string
 }
@@ -36,7 +37,6 @@ func NewBudgetRLS(namespace string, port uint16, ca, key []byte) *BudgetRLS {
 		sign:    func(uid string) string { return rls.Domain(key, uid) },
 	}
 }
-func (b *BudgetRLS) Sign(uid string) string { return b.sign(uid) }
 
 // Budget discovery can cross namespace boundaries independently of the
 // namespace filter for policy targets. Only send resolved, valid entries.
