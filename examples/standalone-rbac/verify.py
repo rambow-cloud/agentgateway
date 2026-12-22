@@ -516,6 +516,9 @@ ui:
         stage(first_page, 422)
         stage(page(11, 0, 1, "sync-two", full=False))
         write("applySync", organization="a", batch=11)
+        bind("sync-one", "developer")
+        temporary = write("issueKey", user="sync-one", scope=scope("sync-one"), name="sync")
+        assert w.models(temporary["key"]) == ["team/fast"]
         stage(page(12, 0, 2, "sync-two"))
         stage(dict(page(12, 1, 2, "sync-three"), complete=False), 422)
         write("applySync", organization="a", batch=12, status=422)
@@ -523,6 +526,17 @@ ui:
         assert {u["userName"] for u in people if u["active"]} == {"sync-one", "sync-two", "sync-three"}
         stage(page(12, 1, 2, "sync-three"))
         write("applySync", organization="a", batch=12)
+        w.models(temporary["key"], 401)
+        events = request(
+            port, "/api/audit?resource=directorySync&organization=a", **auth("auditor")
+        )["events"]
+        success = next(e for e in events if e["target"] == "12" and e["action"] == "applySync" and e["status"] == 200)
+        assert "Revoked 1 managed keys" in success["summary"]
+        assert any(
+            e["requestId"] == success["requestId"] and e["target"] == "sync-one" and e["summary"] == "Deactivate"
+            for e in events
+        )
+        assert temporary["key"] not in str(events)
         people = request(port, scim+"Users", **service)["Resources"]
         assert {u["userName"] for u in people if u["active"]} == {"sync-two", "sync-three"}
         for u in people:

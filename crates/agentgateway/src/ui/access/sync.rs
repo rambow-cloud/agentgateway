@@ -16,6 +16,7 @@ pub(in crate::ui) struct Page {
 }
 
 pub(super) fn stage(dir: &mut Directory, who: &Principal, page: Page) -> Result<(), ErrorResponse> {
+	require(!who.platform_admin)?;
 	let Page {
 		organization,
 		batch,
@@ -265,6 +266,7 @@ pub(super) fn apply(
 			(e, axum::http::Method::POST)
 		};
 		scim::sync_user(dir, index, &entry, &json!(u), &method)?;
+		audit::sync_subject(organization, &u.user_name, row.action);
 	}
 	dir.sync[job].users.clear();
 	dir.sync[job].last = Some(SyncResult {
@@ -273,5 +275,27 @@ pub(super) fn apply(
 		completed_at: Utc::now().timestamp(),
 	});
 	audit::summary(format!("Applied {changed} changes"));
+	Ok(())
+}
+
+// The Kubernetes directory gateway bounds responses to 8 MiB. Check the
+// complete admin projection before committing either a preview or its results.
+// Reserve room for differences in the authenticated admin's own permissions.
+pub(super) fn check_capacity(
+	dir: &Directory,
+	snap: &config_store::Snapshot,
+	admins: &[String],
+) -> Result<(), ErrorResponse> {
+	let admin = Principal::admin_listener();
+	let projected = admin.view(dir, &snap.resources, snap.generation, true, admins);
+	if serde_json::to_vec(&projected)
+		.map_err(anyhow::Error::from)?
+		.len()
+		> 7 * 1024 * 1024
+	{
+		return Err(conflict(
+			"Directory exceeds the shared UI response limit. Use smaller incremental batches or reduce directory size.",
+		));
+	}
 	Ok(())
 }

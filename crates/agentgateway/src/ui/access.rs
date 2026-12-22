@@ -39,16 +39,7 @@ pub(super) fn authenticate(
 	req: &crate::http::Request,
 ) -> Result<Principal, ErrorResponse> {
 	if req.extensions().get::<AdminListener>().is_some() {
-		return Ok(Principal {
-			subject: None,
-			issued_at: None,
-			platform_admin: true,
-			audit: true,
-			audit_export: true,
-			audit_delete: false,
-			own_logs: false,
-			own_budgets: false,
-		});
+		return Ok(Principal::admin_listener());
 	}
 	// Consume verified claims only. Neither request headers nor the editable
 	// standardAttributes mapping can promote a caller to an administrator.
@@ -121,6 +112,19 @@ pub(super) fn authenticate(
 }
 
 impl Principal {
+	fn admin_listener() -> Self {
+		Principal {
+			subject: None,
+			issued_at: None,
+			platform_admin: true,
+			audit: true,
+			audit_export: true,
+			audit_delete: false,
+			own_logs: false,
+			own_budgets: false,
+		}
+	}
+
 	pub(super) fn check_session(&self, dir: &Directory) -> Result<(), ErrorResponse> {
 		let Some(id) = &self.subject else {
 			return Ok(());
@@ -1384,6 +1388,11 @@ pub(super) async fn update(
 	match change {
 		Change::StageSync { value } => {
 			sync::stage(&mut dir, &who, value)?;
+			sync::check_capacity(
+				&dir,
+				&snap,
+				&app.state.rbac.as_ref().ok_or_else(denied)?.admins,
+			)?;
 			writes.push(directory_write(&dir)?);
 		},
 		Change::ApplySync {
@@ -1392,11 +1401,19 @@ pub(super) async fn update(
 		} => {
 			require(who.platform_admin)?;
 			let admins = &app.state.rbac.as_ref().ok_or_else(denied)?.admins;
+			require(
+				!dir
+					.organizations
+					.iter()
+					.any(|o| o.id == organization && o.provisioner.as_deref().is_some_and(|id| who.is(id))),
+			)?;
 			sync::apply(&mut dir, &organization, batch, admins)?;
 			dir
 				.validate()
 				.map_err(|_| conflict("Resolve the conflicting assignments before retrying."))?;
+			sync::check_capacity(&dir, &snap, admins)?;
 			revoked = orphan_keys(&dir, &snap, &organization);
+			audit::summary(format!("Revoked {} managed keys", revoked.len()));
 			writes.push(directory_write(&dir)?);
 		},
 		Change::IssueKey { scope, name } => {

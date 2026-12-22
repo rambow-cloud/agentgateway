@@ -117,6 +117,19 @@ pub(super) fn resource(action: &str, kind: ConfigResourceKind, id: &str, value: 
 	record(describe(action, kind, id, value), Vec::new());
 }
 
+pub(super) fn sync_subject(organization: &str, id: &str, action: &'static str) {
+	let _ = TARGET.try_with(|v| {
+		v.borrow_mut().additional.push(Target {
+			action: "applySync".into(),
+			resource: "directorySync".into(),
+			organization: safe(organization),
+			target: safe(id),
+			summary: action.into(),
+			..Default::default()
+		});
+	});
+}
+
 pub(super) fn organization_members(
 	old: Option<&crate::rbac::Organization>,
 	next: &crate::rbac::Organization,
