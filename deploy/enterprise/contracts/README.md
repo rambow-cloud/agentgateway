@@ -125,3 +125,16 @@ kubectl -n red patch enterpriseagentgatewaypolicies.enterprise.agentgateway.dev 
 [model-auto.yaml](samples/model-auto.yaml) 演示 [AutoModelRouting](https://docs.solo.io/agentgateway/kubernetes/latest/reference/api/api/#automodelrouting) 的资源结构。安装包中的 EnterpriseAgentgatewayModel 使用 v2026.12.2 完整 CRD。示例引用同一命名空间已有的 internal-fast 和 internal-premium 两个具体模型。按从低成本到高能力的顺序填写 1 至 10 个目标，当前仅支持 `select: Top`。每项都需要 `modelRef`。若显式指定组和类型，两者都要填写。
 
 契约测试会比对 Helm 安装对象的全部字段，并通过 API Server 试提交示例以及两份无效配置。此测试只验证准入。模型是否能解析、预算超限后选择哪个目标，需要另行验证运行时请求。
+
+先安装上述 CRD，再安装或升级控制器。Helm 在 API 发现中检测到该类型后才授予控制器权限并启用监听。先升级代理以支持 Auto，再发布模型。检查 `kubectl -n agentgateway-system get enterpriseagentgatewaymodel adaptive -o yaml`，确认受管监听器的 `ResolvedRefs` 为 True 且代数与资源一致。模型中暂不支持的企业策略及依赖角色绑定的 `ent.has_role` 表达式会阻止路由。角色绑定检查目前接在流量策略上。
+
+从仓库根目录执行以下命令验证控制器翻译及真实代理。后一个测试使用独立的空 PostgreSQL 库、测试 xDS 服务和本地模拟推理端点，环境变量 `AGW_TEST_TENANT_DATABASE_URL` 必须指向可丢弃的库。
+
+```sh
+go test -count=1 ./controller/pkg/agentgateway/translator -run '^TestEnterpriseModel'
+cargo build --locked -p agentgateway-app --features ui,schema
+: "${AGW_TEST_TENANT_DATABASE_URL:?set a disposable PostgreSQL URL}"
+AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controller/pkg/enterprise -run '^TestAutoBudgetProxy$'
+```
+
+每次推理返回 110 tokens。两个 Degrade 和一个 Audit 的阈值均为 100，Block 为 220。Auto 在第二次请求从 premium 降至 standard，直连连续两次保留 gpt-4o-mini。两组的第三次请求均返回 429，上游未收到请求。
