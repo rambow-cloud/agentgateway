@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ type API struct {
 	Operator
 	Identity            *Identity
 	Directory           *pgxpool.Pool
+	Usage               *sql.DB
 	caller              subject
 	browserSession      bool
 	partialGrants       bool

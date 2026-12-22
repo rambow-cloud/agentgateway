@@ -183,3 +183,41 @@ class OIDC(unittest.TestCase):
             self.assertEqual(bool(rules), enabled)
             for rule in rules:
                 self.assertEqual(rule["verbs"], ["list","get","create","update","delete"] if writes else ["list"])
+
+
+class BudgetUsage(unittest.TestCase):
+    def test_clickhouse(self):
+        args = ["-f", HERE / "oidc.yaml"]
+        self.assertNotIn("clickhouse", str(render(*args)))
+        args += ["--set", "ui.features.costManagement=true"]
+        name = "enterprise-agentgateway-ui-clickhouse-connection"
+        docs = render(*args)
+        self.assertEqual(resource(docs, "Secret", name)["stringData"], {
+            "address": "test-clickhouse.default.svc.cluster.local", "port": "9000",
+            "database": "agwe", "username": "default", "password": "password",
+        })
+
+        def template(docs):
+            return resource(docs, "Deployment", "test-ui")["spec"]["template"]
+
+        external = render(*args, "--set", "ui.clickhouse.external.enabled=true,ui.clickhouse.external.address=ch.example,"
+                          "ui.clickhouse.external.tls.ca=pem,ui.backend.clickhouse.password=example-credential")
+        secret = resource(external, "Secret", name)["stringData"]
+        self.assertEqual([secret[k] for k in ("address", "port", "tls", "ca.crt")],
+                         ["ch.example", "9440", "true", "pem"])
+        self.assertNotIn("example-credential", str(template(external)))
+        self.assertNotEqual(template(docs)["metadata"]["annotations"]["checksum/clickhouse"],
+                            template(external)["metadata"]["annotations"]["checksum/clickhouse"])
+        byo = render(*args, "--set", "ui.backend.clickhouse.generateConfig=false,ui.backend.clickhouse.secretRef=analytics")
+        self.assertNotIn(name, str(byo))
+        pod = template(byo)["spec"]
+        self.assertIn({"name": "clickhouse-config", "secret": {"secretName": "analytics"}}, pod["volumes"])
+        self.assertIn({"name": "clickhouse-config", "mountPath": "/etc/clickhouse-config", "readOnly": True},
+                      pod["containers"][0]["volumeMounts"])
+
+    def test_upgrade_from_release_without_clickhouse(self):
+        for enabled in ("false", "true"):
+            docs = render("-f", HERE / "oidc.yaml", "--set",
+                          f"ui.enabled={enabled},ui.features.costManagement=true,"
+                          "ui.clickhouse=null,ui.backend.clickhouse=null")
+            self.assertNotIn("clickhouse", str(docs))

@@ -143,7 +143,7 @@ POLICY=enterpriseagentgatewayrbacpolicies.enterpriseagentgateway.solo.io
 kubectl wait --for=condition=Established "crd/$POLICY"
 sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contracts/samples/admins.yaml |
   kubectl -n "$NS" create -f -
-helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reuse-values --wait \
+helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reset-then-reuse-values --wait \
   --set ui.rbac.mode=fine-grained
 kubectl -n "$NS" wait --for=condition=Accepted "$POLICY/admins"
 kubectl -n "$NS" get "$POLICY/admins" -o json | jq -e '.status.observedGeneration == .metadata.generation'
@@ -171,7 +171,7 @@ kubectl -n "$NS" auth can-i list agentgatewaymodels.agentgateway.dev
 
 ```bash
 AUDIENCE=enterprise.agentgateway.dev
-helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reuse-values \
+helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reset-then-reuse-values \
   --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
   --set ui.enabled=true --set ui.features.costManagement=true \
   --set-string audience="$AUDIENCE" --set-string tlsSecret=access-ui-tls
@@ -299,7 +299,29 @@ kubectl get "$budget" -n "$NS" -o yaml
 
 在开启 `ui.features.costManagement` 的 OIDC 安装中，登录后读取 `GET /api/config/resources/llm.budget?namespace=team-a`。省略 namespace 会读取监听范围内的预算。资源字段 `value.budgets` 只包含可见条目。外层 partial 表示部分命名空间或授权来源不可用，单个资源的 partial 表示仅获部分访问权。两者都不能作为完整清单用于迁移。
 
-按[官方细粒度权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#default-access)，本人或本组匹配的条目默认可读。条目同时指定 user 和 group 时必须同时满足。整份预算还要求对全部条目有读取权限。仅能读部分条目的用户不能看到其他条目、批注、状态或版本。通知地址和请求头可能含凭据，只有完整授权且可由 UI 管理的资源才返回通知配置。当前查询不合成用量数据。
+按[官方细粒度权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#default-access)，本人或本组匹配的条目默认可读。条目同时指定 user 和 group 时必须同时满足。整份预算还要求对全部条目有读取权限。仅能读部分条目的用户不能看到其他条目、批注、状态或版本。通知地址和请求头可能含凭据，只有完整授权且可由 UI 管理的资源才返回通知配置。
+
+### 在 Budgets 中查看执行用量
+
+[官方仪表盘](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/dashboard/#budgets)将执行状态和用量分开。执行状态来自当前代的 Enforced 条件，执行计数仍由网关和 PostgreSQL 管理。在已有的 OIDC 配置上添加以下值，使用外部 ClickHouse 的原生 TLS 端口。
+
+```yaml
+ui:
+  features:
+    costManagement: true
+  backend:
+    clickhouse:
+      generateConfig: false
+      secretRef: analytics
+      maxOpenConns: 32
+      maxIdleConns: 16
+```
+
+在 UI 所在命名空间预建 analytics Secret，键为 address（主机名）、port（例如 9440）、database、username、password 和 tls（字符串 "true"）。私有 CA 可增加 ca.crt（PEM）。账户只需目标库的 otel_logs_json 表的 SELECT 权限。外部 Secret 轮换后重启 UI Deployment。若使用图表生成的 Secret，设置 generateConfig 为 true，清空 secretRef，配置 ui.backend.clickhouse 下的 database、username、password，以及 ui.clickhouse.external 下的 enabled、address、port、tls.enabled 和可选 tls.ca。不要在生产中使用默认凭据。
+
+此图表不安装 ClickHouse、采集器或迁移表。请在网关上启用 OTLP 访问日志，将其送到可信的 OpenTelemetry Collector。确保导出至 otel_logs_json 的 Timestamp 为 DateTime64(9)，ResourceAttributes 和 LogAttributes 为 JSON 或 Map(String,String)。采集端须覆盖资源属性 cluster_name 为 ui.cluster 的值，只接收本集群受信网关的日志，保留日志属性 agw.ai.budgets.charges。该属性是本项目内部的结算记录格式，官方没有公开日志关联协议。避免采样，并保证日志保留期覆盖最长预算周期。采集延迟、丢失或保留期过短会使显示值偏低，不影响网关执行。
+
+只有完整可读、已执行的预算才按当前窗口查询。按结算事件去重，通配主体展示单个主体的最高用量和已观测的主体数，避免合并独立限额。此聚合规则为本项目选择。entryUsage 在配置外返回，observed 表示条目最近一笔结算的毫秒时间戳。无记录或无权时不推测用量，查询失败只返回 usageUnavailable 标记。用量缺失时先检查采集端集群名、表结构和日志属性。
 
 ### 写入原生预算
 
