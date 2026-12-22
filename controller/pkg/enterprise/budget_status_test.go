@@ -1,0 +1,117 @@
+package enterprise
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
+)
+
+func TestPostgresBudgetStatus(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := contractCluster(t)
+	op := Operator{Client: client, Namespace: systemNS}
+	in := discoveryFixture(t)
+	_, err := client.Resource(gatewayClasses).Create(ctx, in.classes[0], metav1.CreateOptions{})
+	check(t, err)
+	_, err = op.namespaced(inventory["traffic.gateway"]).Create(ctx, in.gateways[0], metav1.CreateOptions{})
+	check(t, err)
+	b, err := op.namespaced(enterpriseBudgets).Create(ctx, in.budgets[0], metav1.CreateOptions{})
+	check(t, err)
+	other := in.budgets[1]
+	entry := objects(other.Object["spec"].(fields), "budgets")[0]
+	entry["name"] = "confidential"
+	entry["subject"] = fields{"secret-dimension": "private"}
+	entry["window"] = fields{"unit": "Month", "alignment": "Calendar", "timeZone": "America/Nowhere"}
+	remote := client.Resource(enterpriseBudgets).Namespace("team-a")
+	_, err = remote.Create(ctx, other, metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	done := make(chan error, 1)
+	go func() {
+		done <- (PostgresBudgetStatus{Operator: op, Filter: func(item any) bool { return item.(*object).GetNamespace() == systemNS }}).Start(ctx)
+	}()
+	condition := func(ns, kind, reason string) *object {
+		t.Helper()
+		var o *object
+		require.Eventually(t, func() bool {
+			o, err = client.Resource(enterpriseBudgets).Namespace(ns).Get(ctx, b.GetName(), metav1.GetOptions{})
+			if err != nil {
+				return false
+			}
+			s, err := statusOf(o)
+			c := meta.FindStatusCondition(s.Conditions, kind)
+			return err == nil && c != nil && c.Reason == reason && c.ObservedGeneration == o.GetGeneration()
+		}, 10*time.Second, 50*time.Millisecond, "%s %s %s", ns, kind, reason)
+		return o
+	}
+	before := condition(systemNS, "Enforced", "NotReferenced")
+	stale := metav1.Condition{Type: "Accepted", Status: "True", Reason: "Valid", Message: "Stale"}
+	require.True(t, apierrors.IsConflict(op.updateBudgetStatus(ctx, b, stale, metav1.Condition{Type: "Enforced", Status: "False", Reason: "Stale", Message: "Stale"})))
+	p := in.policies[0]
+	spec := p.Object["spec"].(fields)
+	spec["targetRefs"] = []any{fields{"kind": "Gateway", "name": "proxy", "group": gatewayGroup}}
+	spec["traffic"].(fields)["entBudgetEnforcement"] = fields{"discovery": fields{"namespaces": fields{"from": "All"}}}
+	policies := op.namespaced(enterprisePolicies)
+	_, err = policies.Create(ctx, p, metav1.CreateOptions{})
+	check(t, err)
+	condition(systemNS, "Enforced", "DimensionsConfigNotFound")
+	config := op.namespaced(configMaps)
+	cm, err := config.Create(ctx, &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: "invalid"}}}, metav1.CreateOptions{})
+	check(t, err)
+	condition(systemNS, "Enforced", "DimensionsConfigInvalid")
+	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: virtualKey, expression: 'request.host'}]"}
+	_, err = config.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	after := condition(systemNS, "Enforced", "Enforced")
+	prev, _ := statusOf(before)
+	next, _ := statusOf(after)
+	require.Equal(t, metav1.ConditionTrue, meta.FindStatusCondition(next.Conditions, "Enforced").Status)
+	require.Equal(t, meta.FindStatusCondition(prev.Conditions, "Accepted"), meta.FindStatusCondition(next.Conditions, "Accepted"))
+	current := condition("team-a", "Enforced", "EnforcementUnavailable")
+	remoteStatus, _ := statusOf(current)
+	require.Contains(t, meta.FindStatusCondition(remoteStatus.Conditions, "Enforced").Message, "secret-dimension")
+	require.Contains(t, meta.FindStatusCondition(remoteStatus.Conditions, "Accepted").Message, "America/Nowhere")
+	condition("team-a", "Accepted", "PartiallyValid")
+	policyReason := func(reason string) {
+		var message string
+		t.Helper()
+		require.Eventually(t, func() bool {
+			policy, err := policies.Get(ctx, p.GetName(), metav1.GetOptions{})
+			if err != nil {
+				return false
+			}
+			s, _ := policy.Object["status"].(fields)
+			for _, a := range objects(s, "ancestors") {
+				for _, c := range objects(a, "conditions") {
+					if c["type"] == "Accepted" && c["reason"] == reason {
+						message = value(c, "message")
+						return true
+					}
+				}
+			}
+			return false
+		}, 10*time.Second, 50*time.Millisecond)
+		require.NotContains(t, message, "confidential")
+		require.NotContains(t, message, "secret-dimension")
+	}
+	policyReason("PartiallyValid")
+	e := objects(current.Object["spec"].(fields), "budgets")[0]
+	e["subject"] = fields{"virtualKey": "v"}
+	e["window"].(fields)["timeZone"] = "America/Los_Angeles"
+	_, err = remote.Update(ctx, current, metav1.UpdateOptions{})
+	check(t, err)
+	condition("team-a", "Accepted", "Valid")
+	condition("team-a", "Enforced", "Enforced")
+	policyReason("Valid")
+	check(t, policies.Delete(ctx, p.GetName(), metav1.DeleteOptions{}))
+	condition("team-a", "Enforced", "NotReferenced")
+	cancel()
+	require.NoError(t, <-done)
+}

@@ -26,12 +26,14 @@ type enforcement struct {
 	gateways       sets.Set[types.NamespacedName]
 	budgets        sets.Set[types.NamespacedName]
 	blockUnmatched bool
+	warning        string
 	problems       []string
 }
 
 // A complete informer snapshot. Policy targets are namespace-local, whereas
 // the budget namespace selector is evaluated against the whole cluster.
 type budgetInputs struct {
+	controllerName                                           string
 	namespaces, classes, gateways, routes, policies, budgets []*object
 }
 
@@ -48,10 +50,10 @@ func budgetNamespaces(ns string, config fields, namespaces []*object) (sets.Set[
 	return budgetdiscovery.Namespaces(ns, config, namespaces)
 }
 
-func managedGateways(classes, gateways []*object) map[types.NamespacedName]*object {
+func managedGateways(controller string, classes, gateways []*object) map[types.NamespacedName]*object {
 	owned := sets.New[string]()
 	for _, class := range classes {
-		if class.GetDeletionTimestamp() == nil && value(class.Object, "spec", "controllerName") == gatewayController {
+		if class.GetDeletionTimestamp() == nil && value(class.Object, "spec", "controllerName") == controller {
 			owned.Insert(class.GetName())
 		}
 	}
@@ -79,7 +81,7 @@ func sectionExists(target *object, ref fields) bool {
 	})
 }
 
-func routeGateways(route *object, owned map[types.NamespacedName]*object) sets.Set[types.NamespacedName] {
+func routeGateways(controller string, route *object, owned map[types.NamespacedName]*object) sets.Set[types.NamespacedName] {
 	result := sets.New[types.NamespacedName]()
 	spec, _ := route.Object["spec"].(fields)
 	status, _ := route.Object["status"].(fields)
@@ -92,7 +94,7 @@ func routeGateways(route *object, owned map[types.NamespacedName]*object) sets.S
 		if gw == nil || !sectionExists(gw, ref) {
 			continue
 		}
-		details := parentDetails(route, status, ref, parent.Namespace, "Gateway")
+		details := controllerParentDetails(route, status, ref, parent.Namespace, "Gateway", controller)
 		conditions, _ := details["conditions"].(fields)
 		if conditions["Accepted"] == "True" {
 			result.Insert(parent)
@@ -105,7 +107,8 @@ func routeGateways(route *object, owned map[types.NamespacedName]*object) sets.S
 // Deleting one of several policies on a target keeps the rest intact.
 func (in budgetInputs) build() budgetIndex {
 	result := budgetIndex{map[targetKey]sets.Set[types.NamespacedName]{}, map[types.NamespacedName]*enforcement{}}
-	owned := managedGateways(in.classes, in.gateways)
+	controller := cmp.Or(in.controllerName, gatewayController)
+	owned := managedGateways(controller, in.classes, in.gateways)
 	for _, policy := range in.policies {
 		config, found, err := unstructured.NestedMap(policy.Object, "spec", "traffic", "entBudgetEnforcement")
 		if policy.GetDeletionTimestamp() != nil || !found || err != nil {
@@ -151,7 +154,7 @@ func (in budgetInputs) build() budgetIndex {
 					}
 					entry.gateways.Insert(identityOf(target))
 				} else {
-					parents := routeGateways(target, owned)
+					parents := routeGateways(controller, target, owned)
 					if parents.Len() == 0 {
 						continue
 					}

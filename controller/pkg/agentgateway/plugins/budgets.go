@@ -106,36 +106,21 @@ func budgetKeys(cm *core.ConfigMap) sets.Set[string] {
 	if cm == nil || cm.DeletionTimestamp != nil {
 		return nil
 	}
-	cfg, err := dimensions.Parse(cm.Data[dimensions.Key])
-	if err != nil {
-		return nil
-	}
-	keys := sets.New("model", "provider", "requestedModel")
-	for _, d := range slices.Concat(cfg.Hierarchy, cfg.Attributes) {
-		keys.Insert(d.ID)
-	}
-	return keys
+	return budgets.Keys(cm.Data[dimensions.Key])
 }
 
-// A single unknown dimension invalidates the entire budget, not its siblings
-// discovered by the same policy. Input types and limits are validated by the CRD.
 func budgetEntries(b *nativeObject, keys sets.Set[string]) []*api.BudgetEnforcement_Entry {
 	if b.GetDeletionTimestamp() != nil {
 		return nil
 	}
-	items, _, _ := unstructured.NestedSlice(b.Object, "spec", "budgets")
+	items, err := budgets.Entries(b, keys)
+	if err != nil {
+		return nil
+	}
 	var out []*api.BudgetEnforcement_Entry
 	for _, raw := range items {
 		item, _ := raw.(map[string]any)
-		subject, _, err := unstructured.NestedStringMap(item, "subject")
-		if err != nil {
-			return nil
-		}
-		for key := range subject {
-			if !keys.Has(key) {
-				return nil
-			}
-		}
+		subject, _, _ := unstructured.NestedStringMap(item, "subject")
 		str := func(path ...string) string { v, _, _ := unstructured.NestedString(item, path...); return v }
 		amount, _, _ := unstructured.NestedInt64(item, "limit", "amount")
 		entry := &api.BudgetEnforcement_Entry{
