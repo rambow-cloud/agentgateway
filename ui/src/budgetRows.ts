@@ -43,6 +43,7 @@ export interface BudgetMetadata {
 	budgetStatus?: BudgetStatus;
 }
 export interface BudgetRow extends BudgetMetadata {
+	uid?: string;
 	kind: 'llm.budget';
 	id: string;
 	namespace?: string;
@@ -54,6 +55,42 @@ export type BudgetFilter = 'all' | 'within' | 'exceeded';
 
 export function entries(row: BudgetRow) {
 	return 'budgets' in row.value ? row.value.budgets : [row.value];
+}
+
+// Expand a wire number such as 1e-9 or 25.0 without rounding through a double.
+export function decimalAmount(text: string) {
+	const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+	if (!match) return text;
+	const [, integer, fraction = '', exponent = '0'] = match;
+	const point = integer.length + Number(exponent);
+	if (Math.abs(point) > 100) return text;
+	const digits = integer + fraction;
+	const whole =
+		point <= 0
+			? '0'
+			: digits
+					.padEnd(point, '0')
+					.slice(0, point)
+					.replace(/^0+(?=\d)/, '');
+	const rest = ('0'.repeat(Math.max(-point, 0)) + digits.slice(Math.max(0, point))).replace(
+		/0+$/,
+		''
+	);
+	return rest ? `${whole}.${rest}` : whole;
+}
+
+export function stillEditable(original: BudgetRow, rows: BudgetRow[]) {
+	return rows.some(
+		row =>
+			row.id === original.id &&
+			row.cluster === original.cluster &&
+			row.namespace === original.namespace &&
+			row.source === original.source &&
+			row.uid === original.uid &&
+			!!row.resourceVersion &&
+			!row.partial &&
+			(row.source !== 'managed' || row.editable)
+	);
 }
 
 // The file may have changed since the last successful gateway reload.

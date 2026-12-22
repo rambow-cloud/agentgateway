@@ -29,8 +29,7 @@ const periods: Option[] = [
 	{ value: 'Month', label: 'Monthly (30 days)' },
 	{ value: 'Year', label: 'Yearly (365 days)' },
 	{ value: 'CalendarMonth', label: 'Calendar month' },
-	{ value: 'CalendarYear', label: 'Calendar year' },
-	{ value: '', label: 'Never' }
+	{ value: 'CalendarYear', label: 'Calendar year' }
 ];
 const labels: Record<string, string> = {
 	user: 'User',
@@ -49,7 +48,7 @@ function SubjectFields({
 }: {
 	entry: DraftEntry;
 	managed: boolean;
-	dimensions: Option[];
+	dimensions?: Option[];
 	change: (next: Partial<DraftEntry>) => void;
 }) {
 	const pairs = entry.pairs;
@@ -69,16 +68,25 @@ function SubjectFields({
 			{pairs.map(([key, value], i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: Controlled pairs have no identity until a dimension is chosen.
 				<div className="budget-fields" key={i}>
-					<Select
-						aria-label="Dimension"
-						placeholder="Dimension"
-						value={key || undefined}
-						options={dimensions.map(o => ({
-							...o,
-							disabled: o.value !== key && pairs.some(([other]) => other === o.value)
-						}))}
-						onChange={k => update(i, [k, ''])}
-					/>
+					{dimensions ? (
+						<Select
+							aria-label="Dimension"
+							placeholder="Dimension"
+							value={key || undefined}
+							options={dimensions.map(o => ({
+								...o,
+								disabled: o.value !== key && pairs.some(([other]) => other === o.value)
+							}))}
+							onChange={k => update(i, [k, ''])}
+						/>
+					) : (
+						<Input
+							aria-label="Dimension"
+							placeholder="Dimension ID"
+							value={key}
+							onChange={e => update(i, [e.target.value, value])}
+						/>
+					)}
 					<Select
 						aria-label="Subject value type"
 						value={value === '*' ? 'wildcard' : 'custom'}
@@ -104,7 +112,9 @@ function SubjectFields({
 			<Button
 				className="add-pair"
 				icon={<Plus size={14} />}
-				disabled={pairs.length >= dimensions.length || (managed && pairs.length >= 16)}
+				disabled={
+					(dimensions && pairs.length >= dimensions.length) || (managed && pairs.length >= 16)
+				}
 				onClick={() => change({ pairs: [...pairs, ['', '']] })}
 			>
 				{managed ? 'Add subject pair' : 'Add matcher'}
@@ -122,7 +132,7 @@ function EntryFields({
 }: {
 	entry: DraftEntry;
 	managed: boolean;
-	dimensions: Option[];
+	dimensions?: Option[];
 	editing: boolean;
 	change: (next: Partial<DraftEntry>) => void;
 }) {
@@ -194,17 +204,9 @@ function EntryFields({
 										DraftEntry['window']
 									>['unit'];
 									change({
-										window: value
-											? {
-													unit,
-													...(value.startsWith('Calendar')
-														? {
-																alignment: 'Calendar' as const,
-																timeZone: window?.timeZone ?? 'UTC'
-															}
-														: {})
-												}
-											: undefined
+										window: value.startsWith('Calendar')
+											? { unit, alignment: 'Calendar', timeZone: window?.timeZone ?? 'UTC' }
+											: { unit }
 									});
 								}}
 							/>
@@ -350,7 +352,9 @@ export function BudgetEditor({
 	);
 	for (const d of [...(configured?.hierarchy ?? []), ...(configured?.attributes ?? [])])
 		dims.set(d.id, d.displayName || (Object.hasOwn(labels, d.id) ? labels[d.id] : d.id));
-	const dimensions = Array.from(dims, ([value, label]) => ({ value, label }));
+	const dimensions = canReadDimensions
+		? Array.from(dims, ([value, label]) => ({ value, label }))
+		: undefined;
 	const client = useQueryClient();
 	const save = useMutation({
 		mutationFn: async () => {
@@ -435,7 +439,7 @@ export function BudgetEditor({
 	const covered =
 		!managed || !!row || options.namespaces.some(o => o.name === draft.namespace && o.covered);
 	const submit = (diff = false) => {
-		const problem = validateDraft(draft, managed, new Set(dims.keys()));
+		const problem = validateDraft(draft, managed, dimensions ? new Set(dims.keys()) : undefined);
 		if (problem) {
 			setIssue(problem);
 			setActive(problem.index ?? 0);

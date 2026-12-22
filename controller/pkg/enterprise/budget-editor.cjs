@@ -43,6 +43,35 @@ async function test(browser, mode, url) {
 		await expect(
 			page.getByRole("textbox", { name: "Search budgets" }),
 		).toBeVisible();
+		if (mode === "finops") {
+			await button("Create Budget").click();
+			await input("Budget Name").fill("scoped");
+			await input("Entry Name").fill("scoped-default");
+			await input("Limit amount").fill("25");
+			await button("Add subject pair").click();
+			await input("Dimension").fill("virtualKey");
+			await input("Subject value").fill("*");
+			await button("Create Budget").click();
+			await button("Edit scoped").click();
+			await expect(input("Dimension")).toHaveValue("virtualKey");
+			await input("Limit amount").fill("26");
+			await button("Save changes").click();
+			await expect(row("scoped")).toContainText("$26");
+			await button("Edit scoped").click();
+			await expect(input("Limit amount")).toHaveValue("26");
+			await snap("fine");
+			// Substitute the real scoped response for an identity without the grant on the next poll.
+			const path = "/api/config/resources/llm.budget";
+			await page.route("**" + path, async (route) =>
+				route.fulfill({
+					response: await page.request.get(process.argv[5] + path),
+				}),
+			);
+			await expect(input("Limit amount")).toHaveCount(0, { timeout: 16000 });
+			await expect(page.getByText("No budgets visible")).toBeVisible();
+			await snap("revoked");
+			return;
+		}
 		if (mode === "restricted") {
 			await expect(button("Create Budget")).toHaveCount(0);
 			await expect(row("global")).toContainText("Read-only");
@@ -201,6 +230,7 @@ async function run() {
 			await test(browser, "standalone", process.env.AGW_STANDALONE_URL);
 		await test(browser, "kubernetes", process.argv[2] + "/ui/");
 		await test(browser, "restricted", process.argv[3] + "/ui/");
+		await test(browser, "finops", process.argv[4] + "/ui/");
 	} finally {
 		await browser.close();
 	}

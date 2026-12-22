@@ -29,7 +29,15 @@ func TestBudgetEditorBrowser(t *testing.T) {
 	_, err = policies.UpdateStatus(ctx, attachmentStatus(p, inWithPolicy(in, p)), metav1.UpdateOptions{})
 	check(t, err)
 	origin := func(role string) string { return bearerUI(t, api, issuer.sign(fields{"Groups": []string{role}})) }
-	out, err := exec.CommandContext(ctx, "node", "budget-editor.cjs", origin("writers"), origin("readers")).CombinedOutput()
+	_, err = api.namespaced(managementPolicies).Create(ctx, contractSample(t, "finops"), metav1.CreateOptions{})
+	check(t, err)
+	check(t, api.reconcileGrants(ctx))
+	fine := *id
+	fine.fine = true
+	scoped := api
+	scoped.Identity = &fine
+	role := func(name string) string { return bearerUI(t, scoped, issuer.sign(fields{"Groups": []string{name}})) }
+	out, err := exec.CommandContext(ctx, "node", "budget-editor.cjs", origin("writers"), origin("readers"), role("finops"), role("none")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v %s", err, out)
 	}

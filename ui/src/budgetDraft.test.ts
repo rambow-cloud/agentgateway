@@ -72,14 +72,18 @@ test('native limits, unique names and subjects fail on the affected row', () => 
 	}
 	entry.pairs = [['user', '<missing>']];
 	assert.equal(check()?.index, 1);
-	entry.pairs = [];
+	entry.pairs = [['user', '*']];
 	for (const amount of ['0', '-1', '1.2', '18446744073710', '1e4', 'NaN']) {
 		entry.limit = { amount, unit: 'USD' };
 		assert.equal(check()?.index, 1);
 	}
 	entry.limit = { unit: 'Tokens', amount: '4294967296' };
 	assert.equal(check()?.index, 1);
-	draft.items = Array.from({ length: 64 }, (_, i) => ({ ...global().items[0], name: `e${i}` }));
+	draft.items = Array.from({ length: 64 }, (_, i) => ({
+		...global().items[0],
+		name: `e${i}`,
+		pairs: [['user', String(i)]]
+	}));
 	assert.equal(check(), undefined);
 	draft.items.push(global().items[0]);
 	assert.ok(check());
@@ -98,4 +102,34 @@ test('standalone preserves integer and decimal literals and never-reset windows'
 		assert.ok(body.includes(`"amount":${amount}`));
 		assert.equal(JSON.parse(body).resources[0].value.window, undefined);
 	}
+});
+
+test('native CEL restrictions apply regardless of subject order or implicit fixed alignment', () => {
+	const draft = global();
+	const first = draft.items[0];
+	first.pairs = [
+		['user', 'a'],
+		['virtualKey', 'b']
+	];
+	const other = { ...first, name: 'other', pairs: first.pairs.slice().reverse() };
+	draft.items.push(other);
+	other.window = { unit: 'Month', alignment: 'Fixed' };
+	assert.match(validateDraft(draft, true, dimensions)?.message ?? '', /subject, unit and window/);
+	other.window = { unit: 'Month', alignment: 'Calendar', timeZone: 'UTC' };
+	assert.equal(validateDraft(draft, true, dimensions), undefined);
+	other.window = undefined;
+	assert.equal(validateDraft(draft, true, dimensions)?.index, 1);
+	for (const key of ['model', 'provider']) {
+		first.pairs = [[key, 'x']];
+		first.onBudgetExceeded = 'Degrade';
+		assert.match(validateDraft(draft, true, new Set([key]))?.message ?? '', /Degrade/);
+	}
+});
+test('fine grained managers can retain keys without access to dimension expressions', () => {
+	const draft = global();
+	draft.items[0].pairs = [['virtualKey', '*']];
+	assert.equal(validateDraft(draft, true), undefined);
+	assert.equal(validateDraft(draft, true, new Set())?.index, 0);
+	draft.items[0].pairs = [['', '*']];
+	assert.equal(validateDraft(draft, true)?.index, 0);
 });

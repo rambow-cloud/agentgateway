@@ -10,7 +10,7 @@ import {
 	TriangleAlert,
 	Wallet
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { getBudgetNamespaces } from '@/api/budgetsApi';
 import {
@@ -21,7 +21,8 @@ import {
 	budgetState,
 	entries,
 	filterBudgets,
-	scope
+	scope,
+	stillEditable
 } from '@/budgetRows';
 import { type BudgetAction, BudgetEditor } from '@/components/BudgetEditor';
 import { StatusBanner } from '@/components/Primitives';
@@ -113,6 +114,11 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 	const [filter, setFilter] = useState<BudgetFilter>('all');
 	const [search, setSearch] = useState('');
 	const query = useConfigResourcesByKind('llm.budget', { watch: true });
+	// Keep the original version during polling but discard drafts after revocation.
+	const revoked = action?.row && !stillEditable(action.row, query.data?.resources ?? []);
+	useEffect(() => {
+		if (revoked) setAction(undefined);
+	}, [revoked]);
 	if (query.forbidden)
 		return (
 			<StatusBanner state="info" title="Access unavailable">
@@ -143,7 +149,7 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 	const options = namespaces.data;
 	const create = writable && (!managed || (!!options?.namespaces.length && !namespaces.isError));
 	const editor =
-		action && (!managed || options) ? (
+		action && !revoked && (!managed || options) ? (
 			<BudgetEditor
 				{...{ action, options, accessKey }}
 				canReadDimensions={!!features?.dimensions}
@@ -282,6 +288,7 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 						title: 'Actions',
 						hidden: !writable,
 						render: (_, row) =>
+							!row.partial &&
 							row.resourceVersion &&
 							(!managed || (row.editable && options?.cluster === row.cluster)) ? (
 								<div style={{ display: 'flex' }}>

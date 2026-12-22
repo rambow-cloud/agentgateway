@@ -44,7 +44,7 @@ const invalidSubject = (s: string) => s === '<missing>' || /[|^`]/.test(s);
 export function validateDraft(
 	draft: Draft,
 	managed: boolean,
-	dimensions: Set<string>
+	dimensions?: Set<string>
 ): Problem | undefined {
 	const { name, items } = draft;
 	if (
@@ -57,6 +57,7 @@ export function validateDraft(
 	if (!items.length || items.length > (managed ? 64 : 1))
 		return { message: 'Invalid number of budget entries.' };
 	const names = new Set<string>();
+	const scopes = new Set<string>();
 	for (const [index, item] of items.entries()) {
 		const problem = (message: string) => ({ message, index });
 		if (!item.name.trim() || (managed && !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,252}$/.test(item.name)))
@@ -70,7 +71,8 @@ export function validateDraft(
 		if (managed && item.pairs.length > 16) return problem('Use up to 16 subject pairs.');
 		const keys = new Set<string>();
 		for (const [key, value] of item.pairs) {
-			if (!dimensions.has(key)) return problem('Select a configured dimension.');
+			if (!key.trim() || key !== key.trim() || (dimensions && !dimensions.has(key)))
+				return problem('Select a configured dimension.');
 			if (keys.has(key)) return problem('Use each dimension only once per entry.');
 			keys.add(key);
 			if (
@@ -85,6 +87,32 @@ export function validateDraft(
 					? 'Enter a positive USD amount with up to nine decimal places within the supported range.'
 					: 'Enter a positive whole amount within the supported range.'
 			);
+		if (managed) {
+			const window = item.window;
+			if (!window?.unit) return problem('Select a reset window.');
+			if (
+				window.timeZone !== undefined &&
+				(window.timeZone.length > 64 ||
+					!/^(UTC|[A-Za-z_]+\/[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+)?)$/.test(window.timeZone))
+			)
+				return problem('Enter a time zone such as UTC or Europe/Paris.');
+			if (item.onBudgetExceeded === 'Degrade' && (keys.has('model') || keys.has('provider')))
+				return problem(
+					'Degrade runs before routing. Use requestedModel instead of model or provider.'
+				);
+			// CRD equality ignores pair order, defaults alignment to Fixed and excludes timeZone.
+			const scope = JSON.stringify([
+				item.limit.unit,
+				window.unit,
+				window.alignment ?? 'Fixed',
+				[...item.pairs].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			]);
+			if (scopes.has(scope))
+				return problem(
+					'A budget with this subject, unit and window already exists in this resource.'
+				);
+			scopes.add(scope);
+		}
 		if (!managed && item.window && !item.window.rolling?.trim())
 			return problem('Enter a rolling window or clear it to never reset.');
 	}

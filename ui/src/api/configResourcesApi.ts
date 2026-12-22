@@ -1,6 +1,11 @@
 import { requestJson, requestText } from '@/api/base';
 import { requestConfigWrite } from '@/api/configApi';
-import { type BudgetEntry, type BudgetMetadata, validateBudgetRows } from '@/budgetRows';
+import {
+	type BudgetEntry,
+	type BudgetMetadata,
+	decimalAmount,
+	validateBudgetRows
+} from '@/budgetRows';
 import type { LocalAttachedRoute, LocalAttachedTCPRoute, LocalUIConfig } from '@/gateway-config';
 import type {
 	LlmConfig,
@@ -124,7 +129,7 @@ export function listConfigResourcesByKind<K extends ConfigResourceKind>(kind: K)
 				text,
 				(key: string, value: unknown, context?: { source: string }) =>
 					key === 'amount' && typeof value === 'number'
-						? (context?.source ?? (Number.isSafeInteger(value) ? String(value) : '—'))
+						? decimalAmount(context?.source ?? (Number.isSafeInteger(value) ? String(value) : '—'))
 						: value
 			);
 			validateBudgetRows(data.resources);
