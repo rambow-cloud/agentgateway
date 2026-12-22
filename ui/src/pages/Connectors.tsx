@@ -11,7 +11,12 @@ import '@/pages/Connectors.css';
 type Grant = {
 	status: string;
 	last_used_at?: string;
-	expiry?: { reauthorize_by?: string };
+	expiry?: {
+		reauthorize_by?: string | null;
+		grant?: { expires_at?: string; idle_deadline?: string };
+		access_token?: { expires_at?: string };
+		refresh_token?: { present?: boolean; expires_at?: string };
+	};
 };
 type Target = {
 	audience: string;
@@ -20,14 +25,66 @@ type Target = {
 	grant: Grant;
 };
 
+function timestamp(value: unknown) {
+	return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
+}
+
+function date(value: unknown) {
+	const t = timestamp(value);
+	return t === null
+		? 'Unknown'
+		: new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function limits(expiry: Grant['expiry']) {
+	return [expiry?.grant?.expires_at, expiry?.grant?.idle_deadline]
+		.map(timestamp)
+		.filter(t => t !== null);
+}
+
+function GrantDetails({ expiry }: Pick<Grant, 'expiry'>) {
+	const deadlines = limits(expiry);
+	const refresh = expiry?.refresh_token;
+	return (
+		<>
+			<dt>Reconnect by</dt>
+			<dd>
+				{expiry?.reauthorize_by
+					? date(expiry.reauthorize_by)
+					: deadlines.length
+						? `Provider gave no expiry. No later than ${date(new Date(Math.min(...deadlines)).toISOString())}`
+						: 'Unknown'}
+			</dd>
+			<dt>Grant lifetime</dt>
+			<dd>
+				Ends {date(expiry?.grant?.expires_at)}; ends if unused by{' '}
+				{date(expiry?.grant?.idle_deadline)}
+			</dd>
+			<dt>Access token</dt>
+			<dd>
+				{expiry?.access_token?.expires_at
+					? `Expires ${date(expiry.access_token.expires_at)}`
+					: 'Expiry unknown'}
+			</dd>
+			<dt>Refresh token</dt>
+			<dd>
+				{refresh?.present === false
+					? 'Not present'
+					: refresh?.expires_at
+						? `Expires ${date(refresh.expires_at)}`
+						: refresh?.present === true
+							? 'Present, expiry unknown'
+							: 'Unknown'}
+			</dd>
+		</>
+	);
+}
+
 function status(grant: Grant) {
 	switch (grant.status) {
 		case 'authorized': {
 			const until = grant.expiry?.reauthorize_by;
-			if (!until) return 'Authorized, expiry unknown';
-			const time = Date.parse(until);
-			if (!Number.isFinite(time)) return 'Status unavailable';
-			return time > Date.now() ? `Authorized until ${new Date(time).toLocaleString()}` : 'Expired';
+			return until ? `Authorized until ${date(until)}` : 'Authorized, expiry unknown';
 		}
 		case 'unauthorized':
 			return 'Not authorized';
@@ -35,6 +92,10 @@ function status(grant: Grant) {
 			return 'Expired';
 		case 'failed':
 			return 'Failed';
+		case 'stale':
+			return 'Needs re-authorization';
+		case 'unreadable':
+			return 'Unavailable: encryption key removed';
 		default:
 			return 'Status unavailable';
 	}
@@ -57,33 +118,54 @@ async function load(signal: AbortSignal) {
 	const [targets, grants] = await Promise.all([read('targets'), read('grants')]);
 	const fields = (values: unknown[]) =>
 		values.every(value => typeof value === 'string' && value.length > 0);
-	if (
-		!targets.every(
-			t =>
-				fields([
-					t?.audience,
-					t?.connector?.displayName,
-					t?.target?.namespace,
-					t?.target?.name,
-					t?.target?.kind,
-					t?.target?.section,
-					t?.grant?.status
-				]) &&
-				(t.grant.last_used_at == null || typeof t.grant.last_used_at === 'string') &&
-				(t.grant.expiry?.reauthorize_by == null ||
-					typeof t.grant.expiry.reauthorize_by === 'string')
-		) ||
-		!grants.every(g => fields([g?.status, g?.target?.section])) ||
-		new Set(targets.map(t => t.audience)).size !== targets.length
-	)
-		throw new Error('Invalid connector response');
-	const rows: Target[] = targets.filter(t => t.grant.status !== 'orphaned');
+	const byAudience = new Map<string, Grant>();
+	const removed: string[] = [];
+	for (const g of grants) {
+		if (!fields([g?.status, g?.audience, g?.target?.section]) || byAudience.has(g.audience))
+			throw new Error('Invalid grant');
+		byAudience.set(g.audience, g);
+		if (g.status === 'orphaned') removed.push(g.target.section);
+	}
+	const seen = new Set<string>();
+	const rows: Target[] = [];
+	for (const t of targets) {
+		if (
+			!fields([
+				t?.audience,
+				t?.connector?.displayName,
+				t?.target?.namespace,
+				t?.target?.name,
+				t?.target?.kind,
+				t?.target?.section,
+				t?.grant?.status
+			]) ||
+			seen.has(t.audience)
+		)
+			throw new Error('Invalid target');
+		seen.add(t.audience);
+		const detail = byAudience.get(t.audience);
+		const grant: Grant = { ...t.grant, ...detail };
+		if (grant.status === 'orphaned') continue;
+		if (grant.status === 'revoked') grant.status = 'unauthorized';
+		// Two snapshots can straddle revocation. Only show verified authorizations.
+		if (grant.status === 'authorized') {
+			const until = grant.expiry?.reauthorize_by;
+			if (
+				!detail ||
+				t.grant.status !== 'authorized' ||
+				(until != null && timestamp(until) === null)
+			)
+				grant.status = 'unknown';
+			else if ([...limits(grant.expiry), timestamp(until)].some(t => t !== null && t <= Date.now()))
+				grant.status = 'expired';
+		}
+		rows.push({ ...t, grant });
+	}
 	rows.sort(
 		(a, b) =>
 			Number(a.grant.status === 'authorized') - Number(b.grant.status === 'authorized') ||
 			a.connector.displayName.localeCompare(b.connector.displayName)
 	);
-	const removed = grants.filter(g => g.status === 'orphaned').map(g => g.target.section);
 	return { rows, removed };
 }
 
@@ -126,6 +208,7 @@ function ConnectorList() {
 						<StatusBanner state="info" title="Connector not found" />
 					)}
 					<Table<Target>
+						locale={{ emptyText: 'No connectors yet' }}
 						rowKey="audience"
 						dataSource={data.rows}
 						className="connectors"
@@ -167,6 +250,9 @@ function ConnectorList() {
 										<dd>
 											<code>{row.audience}</code>
 										</dd>
+										{row.grant.status === 'authorized' && (
+											<GrantDetails expiry={row.grant.expiry} />
+										)}
 									</dl>
 								</div>
 							)
@@ -178,15 +264,16 @@ function ConnectorList() {
 									<strong>
 										<span className="connector-icon">{row.connector.displayName.slice(0, 1)}</span>
 										{row.connector.displayName}
+										<small className="connector-backend">
+											{row.target.namespace}/{row.target.name}
+										</small>
 									</strong>
 								)
 							},
 							{
 								title: 'Last used',
 								render: (_, row) =>
-									row.grant.last_used_at
-										? new Date(row.grant.last_used_at).toLocaleString()
-										: 'Never'
+									row.grant.last_used_at ? date(row.grant.last_used_at) : 'Never'
 							},
 							{
 								title: 'Status',

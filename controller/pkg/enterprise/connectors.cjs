@@ -53,6 +53,26 @@ async function run() {
 		await expect(selected).toContainText("Not authorized");
 		await snap("deeplink");
 		const targets = "**/api/connectors/v1/targets";
+		const grants = "**/api/connectors/v1/grants";
+		const github = {
+			audience: audience.replace("wiki-mcp/search", "dev-tools/github"),
+			target: { section: "github" },
+			status: "authorized",
+			last_used_at: "2026-11-02T16:43:58Z",
+			expiry: {
+				reauthorize_by: null,
+				grant: {
+					expires_at: "2099-12-02T16:43:58Z",
+					idle_deadline: "2099-11-07T16:43:58Z",
+				},
+				access_token: {
+					expires_at: "2099-11-02T17:43:58Z",
+					raw: "never-display-this",
+				},
+				refresh_token: { present: true, expires_at: null },
+			},
+		};
+		await page.route(grants, (route) => route.fulfill({ json: [github] }));
 		await page.route(targets, async (route) => {
 			const res = await route.fetch();
 			const json = await res.json();
@@ -70,6 +90,44 @@ async function run() {
 			"Authorized, expiry unknown",
 		);
 		await snap("status");
+		await page.getByRole("button", { name: "Expand GitHub" }).click();
+		await expect(page.getByText(/Provider gave no expiry/)).toContainText(
+			"2099",
+		);
+		await expect(page.getByText("Present, expiry unknown")).toBeVisible();
+		await expect(page.getByText("Grant lifetime")).toBeVisible();
+		await expect(page.locator("body")).not.toContainText("never-display-this");
+		await snap("authorized");
+		await page.route(grants, (route) =>
+			route.fulfill({
+				json: [
+					{ ...github, status: "revoked" },
+					{ audience, status: "stale", target: { section: "search" } },
+					{
+						audience: audience.replace("search", "pages"),
+						status: "unreadable",
+						target: { section: "pages" },
+					},
+					{
+						audience: "removed",
+						status: "orphaned",
+						target: { section: "old" },
+					},
+				],
+			}),
+		);
+		await page.reload();
+		await expect(page.getByText("Needs re-authorization")).toBeVisible();
+		await expect(
+			page.getByText("Unavailable: encryption key removed"),
+		).toBeVisible();
+		await expect(page.getByText("Removed by an admin: old.")).toBeVisible();
+		await expect(selected).toContainText("Not authorized");
+		await expect(
+			selected.getByRole("button", { name: "Connect", exact: true }),
+		).toBeDisabled();
+		await snap("revoked");
+		await page.unroute(grants);
 		await page.route(targets, (route) => route.fulfill({ status: 401 }));
 		await page.reload();
 		await expect(page.getByText("Connector status unavailable")).toBeVisible();
@@ -80,6 +138,10 @@ async function run() {
 		await expect(page.getByText("Not authorized", { exact: true })).toHaveCount(
 			5,
 		);
+		await page.route(targets, (route) => route.fulfill({ json: [] }));
+		await page.reload();
+		await expect(page.getByText("No connectors yet")).toBeVisible();
+		await snap("empty");
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();
