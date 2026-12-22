@@ -15,7 +15,21 @@ use crate::http::remoteratelimit::proto::{
 #[derive(Debug, Clone)]
 pub(super) struct Binding {
 	target: Arc<Target>,
-	domains: BTreeMap<String, SecretString>,
+	grants: BTreeMap<String, Grant>,
+}
+#[derive(Debug, Clone)]
+struct Grant {
+	domain: SecretString,
+	counter: Arc<Counter>,
+}
+
+// Changing the limit or action preserves the counter. Reusing a name
+// for a different subject, window or unit must not redirect a debit.
+#[derive(Debug, PartialEq)]
+struct Counter {
+	subject: BTreeMap<String, String>,
+	window: String,
+	unit: String,
 }
 #[derive(Debug)]
 struct Target {
@@ -60,10 +74,22 @@ impl Binding {
 				ca: crate::Bytes::copy_from_slice(&service.ca_cert),
 				channel: OnceCell::new(),
 			}),
-			domains: snapshot
+			grants: snapshot
 				.entries
 				.iter()
-				.map(|e| (e.name.clone(), SecretString::from(e.rls_domain.clone())))
+				.map(|e| {
+					(
+						e.name.clone(),
+						Grant {
+							domain: SecretString::from(e.rls_domain.clone()),
+							counter: Arc::new(Counter {
+								subject: e.subject.clone().into_iter().collect(),
+								window: e.window_unit.clone(),
+								unit: e.limit_unit.clone(),
+							}),
+						},
+					)
+				})
 				.collect(),
 		}))
 	}
@@ -71,12 +97,13 @@ impl Binding {
 		if !self.target.same_service(&other.target) {
 			return false;
 		}
-		self.domains.extend(other.domains.clone());
+		self.grants.extend(other.grants.clone());
 		true
 	}
 }
 
 struct Rule {
+	counter: Arc<Counter>,
 	name: String,
 	limit: BudgetLimit,
 	action: BudgetExceededAction,
@@ -84,7 +111,7 @@ struct Rule {
 }
 
 impl Rule {
-	fn new(entry: &AttributeBudget, scope: &BTreeMap<&String, &str>) -> Self {
+	fn new(binding: &Binding, entry: &AttributeBudget, scope: &BTreeMap<&String, &str>) -> Self {
 		let mut entries = vec![Entry {
 			key: match entry.limit.unit {
 				BudgetLimitUnit::Tokens => "agw_budget_tokens",
@@ -98,6 +125,7 @@ impl Rule {
 			value: hex::encode(crate::crypto::digest::sha256(value.as_bytes())),
 		}));
 		Self {
+			counter: binding.grants[&entry.name].counter.clone(),
 			name: entry.name.clone(),
 			limit: entry.limit.clone(),
 			action: entry.on_budget_exceeded,
@@ -154,11 +182,13 @@ impl KubernetesBudgets {
 		let binding = self.rls.as_ref()?;
 		let matches = self
 			.attributes
-			.resolve(Some((self, fields)), req, model, provider, Rule::new)
+			.resolve(Some((self, fields)), req, model, provider, |e, s| {
+				Rule::new(binding, e, s)
+			})
 			.ok()?;
 		let mut grouped: BTreeMap<&str, Vec<Rule>> = BTreeMap::new();
 		for rule in matches {
-			let domain = binding.domains.get(&rule.name)?;
+			let domain = &binding.grants.get(&rule.name)?.domain;
 			grouped
 				.entry(domain.expose_secret())
 				.or_default()
@@ -191,13 +221,15 @@ impl Batch {
 		self.rules.retain(|rule| {
 			for binding in policies.iter().filter_map(|p| p.rls.as_ref()) {
 				if binding.target.same_service(target)
-					&& let Some(domain) = binding.domains.get(&rule.name)
-					&& domain
+					&& let Some(grant) = binding.grants.get(&rule.name)
+					&& grant.counter == rule.counter
+					&& grant
+						.domain
 						.expose_secret()
 						.split_once('.')
 						.is_some_and(|(next, _)| next == uid)
 				{
-					renewed = Some(domain);
+					renewed = Some(&grant.domain);
 					return true;
 				}
 			}
@@ -454,10 +486,12 @@ mod tests {
 			Arc::new(KubernetesBudgets::compile(&snapshot(domain, service)).unwrap())
 		};
 		let old = policy("uid.first", "primary");
-		let target = &old.rls.as_ref().unwrap().target;
+		let binding = old.rls.as_ref().unwrap();
+		let target = &binding.target;
+		let admitted = || Rule::new(binding, &old.attributes.entries[0], &BTreeMap::new());
 		let mut batch = Batch {
 			domain: SecretString::from("uid.first"),
-			rules: vec![Rule::new(&old.attributes.entries[0], &BTreeMap::new())],
+			rules: vec![admitted()],
 		};
 		batch.renew(
 			&[
@@ -467,9 +501,7 @@ mod tests {
 			target,
 		);
 		assert!(batch.rules.is_empty());
-		batch
-			.rules
-			.push(Rule::new(&old.attributes.entries[0], &BTreeMap::new()));
+		batch.rules.push(admitted());
 		batch.renew(&[policy("uid.fourth", "primary")], target);
 		assert_eq!(batch.domain.expose_secret(), "uid.fourth");
 		assert!(!format!("{old:?}").contains("uid.first"));
@@ -489,16 +521,36 @@ mod tests {
 	}
 
 	#[test]
-	fn deleting_one_entry_preserves_the_other_debit() {
+	fn replacing_one_entry_preserves_the_other_debit() {
 		let mut spec = snapshot("uid.first", "primary");
 		let mut second = spec.entries[0].clone();
 		second.name = "team/limits/second".to_string();
+		second.window_unit = "Month".into();
 		spec.entries.push(second);
 		let old = KubernetesBudgets::compile(&spec).unwrap();
-		for keep in 0..2 {
+		for (case, keep) in [
+			("delete", 0),
+			("delete", 1),
+			("unit", 0),
+			("window", 1),
+			("subject", 0),
+		] {
 			let mut current = spec.clone();
-			current.entries.remove(1 - keep);
-			current.entries[0].rls_domain = "uid.new".to_owned();
+			let retained = &mut current.entries[keep];
+			retained.rls_domain = "uid.new".to_owned();
+			retained.amount += 1;
+			retained.on_exceeded = "Audit".into();
+			let changed = &mut current.entries[1 - keep];
+			match case {
+				"delete" => {
+					current.entries.remove(1 - keep);
+				},
+				"unit" => changed.limit_unit = "Tokens".into(),
+				"window" => changed.window_unit = "Week".into(),
+				_ => {
+					changed.subject.insert("user".into(), "bob".into());
+				},
+			}
 			let active = Arc::new(KubernetesBudgets::compile(&current).unwrap());
 			let mut batch = Batch {
 				domain: SecretString::from("uid.first"),
@@ -506,7 +558,7 @@ mod tests {
 					.attributes
 					.entries
 					.iter()
-					.map(|e| Rule::new(e, &BTreeMap::new()))
+					.map(|e| Rule::new(old.rls.as_ref().unwrap(), e, &BTreeMap::new()))
 					.collect(),
 			};
 			batch.renew(&[active], &old.rls.as_ref().unwrap().target);
@@ -518,7 +570,11 @@ mod tests {
 	#[test]
 	fn rls_debit_uses_reported_tokens_or_priced_microdollars() {
 		let policy = KubernetesBudgets::compile(&snapshot("uid.first", "primary")).unwrap();
-		let mut rule = Rule::new(&policy.attributes.entries[0], &BTreeMap::new());
+		let mut rule = Rule::new(
+			policy.rls.as_ref().unwrap(),
+			&policy.attributes.entries[0],
+			&BTreeMap::new(),
+		);
 		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
 		assert_eq!(rule.debit(&usage), None);
 		usage.cost = Some(Default::default());
