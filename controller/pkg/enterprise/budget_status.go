@@ -17,7 +17,7 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 )
 
-func (o Operator) syncBudgets(ctx context.Context, resources []*object, index budgetIndex, cm *object) error {
+func (o BudgetStatusController) syncBudgets(ctx context.Context, resources []*object, index budgetIndex, cm *object) error {
 	var keys budgetconfig.Dimensions
 	missing := cm == nil || cm.GetDeletionTimestamp() != nil
 	if !missing {
@@ -37,6 +37,9 @@ func (o Operator) syncBudgets(ctx context.Context, resources []*object, index bu
 		}
 		refs := selected[identityOf(b)]
 		accepted, enforced := budgetConditions(b, len(refs) > 0, missing, keys)
+		if o.RLS && len(refs) > 0 {
+			rlsCondition(b, &enforced)
+		}
 		if enforced.Status == metav1.ConditionFalse {
 			for _, id := range refs {
 				msg := enforced.Message
@@ -98,14 +101,20 @@ func budgetConditions(b *object, selected, missing bool, keys budgetconfig.Dimen
 	return accepted, enforced
 }
 
-func (o Operator) updateBudgetStatus(ctx context.Context, b *object, accepted, enforced metav1.Condition) error {
+func (o BudgetStatusController) updateBudgetStatus(ctx context.Context, b *object, accepted, enforced metav1.Condition) error {
 	current, err := statusOf(b)
 	if err != nil {
 		return err
 	}
 	changed := meta.SetStatusCondition(&current.Conditions, accepted)
 	changed = meta.SetStatusCondition(&current.Conditions, enforced) || changed
-	if !meta.RemoveStatusCondition(&current.Conditions, "BackendDeprecated") && !changed {
+	if o.RLS && enforced.Reason != "NotReferenced" {
+		deprecated := metav1.Condition{Type: "BackendDeprecated", Status: metav1.ConditionTrue, Reason: "RLSBudgetBackend", ObservedGeneration: b.GetGeneration(), Message: "The rls budget backend is deprecated. Migrate to postgres."}
+		changed = meta.SetStatusCondition(&current.Conditions, deprecated) || changed
+	} else {
+		changed = meta.RemoveStatusCondition(&current.Conditions, "BackendDeprecated") || changed
+	}
+	if !changed {
 		return nil
 	}
 	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&current)
@@ -116,4 +125,33 @@ func (o Operator) updateBudgetStatus(ctx context.Context, b *object, accepted, e
 	next.Object["status"] = fields{"conditions": status["conditions"]}
 	_, err = o.Client.Resource(enterpriseBudgets).Namespace(b.GetNamespace()).UpdateStatus(ctx, next, metav1.UpdateOptions{FieldManager: manager})
 	return err
+}
+
+// A valid budget definition by itself does not confirm RLS enforcement.
+func rlsCondition(b *object, c *metav1.Condition) {
+	spec, _ := b.Object["spec"].(fields)
+	calendar := false
+	for _, entry := range objects(spec, "budgets") {
+		if value(entry, "onUnresolvedSubject") == "Block" {
+			c.Status = metav1.ConditionFalse
+			c.Reason = "UnsupportedUnresolvedSubjectAction"
+			c.Message = "onUnresolvedSubject: Block requires the postgres budget backend"
+			return
+		}
+		calendar = calendar || value(entry, "window", "alignment") == "Calendar"
+	}
+	if c.Reason == "InvalidDimensionExpression" {
+		c.Reason = "EnforcementUnavailable"
+	}
+	if c.Status != metav1.ConditionTrue {
+		return
+	}
+	c.Status = metav1.ConditionFalse
+	if calendar {
+		c.Reason = "EnforcementUnavailable"
+		c.Message = "calendar-aligned windows are not supported by the rls budget backend; they require the postgres budget backend"
+		return
+	}
+	c.Reason = "RateLimitConfigNotApplied"
+	c.Message = "No generated RateLimitConfig has been applied for this budget."
 }

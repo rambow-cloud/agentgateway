@@ -38,7 +38,7 @@ rules:
   verbs: ["list", "watch"]
 {{- end }}
 
-{{- if eq ((.Values.budgets | default dict).backend | default "rls") "postgres" }}
+{{- if or (eq ((.Values.budgets | default dict).backend | default "rls") "postgres") (include "agentgateway.rlsBudgets" .) }}
 - apiGroups: ["enterpriseagentgateway.solo.io"]
   resources: ["enterpriseagentgatewaybudgets", "enterpriseagentgatewaypolicies"]
   verbs: ["list", "watch"]
