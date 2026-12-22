@@ -300,3 +300,13 @@ kubectl get "$budget" -n "$NS" -o yaml
 在开启 `ui.features.costManagement` 的 OIDC 安装中，登录后读取 `GET /api/config/resources/llm.budget?namespace=team-a`。省略 namespace 会读取监听范围内的预算。资源字段 `value.budgets` 只包含可见条目。外层 partial 表示部分命名空间或授权来源不可用，单个资源的 partial 表示仅获部分访问权。两者都不能作为完整清单用于迁移。
 
 按[官方细粒度权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#default-access)，本人或本组匹配的条目默认可读。条目同时指定 user 和 group 时必须同时满足。整份预算还要求对全部条目有读取权限。仅能读部分条目的用户不能看到其他条目、批注、状态或版本。通知地址和请求头可能含凭据，只有完整授权且可由 UI 管理的资源才返回通知配置。当前查询不合成用量数据。
+
+### 写入原生预算
+
+OIDC 安装还需开启 `ui.features.costManagementWrites`。通过 UI 服务写入时携带 `X-Requested-With: agentgateway`。例如，向 `/api/config/resources/llm.budget/team-budgets?cluster=mgmt-cluster&namespace=team-a` 发送请求。cluster 使用列表返回的集群名。请求体为 `{"value":{"budgets":[...]}}`，value 直接取自[示例](contracts/samples/budget.yaml)的 spec。
+
+- 创建时使用 PUT 和 `If-None-Match: *`。
+- 替换时使用 PUT 和 `If-Match`，值为列表返回的原始 resourceVersion。删除使用 DELETE 和同一版本条件，无需请求体。
+- 返回 409 时重新读取后核对变更。缺少版本条件返回 428，CRD 校验失败返回 422。
+
+仅可修改 UI 管理的对象。细粒度模式逐条检查当前预算和新预算的管理权限及条目可见性。只要有一条不满足条件，就拒绝整次写入。通过 GitOps 创建的对象请继续在原配置源修改。
