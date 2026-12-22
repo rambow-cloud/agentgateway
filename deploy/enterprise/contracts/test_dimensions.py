@@ -90,3 +90,22 @@ class BudgetDimensions(unittest.TestCase):
             writes = [r["verbs"] for d in docs if d["kind"] == "ClusterRole"
                       for r in d["rules"] if "enterpriseagentgatewaybudgets/status" in r.get("resources", [])]
             self.assertEqual(writes, [["update"]] if status else [])
+
+    def test_rate_limit_config_access(self):
+        chart = CHART.parent / "agentgateway"
+        prefix = "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway"
+        native = ["--api-versions", prefix + "Budget", "--api-versions", prefix + "Policy"]
+        rate = ["--api-versions", "ratelimit.solo.io/v1alpha1/RateLimitConfig"]
+        pg = ["--set", "budgets.backend=postgres,database.url.secretName=db,database.url.secretKey=url"]
+        for args, enabled in [(native, False), (rate, False), (native + rate, True), (native + rate + pg, False)]:
+            docs = render(chart, *args)
+            rules = [r for d in docs if d["kind"] == "ClusterRole"
+                     for r in d["rules"] if "ratelimit.solo.io" in r["apiGroups"]]
+            self.assertEqual(rules, [{
+                "apiGroups": ["ratelimit.solo.io"], "resources": ["ratelimitconfigs"],
+                "verbs": ["list", "watch", "create", "update"]
+            }] if enabled else [])
+            env = [e["value"] for d in docs if d["kind"] == "Deployment"
+                   for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])
+                   if e["name"] == "AGW_RATE_LIMIT_API"]
+            self.assertEqual(env, ["true"] if enabled else [])

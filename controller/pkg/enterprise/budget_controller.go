@@ -35,6 +35,8 @@ type BudgetStatusController struct {
 	ControllerName string
 	Filter         func(any) bool
 	RLS            bool
+	RateLimitAPI   bool
+	limits         cache.Store
 }
 
 func (o BudgetStatusController) Start(ctx context.Context) error { return o.watch(ctx, true) }
@@ -45,6 +47,11 @@ func (o BudgetStatusController) watch(ctx context.Context, writeBudgetStatus boo
 	var informers []cache.SharedIndexInformer
 	for _, source := range sources {
 		informers = append(informers, f.ForResource(source).Informer())
+	}
+	if o.RLS && o.RateLimitAPI {
+		limits := f.ForResource(rateLimitConfigs).Informer()
+		o.limits = limits.GetStore()
+		informers = append(informers, limits)
 	}
 	var config cache.SharedIndexInformer
 	if writeBudgetStatus {

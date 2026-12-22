@@ -352,7 +352,13 @@ sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contrac
 
 使用默认 `budgets.backend=rls` 时，Helm 在安装或升级时检测 EnterpriseAgentgatewayBudget 和 EnterpriseAgentgatewayPolicy 两个 API，均已安装才授予预算与策略状态写权限并启用控制面状态更新。先装 CRD 后升级控制面。离线渲染时为 helm template 同时指定 `--api-versions enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayBudget` 和 `--api-versions enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayPolicy`。旧发现控制器必须在升级前停用。
 
-按[官方排障表](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/troubleshoot/)检查预算。rls 只对策略选中的预算给出 BackendDeprecated，不能处理 onUnresolvedSubject 为 Block 的条目和日历对齐窗口。切换至 postgres 后，控制面清除 BackendDeprecated，重新校验当前代并保留其他控制器状态。当前版本尚未生成 RateLimitConfig 或启动 Redis 结算。有效且被引用的固定窗口预算会报告 RateLimitConfigNotApplied，不能把挂载成功作为扣费凭据。需要实际执行时请选用 postgres。
+按[官方排障表](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/troubleshoot/)检查预算。rls 只对策略选中的预算给出 BackendDeprecated，不能处理 onUnresolvedSubject 为 Block 的条目和日历对齐窗口。切换至 postgres 后，控制面清除 BackendDeprecated，重新校验当前代并保留其他控制器状态。需要实际执行时请选用 postgres。
+
+在 RLS 集群中先安装同一官方 CRD 包的 `ratelimit.solo.io/v1alpha1` RateLimitConfig，再升级控制面。离线渲染时另加 `--api-versions ratelimit.solo.io/v1alpha1/RateLimitConfig`。只有 RLS 且三种 API 均存在时，Helm 为控制面授予 RateLimitConfig 的 list、watch、create、update。没有 delete 或 status 写权限。
+
+控制面为被选中的有效预算在预算所在空间维护一份 `agw-budget-<名称>-<哈希>`。按[官方样例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/)检查名称、ownerReferences、spec.raw 及 status.observedGeneration。生成名称使用 namespace/name 的 SHA-256 前八位，长名称按 63 字符截断。切到 PostgreSQL 后保留已有对象以支持滚动升级，删除所属预算时由集群垃圾回收器清理。
+
+[限流资源格式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/rate-limit/global/)公开了描述符结构，预算的内部映射没有公开。本项目将固定窗口条目按单位和名称分组，保留整数美元或 Token 上限，按键名排序嵌套主体，通配维度省略 value。日历窗口不生成描述符。控制面显示 RateLimitConfigNotApplied、RateLimitConfigPending 或 RateLimitConfigRejected。即使资源已被服务接受，当前版本也会报告 EnforcementUnavailable，尚未交付代理到 Redis 的计费链路。
 
 只有在未启用以上任一控制面状态更新、需要单独验证策略挂载时才部署以下[发现控制器](budget-controller.yaml)。使用独立 ServiceAccount 读取集群内的 Namespace、GatewayClass、Gateway、HTTPRoute、EnterpriseAgentgatewayPolicy 和 EnterpriseAgentgatewayBudget，只可更新策略状态，无 Secret 权限。保留原有按空间安装的 Operator 和 UI 权限。先检查集群级权限，再执行以下命令。
 

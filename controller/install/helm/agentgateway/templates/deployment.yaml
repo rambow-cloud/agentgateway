@@ -179,6 +179,10 @@ spec:
             {{- if include "agentgateway.rlsBudgets" . }}
             - name: AGW_ENABLE_RLS_BUDGETS
               value: "true"
+            {{- if $.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig" }}
+            - name: AGW_RATE_LIMIT_API
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if .Values.controller.extraEnv }}
             {{- $extraEnv := .Values.controller.extraEnv }}
