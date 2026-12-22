@@ -34,6 +34,7 @@ type subject struct {
 }
 
 type Identity struct {
+	connectors             *connectorService
 	controllerNamespace    string
 	namespaces             []string
 	fine                   bool
@@ -78,7 +79,11 @@ func LoadIdentity(ctx context.Context, kube kubernetes.Interface, namespace stri
 
 func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, secretFile string, client *http.Client) (*Identity, error) {
 	issuer := os.Getenv("KAGENT_ENTERPRISE_UI_OIDC_ISSUER")
+	enabled := os.Getenv("PRODUCT_AGENTGATEWAY_FEATURES_CONNECTORS_ENABLED") == "true"
 	if issuer == "" {
+		if enabled {
+			return nil, errors.New("connectors require OIDC")
+		}
 		if os.Getenv("MANAGEMENT_RBAC_MODE") == "fine-grained" {
 			return nil, errors.New("fine-grained authorization requires an OIDC issuer")
 		}
@@ -120,6 +125,12 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 	id.controllerNamespace = os.Getenv("AGENTGATEWAY_NAMESPACE")
 	if id.controllerNamespace == "" {
 		id.controllerNamespace = namespace
+	}
+	if enabled {
+		id.connectors, err = connectors(id.controllerNamespace)
+		if err != nil {
+			return nil, err
+		}
 	}
 	id.cluster = os.Getenv("LOCAL_CLUSTER_NAME")
 	if id.fine && id.cluster == "" {

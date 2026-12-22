@@ -25,11 +25,12 @@ type challenge struct {
 }
 
 type browserSession struct {
+	connectorToken string
 	subject
 	expires time.Time
 }
 
-// Only opaque handles leave the single UI replica. Neither cache holds JWTs.
+// Only opaque handles leave the single UI replica. Only connectors need the user access token.
 type browserLogin struct {
 	config     oauth2.Config
 	client     *http.Client
@@ -72,11 +73,11 @@ func setCookie(w http.ResponseWriter, name, value string, age int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, Path: "/", MaxAge: age})
 }
 
-func (b *browserLogin) session(w http.ResponseWriter, r *http.Request) (subject, bool) {
+func (b *browserLogin) session(w http.ResponseWriter, r *http.Request) (browserSession, bool) {
 	target := "/ui/login"
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		if s, ok := b.sessions.Get(c.Value); ok && time.Now().Before(s.expires) {
-			return s.subject, true
+			return s, true
 		}
 		b.sessions.Remove(c.Value)
 		setCookie(w, sessionCookie, "", -1)
@@ -84,7 +85,7 @@ func (b *browserLogin) session(w http.ResponseWriter, r *http.Request) (subject,
 	}
 	w.Header().Set("Location", target)
 	http.Error(w, "Sign in required", http.StatusUnauthorized)
-	return subject{}, false
+	return browserSession{}, false
 }
 
 func (b *browserLogin) configFor(host string) oauth2.Config {
@@ -163,7 +164,11 @@ func (id *Identity) callback(w http.ResponseWriter, r *http.Request) {
 	if identity.Expiry.Before(expires) {
 		expires = identity.Expiry
 	}
-	b.sessions.Add(key, browserSession{user, expires})
+	session := browserSession{subject: user, expires: expires}
+	if id.connectors != nil {
+		session.connectorToken = tokens.AccessToken
+	}
+	b.sessions.Add(key, session)
 	setCookie(w, sessionCookie, key, 0)
 	http.Redirect(w, r, c.returnTo, http.StatusSeeOther)
 }

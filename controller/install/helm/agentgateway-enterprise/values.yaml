@@ -14,12 +14,14 @@ ui:
   cluster: mgmt-cluster
   controller:
     namespace: ""
+    serviceName: enterprise-agentgateway
   kubernetes:
     # Empty means all namespaces for OIDC. The legacy proxy stays local.
     watchNamespaces: []
   playgroundOrigin: ""
   enabled: false
   features:
+    connectors: false
     costManagement: false
     costManagementWrites: true
   oidc:

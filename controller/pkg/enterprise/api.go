@@ -171,7 +171,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !found {
 			return
 		}
-		user, allowed = session.user, a.managementAccess(ctx, session)
+		user, allowed = session.user, a.managementAccess(ctx, session.subject)
 		a.browserSession = true
 	}
 	if allowed == nil {

@@ -126,6 +126,24 @@ class OIDC(unittest.TestCase):
                       for r in d["rules"] if "secrets" in r["resources"]}
             self.assertEqual(grants, {"ui": verbs, "team-a": verbs})
 
+    def test_connectors(self):
+        def env(*args):
+            docs = render("-f", HERE / "oidc.yaml", *args)
+            pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+            return {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+
+        service = "AGENTGATEWAY_IDENTITY_SERVICE"
+        feature = "PRODUCT_AGENTGATEWAY_FEATURES_CONNECTORS_ENABLED"
+        self.assertFalse({service, feature} & env().keys())
+        enabled = "ui.features.connectors=true"
+        self.assertEqual(env("--set", enabled)[service], "enterprise-agentgateway-identity")
+        custom = env("--set", enabled + ",ui.controller.serviceName=custom")
+        self.assertEqual((custom[feature], custom[service]), ("true", "custom-identity"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            render("--set", enabled)
+        with self.assertRaises(subprocess.CalledProcessError):
+            env("--set-string", enabled)
+
     def test_upgrade_without_cluster(self):
         for mode in ("coarse", "fine-grained"):
             docs = render("-f", HERE / "oidc.yaml", "--set", f"ui.cluster=null,ui.rbac.mode={mode}")

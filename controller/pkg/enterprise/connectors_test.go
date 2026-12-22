@@ -1,0 +1,101 @@
+package enterprise
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+func TestConnectorAPI(t *testing.T) {
+	t.Setenv("PRODUCT_AGENTGATEWAY_FEATURES_CONNECTORS_ENABLED", "true")
+	t.Setenv("AGENTGATEWAY_IDENTITY_SERVICE", "gateway-identity")
+	t.Setenv("AGENTGATEWAY_NAMESPACE", "shared")
+	p, id := testIdentity(t)
+	if id.connectors.host != "gateway-identity.shared.svc:7778" {
+		t.Fatal(id.connectors.host)
+	}
+	handler, err := NewUI(fstest.MapFS{"index.html": {}}, API{Identity: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const grant = "01a19d25-6e06-7501-a464-3c8ebe2f27f9"
+	alice, bob := p.sign(fields{"sub": "a"}), p.sign(fields{"sub": "b"})
+	id.browser.sessions.Add("cookie", browserSession{connectorToken: alice, expires: time.Now().Add(time.Minute)})
+	calls := 0
+	revoked := false
+	id.connectors.transport = rateTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Host != id.connectors.host || r.Header.Get("Cookie") != "" || r.Header.Get("X-Forwarded-User") != "" {
+			t.Fatal("leaked browser headers or changed host")
+		}
+		w := httptest.NewRecorder()
+		auth := r.Header.Get("Authorization")
+		if auth != "Bearer "+alice && auth != "Bearer "+bob {
+			t.Fatal("unexpected identity")
+		}
+		switch r.URL.Path {
+		case "/connectors/v1/grants/" + grant:
+			if auth != "Bearer "+alice {
+				http.Error(w, "private detail", 403)
+			} else {
+				revoked = true
+				w.WriteHeader(204)
+			}
+		case "/connectors/v1/grants":
+			if revoked && auth == "Bearer "+alice {
+				io.WriteString(w, "[]")
+			} else {
+				io.WriteString(w, `[{"status":"authorized"}]`)
+			}
+		case "/connectors/v1/me":
+			http.Redirect(w, r, "https://other.invalid", 302)
+		case "/connectors/v1/status":
+			if r.URL.Query().Get("audience") != "solo-connector://g/k/ns/name/github" {
+				t.Fatal("bad audience")
+			}
+			http.Error(w, "internal", 503)
+		default:
+			t.Fatal(r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+	check := func(method, path, token string, code int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/connectors/v1/"+path, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "cookie"})
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		r.Header.Set("X-Forwarded-User", "admin")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		body := w.Body.String()
+		if w.Code != code || w.Header().Get("Location") != "" || strings.Contains(body, "private") || strings.Contains(body, "internal") {
+			t.Fatalf("%s %d", path, w.Code)
+		}
+		return body
+	}
+	check("DELETE", "grants/"+grant, "", 401)
+	check("GET", "grants", p.sign(fields{"aud": "wrong"}), 401)
+	check("GET", "grants?user=other", alice, 400)
+	check("GET", "status?audience=x&audience=y", alice, 400)
+	check("DELETE", "grants/a%2Fb", alice, 400)
+	check("POST", "exchange", alice, 404)
+	if calls != 0 {
+		t.Fatal("invalid request forwarded")
+	}
+	check("GET", "me", alice, 502)
+	check("GET", "status?audience=solo-connector%3A%2F%2Fg%2Fk%2Fns%2Fname%2Fgithub", alice, 503)
+	check("DELETE", "grants/"+grant, bob, 403)
+	if check("GET", "grants", "", 200) == "[]" {
+		t.Fatal("foreign revoke succeeded")
+	}
+	check("DELETE", "grants/"+grant, alice, 204)
+	if check("GET", "grants", "", 200) != "[]" || check("GET", "grants", bob, 200) == "[]" {
+		t.Fatal("cross-user revocation")
+	}
+}

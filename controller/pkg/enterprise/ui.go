@@ -39,6 +39,9 @@ func NewUI(dist fs.FS, api API) (http.Handler, error) {
 		mux.Handle("GET /api/auth/login", http.RedirectHandler("/ui/", http.StatusFound))
 	} else {
 		api.Identity.registerLogin(mux)
+		if api.Identity.connectors != nil {
+			mux.HandleFunc("/api/connectors/v1/", api.Identity.connectorAPI)
+		}
 		// Chromium applies form-action to the logout redirect chain as well.
 		if endpoint := api.Identity.browser.logoutURL; endpoint != "" {
 			u, _ := url.Parse(endpoint)
