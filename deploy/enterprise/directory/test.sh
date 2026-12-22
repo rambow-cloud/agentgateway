@@ -141,6 +141,7 @@ sql <<<"UPDATE agw_config_resources SET revision=revision+1, deleted_at=now()"
 [[ "$(sql <<<"SELECT count(*) FROM agw_directory_members")" == 0 ]]
 [[ "$(sql <<<"SELECT count(*) FROM agw_directory_history")" == 3 ]]
 # A concurrent directory replacement must never authorize a stale session.
+sql <mappings.sql
 sql >/dev/null <<'SQL'
 UPDATE agw_config_resources SET revision=revision+1, deleted_at=NULL;
 SQL
