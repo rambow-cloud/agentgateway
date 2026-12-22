@@ -25,6 +25,7 @@ CREATE OR REPLACE FUNCTION agw_directory_observe(
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
 DECLARE
     expires timestamptz;
+    earliest timestamptz;
 BEGIN
     IF store IS DISTINCT FROM current_schema() OR jsonb_typeof(inventory) IS DISTINCT FROM 'array'
         OR declared IS NULL OR array_position(declared,NULL) IS NOT NULL
@@ -37,17 +38,19 @@ BEGIN
     -- Block confirmations while replacing a snapshot. Keep registrations
     -- only for uninterrupted identities with all previous dimensions.
     PERFORM FROM agw_directory_current FOR SHARE;
+    PERFORM FROM agw_directory_resources WHERE cluster=cluster_id ORDER BY uid FOR UPDATE;
     DELETE FROM agw_directory_resources r WHERE r.cluster=cluster_id AND (
+        r.observed_until<=clock_timestamp() OR
         NOT r.dimensions <@ declared OR NOT EXISTS (
             SELECT FROM jsonb_to_recordset(inventory) i(uid text, api_version text, kind text, namespace text, name text)
             WHERE (r.uid,r.api_version,r.kind,r.namespace,r.name)=(i.uid,i.api_version,i.kind,i.namespace,i.name)
         ));
-    INSERT INTO agw_directory_resources AS r (cluster,uid,api_version,kind,namespace,name,dimensions,observed_until)
+    SELECT min(observed_until) INTO earliest FROM agw_directory_resources WHERE cluster=cluster_id;
+    INSERT INTO agw_directory_resources (cluster,uid,api_version,kind,namespace,name,dimensions,observed_until)
         SELECT cluster_id,i.uid,i.api_version,i.kind,i.namespace,i.name,declared,expires
         FROM jsonb_to_recordset(inventory) i(uid text, api_version text, kind text, namespace text, name text)
-        ON CONFLICT (cluster,uid) DO UPDATE SET dimensions=declared,observed_until=expires,
-            registration=CASE WHEN r.observed_until>clock_timestamp() THEN r.registration ELSE excluded.registration END;
-    IF expires<=clock_timestamp() THEN RAISE EXCEPTION 'Expired observation'; END IF;
+        ON CONFLICT (cluster,uid) DO UPDATE SET dimensions=declared,observed_until=expires;
+    IF least(expires,earliest)<=clock_timestamp() THEN RAISE EXCEPTION 'Expired observation'; END IF;
 END $$;
 REVOKE EXECUTE ON FUNCTION agw_directory_observe FROM PUBLIC;
 

@@ -56,6 +56,7 @@ FROM unnest(ARRAY['first','last']) id;
 SQL
 args="'public','a','one','east','{first,last}','costCenter',NULL,NULL"
 draft=$(sql <<<"SELECT agw_directory_map($args)")
+hold_last() {
 sql >/dev/null <<'SQL' &
 BEGIN;
 SELECT uid FROM agw_directory_resources WHERE uid='last' FOR UPDATE;
@@ -70,6 +71,8 @@ for _ in {1..30}; do
     sleep 0.05
 done
 [[ "$holding" == 1 ]]
+}
+hold_last
 if result=$(sql 2>&1 <<SQL
 UPDATE agw_directory_resources SET observed_until=clock_timestamp()+interval '1 second' WHERE uid='first';
 SELECT agw_directory_map($args, '$draft');
@@ -78,6 +81,20 @@ SQL
 wait "$locker"
 [[ "$result" == *'Resource or dimension unavailable'* ]]
 [[ "$(sql <<<"SELECT count(*) FROM agw_directory_mappings")" == 0 ]]
+# A delayed refresh cannot resurrect an interrupted registration.
+sql >/dev/null <<SQL
+UPDATE agw_directory_resources SET observed_until=clock_timestamp()+interval '1 hour';
+SELECT agw_directory_map($args, '$draft');
+SQL
+hold_last
+sql >/dev/null <<'SQL'
+UPDATE agw_directory_resources SET observed_until=clock_timestamp()+interval '1 second' WHERE uid='first';
+SELECT agw_directory_observe('public','east',agw_directory_scan('public','east'),
+    (SELECT jsonb_agg(r ORDER BY uid) FROM agw_directory_resources r),'{costCenter}');
+SQL
+wait "$locker"
+[[ "$(sql <<<"SELECT agw_directory_resolve('public','east','first','v1','Namespace','','first') IS NULL")" == t ]]
+[[ "$(sql <<<"SELECT agw_directory_resolve('public','east','last','v1','Namespace','','last') IS NOT NULL")" == t ]]
 [[ "$original" == "$(source_row)" ]]
 sql <<<"CREATE SCHEMA second"
 for script in check.sql up.sql down.sql; do
