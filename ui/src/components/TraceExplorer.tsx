@@ -69,17 +69,9 @@ export function TraceExplorer({ showLogs }: { showLogs: () => void }) {
 	const [search, setSearch] = useState('');
 	const [filter, setFilter] = useState('');
 	const detail = log || trace;
+	const scope = [runtime?.user?.subject, runtime?.ui.access, runtime?.ui.governance, access];
 	const query = useQuery({
-		queryKey: [
-			'spans',
-			runtime?.user?.subject,
-			runtime?.ui.governance,
-			access,
-			trace,
-			log,
-			detail ? null : range,
-			detail ? '' : filter
-		],
+		queryKey: ['spans', ...scope, trace, log, detail ? null : range, detail ? '' : filter],
 		queryFn: async () => {
 			if (log) {
 				const result = await getLog(log);
@@ -135,7 +127,12 @@ export function TraceExplorer({ showLogs }: { showLogs: () => void }) {
 				</Space>
 				{error ??
 					(entries.length ? (
-						<TraceDetail key={detail} entries={entries} />
+						<TraceDetail
+							key={detail}
+							entries={entries}
+							scope={scope}
+							fetchPayload={access?.tracePayloads === undefined}
+						/>
 					) : (
 						<Panel>
 							{query.isFetching
@@ -268,13 +265,28 @@ export function TraceExplorer({ showLogs }: { showLogs: () => void }) {
 	);
 }
 
-function TraceDetail({ entries }: { entries: LogEntry[] }) {
+function TraceDetail({
+	entries,
+	scope,
+	fetchPayload
+}: {
+	entries: LogEntry[];
+	scope: unknown[];
+	fetchPayload: boolean;
+}) {
 	const ordered = [...entries].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
 	const [selected, select] = useState('');
 
 	const ids = new Set(entries.map(r => r.spanId).filter(Boolean));
 	const roots = ordered.filter(r => !ids.has(r.parentSpanId));
 	const active = ordered.find(r => r.id === selected) ?? roots[0] ?? ordered[0];
+	const payload = useQuery({
+		queryKey: ['span-payload', ...scope, active.id],
+		enabled: fetchPayload && active.hasPayload && !active.payload,
+		queryFn: async () => (await getLog(active.id)).log?.payload ?? null,
+		retry: false,
+		gcTime: 0
+	});
 	function tree(flow: boolean) {
 		const visited = new Set<string>();
 		function node(r: LogEntry): React.ReactNode {
@@ -349,13 +361,15 @@ function TraceDetail({ entries }: { entries: LogEntry[] }) {
 						<strong>Span Attributes</strong>
 						<div>span.id: {active.spanId || '—'}</div>
 						<div>trace.id: {active.traceId || '—'}</div>
-						{Object.entries({ ...(active.attributes as object), ...active.payload }).map(
-							([k, v]) => (
-								<div key={k}>
-									{k}: {typeof v === 'object' ? <pre>{JSON.stringify(v, null, 2)}</pre> : String(v)}
-								</div>
-							)
-						)}
+						{payload.isError && <Alert type="error" message="Could not load span payload." />}
+						{Object.entries({
+							...(active.attributes as object),
+							...(active.payload ?? (payload.isSuccess ? payload.data : null))
+						}).map(([k, v]) => (
+							<div key={k}>
+								{k}: {typeof v === 'object' ? <pre>{JSON.stringify(v, null, 2)}</pre> : String(v)}
+							</div>
+						))}
 					</div>
 				</section>
 			</div>

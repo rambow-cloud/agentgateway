@@ -19,7 +19,7 @@ const pages = [
 	['/llm/models', 'LLM Models'],
 	['/llm/policies', 'LLM Policies'],
 	['/llm/guardrails', 'LLM Guardrails'],
-	['/llm/logs', 'Logs'],
+	['/llm/logs', 'Tracing'],
 	['/llm/analytics', 'Analytics'],
 	['/access/api-keys', 'API Keys'],
 	['/llm/playground', 'LLM Playground'],
@@ -50,10 +50,18 @@ test('core pages render with mocked gateway data', async ({ page }) => {
 	}
 });
 
+test('log settings still open from a deep link', async ({ page }) => {
+	await mockGateway(page);
+	await page.goto('/llm/logs?settings=logs');
+	await expect(
+		page.getByRole('checkbox', { name: /Include prompts and completions in logs/ })
+	).toBeVisible();
+});
+
 test('log table fits narrow windows without scrolling sideways', async ({ page }) => {
 	await page.setViewportSize({ width: 1100, height: 800 });
 	await mockGateway(page);
-	await page.goto('/llm/logs');
+	await page.goto('/llm/logs?view=requests');
 
 	await expect(page.locator('.log-call-preview')).toHaveText('Summarize the result.');
 	const content = page.locator('.log-table .ant-table-content');
@@ -139,7 +147,7 @@ test('log settings migrate prompt logging to the database LLM mode', async ({ pa
 	};
 	const gateway = await mockGateway(page, config);
 
-	await page.goto('/llm/logs');
+	await page.goto('/llm/logs?view=requests');
 	const settings = page.getByRole('button', { name: 'Settings', exact: true });
 	await settings.click();
 	const fullLogging = page.getByRole('checkbox', {

@@ -43,6 +43,10 @@ async function run() {
 				await expect(page.locator(".trace-flow button")).toHaveCount(
 					index ? 2 : 1,
 				);
+				if (!index) {
+					await expect(detail).toContainText("Show the sample");
+					await expect(detail).toContainText("Sample result");
+				}
 				await snap("detail");
 				if (index) {
 					await page

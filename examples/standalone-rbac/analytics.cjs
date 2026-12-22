@@ -67,7 +67,7 @@ async function check() {
 				page.getByText("No recorded requests", { exact: true }),
 			).toBeVisible();
 			await expect(exp).toBeDisabled();
-			await page.goto(origin + "/ui/llm/logs");
+			await page.goto(origin + "/ui/llm/logs?view=requests");
 			await expect(
 				page.getByRole("link", { name: "Analytics", exact: true }),
 			).toBeVisible();
@@ -85,7 +85,7 @@ async function check() {
 			errors.push("Unexpected analytics query");
 			return route.abort();
 		});
-		await page.goto(origin + "/ui/llm/logs");
+		await page.goto(origin + "/ui/llm/logs?view=requests");
 		await expect(
 			page.getByText(/team\/fast|gpt-4o-mini/).first(),
 		).toBeVisible();

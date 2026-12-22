@@ -145,7 +145,9 @@ func TestTracingBrowser(t *testing.T) {
 	defer db.Close()
 	const attrs = `{"service.name":"agentgateway-proxy","url.path":"/openai/*","http.request.method":"POST","route":"team-a/openai","agentgateway.user":"alice","gen_ai.request.model":"gpt-4o-mini","gen_ai.provider.name":"openai","gen_ai.usage.input_tokens":"39","gen_ai.usage.output_tokens":"184"}`
 	_, err = db.Exec(ctx, `INSERT INTO request_logs(id,started_at,completed_at,duration_ms,trace_id,span_id,http_status,gen_ai_request_model,input_tokens,output_tokens,has_payload,attributes_json)
-	VALUES('agw-test',now()-interval '2.346 seconds',now(),2346,$1,'ffffffffffffffff',200,'gpt-4o-mini',39,184,false,$2::jsonb)`, traceFixture, attrs)
+	VALUES('agw-test',now()-interval '2.346 seconds',now(),2346,$1,'ffffffffffffffff',200,'gpt-4o-mini',39,184,true,$2::jsonb)`, traceFixture, attrs)
+	check(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO request_log_payloads VALUES ('agw-test','[{"role":"user","content":"Show the sample"}]','[{"role":"assistant","content":"Sample result"}]')`)
 	check(t, err)
 	_, err = api.Usage.ExecContext(ctx, `INSERT INTO otel_traces_json SELECT now64(9)-INTERVAL 2 SECOND,?,'ffffffffffffffff','',2346000000,
 	'{"cluster_name":"east","k8s.namespace.name":"team-a"}'::JSON,?::JSON`, traceFixture, attrs)

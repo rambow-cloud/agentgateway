@@ -126,11 +126,12 @@ export function LogsPage() {
 				</StatusBanner>
 			</div>
 		);
-	if (view === 'requests' || queryParam('log'))
+	if (view === 'requests' || queryParam('log') || queryParam('settings') === 'logs')
 		return (
 			<TrafficLogs
 				showSpans={() => {
 					writeQueryParam('log', null, 'replace');
+					writeQueryParam('settings', null, 'replace');
 					setView('spans');
 				}}
 			/>
@@ -937,7 +938,11 @@ function AnalyticsView() {
 				}
 				actions={
 					<div className="button-row">
-						{access?.logs !== false && <Link to="/llm/logs">View logs</Link>}
+						{access?.logs !== false && (
+							<Link to="/llm/logs" search={{ view: 'requests' }}>
+								View logs
+							</Link>
+						)}
 						<AnalyticsExportDropdown
 							buckets={buckets}
 							groupBy={selectedGroupBy}
