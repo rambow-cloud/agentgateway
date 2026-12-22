@@ -1,0 +1,15 @@
+{
+  "Dashboard": "/ui/",
+  "Playground": "/ui/llm/playground",
+  "Tracing": "/ui/llm/logs",
+  "Cost Management": "/ui/llm/costs",
+  "Virtual Keys": "/ui/access/api-keys",
+  "Gateways": "/ui/inventory/gateways",
+  "Routes": "/ui/inventory/routes",
+  "Destinations": "/ui/inventory/destinations",
+  "Models": "/ui/inventory/models",
+  "Policies": "/ui/traffic/policies",
+  "Users & roles": "/ui/access/directory",
+  "Client Setup": "/ui/access/client-setup",
+  "Settings": "/ui/settings"
+}
