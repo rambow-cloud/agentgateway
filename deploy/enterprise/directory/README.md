@@ -4,7 +4,7 @@
 
 ## 升级
 
-在 PostgreSQL 17 的既有混合存储中执行。每个数据库或独立 schema 只对应一个目录和 issuer。先备份数据库，在恢复出来的副本验证，再于低流量窗口执行。以下命令从本目录运行，使用已有的 PG 环境变量或连接服务，使用与应用写入配置相同的非超级用户和可信 search_path。该角色须拥有 agw_config_resources 及在目标 schema 建表和创建函数的权限。
+在 PostgreSQL 17 的既有混合存储中执行。每个数据库或独立 schema 只对应一个目录和 issuer。先备份数据库，在恢复出来的副本验证，再于低流量窗口执行。以下命令从本目录运行，使用已有的 PG 环境变量或连接服务，使用与应用写入配置相同的非超级用户和可信 search_path，并确认 current_schema() 是目标库的 schema。脚本会将查找路径固定到该 schema。该角色须拥有 agw_config_resources 及在目标 schema 建表和创建函数的权限。
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -c 'SELECT current_database(), current_schema(), current_user'

@@ -7,7 +7,9 @@ for _ in {1..60}; do
     docker exec "$db" pg_isready -h 127.0.0.1 -q -U postgres && break
     sleep 1
 done
-sql() { docker exec -i "$db" psql -XqAt -U postgres -v ON_ERROR_STOP=1 -v VERBOSITY=terse; }
+docker exec "$db" mkdir /tmp/directory
+for file in *.sql; do docker cp "$file" "$db":/tmp/directory/; done
+sql() { docker exec -i -w /tmp/directory "$db" psql -XqAt -U postgres -v ON_ERROR_STOP=1 -v VERBOSITY=terse; }
 cat ../../../crates/agentgateway/src/config_store/postgres_migrations/*.sql fixture.sql | sql
 source_row() { sql <<<"SELECT row_to_json(r) FROM agw_config_resources r"; }
 for problem in 'duplicate workspace name' 'missing organization member'; do
@@ -25,11 +27,34 @@ for problem in 'duplicate workspace name' 'missing organization member'; do
     sql <<<"DELETE FROM agw_config_resources"
     sql <fixture.sql
 done
+sql <<'SQL'
+UPDATE agw_config_resources SET value_json=jsonb_set(jsonb_set(jsonb_set(
+    value_json,'{groups,0,members,0}','"ghost"'),'{groups,0,grants,0,workspace}','"gone"'),'{suspended,0}','"absent"');
+SQL
+[[ "$(sql <check.sql)" == 'missing group member in g|a|ghost
+missing group workspace in g|a|gone
+missing suspended user||absent' ]]
+if error=$(sql <up.sql 2>&1); then exit 1; fi
+[[ "$error" == *'Orphaned suspension'* ]]
+sql <<<"DELETE FROM agw_config_resources"
+sql <fixture.sql
 original=$(source_row)
 [[ -z "$(sql <check.sql)" ]]
 sql <up.sql
 sql <up.sql
 [[ "$original" == "$(source_row)" ]]
+sql <<<"CREATE SCHEMA second"
+for script in check.sql up.sql down.sql; do
+    if error=$(sql <<<"SET search_path=second,public;
+        \i $script" 2>&1); then exit 1; fi
+    [[ "$error" == *'No configuration store in the current schema'* ]]
+done
+{
+    echo 'SET search_path=second,public;'
+    cat ../../../crates/agentgateway/src/config_store/postgres_migrations/*.sql
+    printf '\\i up.sql\n\\i down.sql\n\\i down.sql\n'
+} | sql
+[[ "$(sql <<<"SELECT count(*) FROM agw_directory_users")" == 2 ]]
 sql <<'SQL'
 DO $$
 BEGIN

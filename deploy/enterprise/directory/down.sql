@@ -1,5 +1,6 @@
 -- Keep source and history. Reapplying up.sql reconstructs the current projection.
 BEGIN;
+\ir scope.sql
 LOCK TABLE agw_config_resources IN SHARE ROW EXCLUSIVE MODE;
 DROP TRIGGER IF EXISTS agw_directory_remove ON agw_config_resources;
 DROP TRIGGER IF EXISTS agw_directory_write ON agw_config_resources;

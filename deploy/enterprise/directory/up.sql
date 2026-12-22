@@ -1,6 +1,7 @@
 -- Run in the existing configuration store schema. The source and projection
 -- change in the same transaction, including SCIM, deprovisioning and rollback.
 BEGIN;
+\ir scope.sql
 LOCK TABLE agw_config_resources IN SHARE ROW EXCLUSIVE MODE;
 
 CREATE TABLE IF NOT EXISTS agw_directory_history (
