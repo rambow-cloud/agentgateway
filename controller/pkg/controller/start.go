@@ -235,6 +235,12 @@ func (c *ControllerBuilder) Build() (*syncer.Syncer, error) {
 			XdsTLS:           globalSettings.IsXdsTLSEnabled(),
 			XdsTLSSecretName: apisettings.TLSSecretName,
 			ControlPlaneNs:   namespaces.GetPodNamespace(),
+			Database: deployer.DatabaseSettings{
+				Backend:        globalSettings.BudgetBackend,
+				SecretName:     globalSettings.DatabaseURLSecretName,
+				SecretKey:      globalSettings.DatabaseURLSecretKey,
+				MaxConnections: globalSettings.DatabaseMaxConnections,
+			},
 		},
 		AgwCollections:        c.cfg.AgwCollections,
 		AgentgatewayClassName: c.cfg.AgentgatewayClassName,

@@ -170,6 +170,9 @@ func (gp *GatewayParameters) PostProcessObjects(ctx context.Context, obj common.
 		if err := gp.agwHelmValuesGenerator.oidcCookieKeys.Apply(ctx, gw, rendered); err != nil {
 			return nil, err
 		}
+		if err := gp.agwHelmValuesGenerator.database.apply(ctx, gw, rendered); err != nil {
+			return nil, err
+		}
 	}
 
 	return rendered, nil

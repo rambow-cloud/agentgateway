@@ -209,7 +209,7 @@ func NewGatewayReconciler(
 	r.secretClient.AddEventHandler(parentHandler)
 
 	// Re-render all managed Gateways when system defaults change, including deletion.
-	gwParams.WatchDimensions(controllers.ObjectHandler(func(_ controllers.Object) {
+	gwParams.WatchProxyDefaults(controllers.ObjectHandler(func(_ controllers.Object) {
 		for _, gw := range cfg.AgwCollections.GatewaysForDeployer.List() {
 			r.queue.Add(types.NamespacedName{Namespace: gw.Namespace, Name: gw.Name})
 		}
