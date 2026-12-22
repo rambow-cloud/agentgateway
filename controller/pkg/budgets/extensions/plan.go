@@ -90,19 +90,41 @@ func validTemplate(obj common.KubeObject) bool {
 		if r.Spec.Selector == nil || r.Spec.Selector.MatchLabels["app"] != r.Name || r.Spec.Template.Labels["app"] != r.Name || len(pod.Containers) != 1 {
 			return false
 		}
+		password, local := false, false
 		for _, env := range pod.Containers[0].Env {
-			if env.Name == "REDIS_PASSWORD" && (env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil) {
+			switch env.Name {
+			case "REDIS_PASSWORD":
+				if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil || env.ValueFrom.SecretKeyRef.Name != "ext-cache-password" {
+					return false
+				}
+				password = true
+			case "REDIS_URL":
+				if !strings.HasPrefix(env.Value, "ext-cache:") {
+					return false
+				}
+				local = true
+			case "REDIS_USER", "REDIS_CA_CERT":
+				return false
+			case "REDIS_DB":
+				if env.Value != "0" {
+					return false
+				}
+			}
+		}
+		if !password || local != (r.Name == "rate-limiter") {
+			return false
+		}
+		found := false
+		for _, v := range pod.Volumes {
+			if v.Name != "identity" {
+				continue
+			}
+			if found || v.Secret == nil || v.Secret.SecretName != "rate-limiter-identity" {
 				return false
 			}
+			found = true
 		}
-		if r.Name == "ext-cache" {
-			return true
-		}
-		for _, v := range pod.Volumes {
-			if v.Name == "identity" && v.Secret != nil {
-				return true
-			}
-		}
+		return found == (r.Name == "rate-limiter")
 	}
 	return false
 }
@@ -116,11 +138,13 @@ type Plan struct {
 // Keep normal class names recognizable. Long names and dotted names need
 // a stable DNS label for the Service and for matching the Redis NetworkPolicy.
 func Suffix(name string) string {
-	if len(name) <= 50 && len(validation.IsDNS1123Label(name)) == 0 {
+	// Reserve the encoded namespace even for literal names that look encoded.
+	const prefix = "agw-h-"
+	if len(name) <= 50 && !strings.HasPrefix(name, prefix) && len(validation.IsDNS1123Label(name)) == 0 {
 		return name
 	}
 	digest := sha256.Sum256([]byte(name))
-	return fmt.Sprintf("%.33s-%x", strings.ReplaceAll(name, ".", "-"), digest[:8])
+	return fmt.Sprintf("%s%x", prefix, digest[:20])
 }
 
 type component struct {
@@ -246,10 +270,8 @@ func (p *Plan) redis(container *corev1.Container, id string, cfg selection) erro
 			if auth != nil || external != nil {
 				continue
 			}
-			if v.ValueFrom.SecretKeyRef.Name == "ext-cache-password" {
-				p.Password = "ext-cache-password-" + id
-				v.ValueFrom.SecretKeyRef.Name = p.Password
-			}
+			p.Password = "ext-cache-password-" + id
+			v.ValueFrom.SecretKeyRef.Name = p.Password
 		case "REDIS_USER":
 			if auth != nil || external != nil {
 				continue
@@ -264,6 +286,9 @@ func (p *Plan) redis(container *corev1.Container, id string, cfg selection) erro
 		for _, item := range []struct{ name, key string }{{"REDIS_PASSWORD", cmp.Or(auth.PasswordKey, "password")}, {"REDIS_USER", auth.UsernameKey}} {
 			if item.key == "" {
 				continue
+			}
+			if len(validation.IsConfigMapKey(item.key)) != 0 {
+				return errors.New("invalid Redis credential key")
 			}
 			env = append(env, corev1.EnvVar{Name: item.name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: auth.SecretName}, Key: item.key,

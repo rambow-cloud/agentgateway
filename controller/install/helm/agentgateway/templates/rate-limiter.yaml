@@ -1,7 +1,7 @@
 {{- $auto := include "agentgateway.classBudgets" . -}}
 {{- $r := .Values.rateLimiter -}}
 {{- if or $auto $r.enabled }}
-{{- $redis := $r.redis }}
+{{- $redis := include "agentgateway.budgetRedis" . | fromJson }}
 {{- $probe := $r.pod.readinessProbe.httpGet }}
 {{- if and $r.enabled .Values.extensionDeployer.enabled }}
 {{- fail "Helm-installed rateLimiter requires extensionDeployer.enabled=false" }}
@@ -95,7 +95,7 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
 
 {{- define "agentgateway.limiterWorkloads" -}}
 {{- $r := .Values.rateLimiter -}}
-{{- $redis := $r.redis -}}
+{{- $redis := include "agentgateway.budgetRedis" . | fromJson -}}
 {{- $probe := $r.pod.readinessProbe.httpGet -}}
 {{- $local := and (not $redis.external.url) (eq $redis.service.name "ext-cache") -}}
 {{- $ns := .Release.Namespace -}}

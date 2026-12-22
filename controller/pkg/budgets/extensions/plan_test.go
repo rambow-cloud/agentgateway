@@ -25,6 +25,7 @@ func TestClassTemplates(t *testing.T) {
 	for _, kind := range []string{"Budget", "Policy", "Parameters"} {
 		args = append(args, "--api-versions", "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway"+kind)
 	}
+	args = append(args, "--set", "rateLimiter.redis.external.url=old:6379,rateLimiter.redis.auth.enabled=true,rateLimiter.redis.auth.secretName=old,rateLimiter.redis.certs.enabled=true,extCache.auth.enabled=true")
 	out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
 	require.NoError(t, err, string(out))
 	var cm corev1.ConfigMap
@@ -72,6 +73,9 @@ func TestClassTemplates(t *testing.T) {
 			}
 		}
 	}
+	encoded := Suffix("regional.west")
+	require.NotEqual(t, encoded, Suffix(encoded))
+	require.NotEqual(t, encoded, Suffix("regional-west-4c179ef941afdf51"))
 	check("internal")
 	check("external")
 	require.Empty(t, validation.IsDNS1035Label("rate-limiter-"+Suffix("region."+strings.Repeat("a", 62))))
@@ -88,9 +92,24 @@ func TestClassTemplates(t *testing.T) {
 	require.Equal(t, "3", vars["REDIS_DB"].Value)
 	require.Equal(t, "login", vars["REDIS_PASSWORD"].ValueFrom.SecretKeyRef.Name)
 	require.Equal(t, "name", vars["REDIS_USER"].ValueFrom.SecretKeyRef.Key)
+	bad := params(fields{"extCache": fields{"auth": fields{"secretName": "login", "passwordKey": "../bad"}}})
+	_, err = templates.Render(cls, bad)
+	require.Error(t, err)
 	external.SetNamespace("apps")
 	_, err = templates.Render(cls, external)
 	require.Error(t, err)
+	for _, tc := range []struct{ name, old, next string }{
+		{"cache.yaml", "      containers:", "      volumes: [{name: identity, emptyDir: {}}]\n      containers:"},
+		{"limiter.yaml", "secretName: rate-limiter-identity", "secretName: wrong"},
+		{"limiter.yaml", "- name: identity\n        secret:", "- name: identity\n        emptyDir: {}\n      - name: identity\n        secret:"},
+	} {
+		mutated := strings.Replace(cm.Data[tc.name], tc.old, tc.next, 1)
+		require.NotEqual(t, cm.Data[tc.name], mutated)
+		files[tc.name].Data = []byte(mutated)
+		_, err = Load(files, "system")
+		require.ErrorContains(t, err, "invalid Deployment")
+		files[tc.name].Data = []byte(cm.Data[tc.name])
+	}
 	files["limiter.yaml"].Data = nil
 	_, err = Load(files, "system")
 	require.Error(t, err)
