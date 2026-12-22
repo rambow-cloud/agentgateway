@@ -64,7 +64,7 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 			}
 
 			cfg, enabled := traffic["entBudgetEnforcement"].(map[string]any)
-			var keys sets.Set[string]
+			var keys budgets.Dimensions
 			if enabled {
 				cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
 				keys = budgetKeys(cm)
@@ -102,40 +102,25 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 	return AgwPlugin{ContributesPolicies: map[schema.GroupKind]PolicyPlugin{nativeGV.WithKind("EnterpriseAgentgatewayBudget").GroupKind(): {Build: build}}}
 }
 
-func budgetKeys(cm *core.ConfigMap) sets.Set[string] {
+func budgetKeys(cm *core.ConfigMap) budgets.Dimensions {
 	if cm == nil || cm.DeletionTimestamp != nil {
 		return nil
 	}
-	cfg, err := dimensions.Parse(cm.Data[dimensions.Key])
-	if err != nil {
-		return nil
-	}
-	keys := sets.New("model", "provider", "requestedModel")
-	for _, d := range slices.Concat(cfg.Hierarchy, cfg.Attributes) {
-		keys.Insert(d.ID)
-	}
-	return keys
+	return budgets.Keys(cm.Data[dimensions.Key])
 }
 
-// A single unknown dimension invalidates the entire budget, not its siblings
-// discovered by the same policy. Input types and limits are validated by the CRD.
-func budgetEntries(b *nativeObject, keys sets.Set[string]) []*api.BudgetEnforcement_Entry {
+func budgetEntries(b *nativeObject, keys budgets.Dimensions) []*api.BudgetEnforcement_Entry {
 	if b.GetDeletionTimestamp() != nil {
 		return nil
 	}
-	items, _, _ := unstructured.NestedSlice(b.Object, "spec", "budgets")
+	items, problem := budgets.Entries(b, keys)
+	if problem != nil {
+		return nil
+	}
 	var out []*api.BudgetEnforcement_Entry
 	for _, raw := range items {
 		item, _ := raw.(map[string]any)
-		subject, _, err := unstructured.NestedStringMap(item, "subject")
-		if err != nil {
-			return nil
-		}
-		for key := range subject {
-			if !keys.Has(key) {
-				return nil
-			}
-		}
+		subject, _, _ := unstructured.NestedStringMap(item, "subject")
 		str := func(path ...string) string { v, _, _ := unstructured.NestedString(item, path...); return v }
 		amount, _, _ := unstructured.NestedInt64(item, "limit", "amount")
 		entry := &api.BudgetEnforcement_Entry{

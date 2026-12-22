@@ -139,6 +139,10 @@ func qualified(ref fields, namespace string) string {
 }
 
 func parentDetails(o *object, status, ref fields, ns, kind string) fields {
+	return controllerParentDetails(o, status, ref, ns, kind, gatewayController)
+}
+
+func controllerParentDetails(o *object, status, ref fields, ns, kind, controller string) fields {
 	item := fields{"kind": kind, "namespace": ns, "name": ref["name"], "sectionName": ref["sectionName"], "port": ref["port"]}
 	for _, parent := range objects(status, "parents") {
 		actual, _ := parent["parentRef"].(fields)
@@ -147,7 +151,7 @@ func parentDetails(o *object, status, ref fields, ns, kind string) fields {
 			cmp.Or(value(actual, "kind"), "Gateway") != kind || cmp.Or(value(actual, "group"), "gateway.networking.k8s.io") != "gateway.networking.k8s.io" {
 			continue
 		}
-		if value(parent, "controllerName") != "agentgateway.dev/agentgateway" {
+		if value(parent, "controllerName") != controller {
 			continue
 		}
 		item["conditions"] = observed(parent, o.GetGeneration())

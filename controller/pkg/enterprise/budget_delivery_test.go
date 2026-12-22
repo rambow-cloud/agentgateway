@@ -110,9 +110,13 @@ func TestBudgetDelivery(t *testing.T) {
 	cm, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
 	check(t, err)
 	wait(2, false)
+	valid := cm.DeepCopy()
+	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: group, expression: apiKey.group}, {id: dept, expression: 'jwt.'}]"}
+	cm, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	check(t, err)
+	wait(0, false)
 	// Missing or unparsable dimensions fail open. Do not turn a configuration
 	// error into a no-match denial or reuse a stale budget snapshot.
-	valid := cm.DeepCopy()
 	cm.Object["data"] = fields{dimensions.Key: "hierarchy: ["}
 	cm, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
 	check(t, err)

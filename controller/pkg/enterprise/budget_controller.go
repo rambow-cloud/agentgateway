@@ -9,10 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/dynamicinformer"
+	"k8s.io/client-go/tools/cache"
 )
 
 const budgetController = "agentgateway.dev/budget-controller"
@@ -23,20 +25,59 @@ var gatewayClasses = inventory["traffic.gateway"].GroupVersion().WithResource("g
 // RunBudgetController has its own service account. In particular, neither UI
 // visibility nor permissions on API key Secrets affect namespace discovery.
 func (o Operator) RunBudgetController(ctx context.Context) error {
+	return (PostgresBudgetStatus{Operator: o}).watch(ctx, false)
+}
+
+// PostgresBudgetStatus runs on the elected control-plane leader. Namespace
+// discovery for budgets is independent of the filter applied to policy targets.
+type PostgresBudgetStatus struct {
+	Operator
+	ControllerName string
+	Filter         func(any) bool
+}
+
+func (o PostgresBudgetStatus) Start(ctx context.Context) error { return o.watch(ctx, true) }
+
+func (o PostgresBudgetStatus) watch(ctx context.Context, postgres bool) error {
 	f := dynamicinformer.NewDynamicSharedInformerFactory(o.Client, 0)
 	sources := []schema.GroupVersionResource{namespaceResource, gatewayClasses, inventory["traffic.gateway"], inventory["traffic.route"], enterprisePolicies, enterpriseBudgets}
+	var informers []cache.SharedIndexInformer
+	for _, source := range sources {
+		informers = append(informers, f.ForResource(source).Informer())
+	}
+	var config cache.SharedIndexInformer
+	if postgres {
+		config = o.dimensionsInformer()
+		informers = append(informers, config)
+	}
 	read := func(gvr schema.GroupVersionResource) []*object {
 		items := f.ForResource(gvr).Informer().GetStore().List()
-		result := make([]*object, len(items))
-		for i, item := range items {
-			result[i] = item.(*object)
+		result := make([]*object, 0, len(items))
+		for _, item := range items {
+			switch gvr {
+			case enterprisePolicies, inventory["traffic.gateway"], inventory["traffic.route"]:
+				if o.Filter != nil && !o.Filter(item) {
+					continue
+				}
+			}
+			result = append(result, item.(*object))
 		}
 		return result
 	}
-	return watchResources(ctx, f, "budgets", func(ctx context.Context) error {
-		input := budgetInputs{namespaces: read(namespaceResource), classes: read(gatewayClasses), gateways: read(inventory["traffic.gateway"]), routes: read(inventory["traffic.route"]), policies: read(enterprisePolicies), budgets: read(enterpriseBudgets)}
+	return watchInformers(ctx, "budgets", func(ctx context.Context) error {
+		input := budgetInputs{controllerName: o.ControllerName, namespaces: read(namespaceResource), classes: read(gatewayClasses), gateways: read(inventory["traffic.gateway"]), routes: read(inventory["traffic.route"]), policies: read(enterprisePolicies), budgets: read(enterpriseBudgets)}
 		index := input.build()
 		var failures []error
+		if postgres {
+			item, _, err := config.GetStore().GetByKey(o.Namespace + "/" + dimensions.Name)
+			if err != nil {
+				return err
+			}
+			cm, _ := item.(*object)
+			if err := o.syncBudgets(ctx, input.budgets, index, cm); err != nil {
+				failures = append(failures, err)
+			}
+		}
 		for _, policy := range input.policies {
 			if policy.GetDeletionTimestamp() != nil {
 				continue
@@ -52,10 +93,9 @@ func (o Operator) RunBudgetController(ctx context.Context) error {
 			}
 		}
 		return errors.Join(failures...)
-	}, sources...)
+	}, informers...)
 }
 
-// Only report attachment here. Budget Enforced requires data-plane confirmation.
 func attachmentStatus(policy *object, entry *enforcement) *object {
 	status, _ := policy.Object["status"].(fields)
 	existing := objects(status, "ancestors")
@@ -93,7 +133,11 @@ func attachmentStatus(policy *object, entry *enforcement) *object {
 			if len(problems) > 0 {
 				attached = condition("Attached", "False", "Pending", strings.Join(problems, "; "))
 			}
-			conditions = []any{condition("Accepted", "True", "Valid", "Policy accepted"), attached}
+			accepted := condition("Accepted", "True", "Valid", "Policy accepted")
+			if entry.warning != "" {
+				accepted = condition("Accepted", "True", "PartiallyValid", entry.warning)
+			}
+			conditions = []any{accepted, attached}
 		}
 		if ignored > 0 {
 			conditions = append(conditions, condition("StatusSummarized", "True", "StatusSummary", fmt.Sprintf("%d AncestorRefs ignored due to max status size", ignored)))

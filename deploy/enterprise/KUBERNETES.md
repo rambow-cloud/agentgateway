@@ -326,7 +326,9 @@ sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contrac
 
 ## 原生预算策略挂载和跨空间发现
 
-在已安装上文 Gateway API、GatewayClass 和企业 CRD 的集群执行。每个集群只部署一份[发现控制器](budget-controller.yaml)。使用独立 ServiceAccount 读取集群内的 Namespace、GatewayClass、Gateway、HTTPRoute、EnterpriseAgentgatewayPolicy 和 EnterpriseAgentgatewayBudget，只可更新策略状态，无 Secret 权限。保留原有按空间安装的 Operator 和 UI 权限。先检查集群级权限，再执行以下命令。
+使用 PostgreSQL 时，先安装 Gateway API、GatewayClass 和上文企业 CRD，再按下文配置 `budgets.backend=postgres`。控制面会自动下发预算并由选举出的主副本写入策略和预算状态。每个集群仅使用一个负责原生预算状态的控制面。升级前若已安装旧的独立发现控制器，先用 `kubectl delete -f deploy/enterprise/budget-controller.yaml` 卸载，避免两个组件反复覆盖同一状态。
+
+仅在未启用 PostgreSQL、需要单独验证策略挂载的集群部署以下[发现控制器](budget-controller.yaml)。使用独立 ServiceAccount 读取集群内的 Namespace、GatewayClass、Gateway、HTTPRoute、EnterpriseAgentgatewayPolicy 和 EnterpriseAgentgatewayBudget，只可更新策略状态，无 Secret 权限。保留原有按空间安装的 Operator 和 UI 权限。先检查集群级权限，再执行以下命令。
 
 ```sh
 sed "s|agentgateway-enterprise:local|$REGISTRY/agentgateway-enterprise:$TAG|" deploy/enterprise/budget-controller.yaml | kubectl apply -f -
@@ -336,7 +338,13 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A -o 
 
 按[官方示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)配置 `spec.traffic.entBudgetEnforcement`。省略该字段会撤回预算挂载，空对象启用同空间发现。`discovery.namespaces.from` 可取 Same、Selector、All。Selector 只发现匹配标签的空间，策略自身所在空间也必须匹配。UI 的 watchNamespaces 不影响发现。
 
-在 `status.ancestors` 中查找 `agentgateway.dev/budget-controller`。未解析目标会产生 StatusSummary 和 Attached=False。Attached=True 仅说明目标已解析。此组件尚未将发现的原生预算下发到数据面，不能据此认定请求会被拦截。卸载前先移除策略中的 entBudgetEnforcement 并等待对应状态消失，然后执行 `kubectl delete -f deploy/enterprise/budget-controller.yaml`。
+在 `status.ancestors` 中查找 `agentgateway.dev/budget-controller`。未解析目标会产生 StatusSummary 和 Attached=False。Attached=True 仅说明目标已解析。独立发现控制器不下发预算。启用 PostgreSQL 时同时检查下列预算状态和实际请求。
+
+```sh
+kubectl get enterpriseagentgatewaybudgets.enterpriseagentgateway.solo.io -A -o json | jq '.items[] | {namespace:.metadata.namespace, name:.metadata.name, generation:.metadata.generation, conditions:.status.conditions}'
+```
+
+只使用 observedGeneration 与当前 generation 相同的条件。[官方排障说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/troubleshoot/)中 `Enforced=True` 表示有效预算已被策略选中。仍需检查每个代理的数据库日志并实测超额请求。`NotReferenced` 时检查策略目标和命名空间选择器。`DimensionsConfigNotFound` 或 `DimensionsConfigInvalid` 时修复控制面命名空间内的 `agentgateway-enterprise-budget-dimensions`，此时代理暂不执行预算。未知维度会让整份预算被忽略，检查 `EnforcementUnavailable` 和策略的 `PartiallyValid`。跨空间时只在预算侧展示具体条目和维度。未知日历时区会触发 `Accepted=True/PartiallyValid` 并按 UTC 执行，修正后新时区从零计数。
 
 [创建预算](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/#solo-ui)前，OIDC 控制台可用 GET `/api/config/budget-namespaces` 查询可选空间。在启用 costManagement 和 costManagementWrites 时，UI 账户仅按 watchNamespaces 中的名称 get Namespace（含控制器和发布空间）。监听全集群时才授予 list。返回的 covered 表示监听范围内有策略在当前代已挂载并通过 Same、Selector 或 All 发现该空间。外部空间的策略不可见，需将策略所在空间也纳入监听范围。partial 表示查询不完整。该接口不返回标签、网关或策略内容。命名空间候选只检查管理授权中的空间条件，保存时还会按条目名称、主体和当前授权重新校验。
 
@@ -423,7 +431,7 @@ kubectl -n "$NS" get gateway
 GW=ingress
 kubectl -n "$NS" get secret "$GW-agw-database" -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion
 kubectl -n "$NS" rollout status deployment/"$GW" --timeout=180s
-kubectl -n "$NS" logs deployment/"$GW" -c agentgateway | grep 'budget database schema is ready'
+kubectl -n "$NS" logs deployment/"$GW" -c agentgateway | grep 'xDS budget database schema is ready'
 ```
 
 使用 DaemonSet 时将命令中的 `deployment` 换成 `daemonset`。控制器只复制 `database.url.secretKey` 指向的值到目标 Secret 的 `url` 键，通过必需的 `secretKeyRef` 注入代理。预算连接优先使用此 URL，本地配置、请求日志与旧版计量保持各自连接。源 Secret 或键缺失时新 Pod 会出现 `CreateContainerConfigError`。同名 Secret 归属不符时检查 Gateway 的 `Programmed` 状态，控制器不会接管该 Secret。

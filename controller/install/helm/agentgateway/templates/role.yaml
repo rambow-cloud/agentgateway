@@ -42,6 +42,9 @@ rules:
 - apiGroups: ["enterpriseagentgateway.solo.io"]
   resources: ["enterpriseagentgatewaybudgets", "enterpriseagentgatewaypolicies"]
   verbs: ["list", "watch"]
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewaybudgets/status", "enterpriseagentgatewaypolicies/status"]
+  verbs: ["update"]
 {{- end }}
 
 # Watches agentgateway configuration resources.

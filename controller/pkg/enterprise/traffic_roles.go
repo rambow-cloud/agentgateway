@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic/dynamicinformer"
+	"k8s.io/client-go/tools/cache"
 
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 )
@@ -28,9 +29,7 @@ func (o Operator) RunRoleController(ctx context.Context) error {
 	cluster := dynamicinformer.NewDynamicSharedInformerFactory(o.Client, 0)
 	bindings := cluster.ForResource(trafficBindings).Informer()
 	policies := cluster.ForResource(enterprisePolicies).Informer()
-	config := dynamicinformer.NewFilteredDynamicSharedInformerFactory(o.Client, 0, o.Namespace, func(options *metav1.ListOptions) {
-		options.FieldSelector = kfields.OneTermEqualSelector("metadata.name", dimensions.Name).String()
-	}).ForResource(configMaps).Informer()
+	config := o.dimensionsInformer()
 	return watchInformers(ctx, "traffic-roles", func(ctx context.Context) error {
 		item, _, err := config.GetStore().GetByKey(o.Namespace + "/" + dimensions.Name)
 		if err != nil {
@@ -64,6 +63,12 @@ func (o Operator) RunRoleController(ctx context.Context) error {
 		}
 		return errors.Join(failures...)
 	}, bindings, config, policies)
+}
+
+func (o Operator) dimensionsInformer() cache.SharedIndexInformer {
+	return dynamicinformer.NewFilteredDynamicSharedInformerFactory(o.Client, 0, o.Namespace, func(options *metav1.ListOptions) {
+		options.FieldSelector = kfields.OneTermEqualSelector("metadata.name", dimensions.Name).String()
+	}).ForResource(configMaps).Informer()
 }
 
 func roleDimensions(cm *object) sets.Set[string] {

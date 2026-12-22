@@ -23,6 +23,7 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/apiclient"
 	"github.com/agentgateway/agentgateway/controller/pkg/common"
 	"github.com/agentgateway/agentgateway/controller/pkg/deployer"
+	"github.com/agentgateway/agentgateway/controller/pkg/enterprise"
 	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk"
 	"github.com/agentgateway/agentgateway/controller/pkg/pluginsdk/krtutil"
 	"github.com/agentgateway/agentgateway/controller/pkg/syncer"
@@ -141,6 +142,18 @@ func NewControllerBuilder(ctx context.Context, cfg StartConfig) (*ControllerBuil
 		return nil, err
 	}
 
+	if cfg.AgwCollections.Settings.BudgetBackend == "postgres" {
+		status := enterprise.PostgresBudgetStatus{
+			Operator:       enterprise.Operator{Client: cfg.Client.Dynamic(), Namespace: cfg.AgwCollections.SystemNamespace},
+			ControllerName: cfg.AgwControllerName,
+		}
+		if filter := cfg.Client.ObjectFilter(); filter != nil {
+			status.Filter = filter.Filter
+		}
+		if err := cfg.Manager.Add(status); err != nil {
+			return nil, err
+		}
+	}
 	logger.Info("starting controller builder")
 	cb := &ControllerBuilder{
 		agwSyncer: agwSyncer,
