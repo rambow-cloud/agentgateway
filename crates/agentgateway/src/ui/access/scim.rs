@@ -145,8 +145,12 @@ fn patch(mut current: Value, body: &Value) -> Result<Value, ErrorResponse> {
 				}
 				let items = current[path].as_array_mut().ok_or_else(invalid)?;
 				for item in value.as_array().ok_or_else(invalid)? {
-					if !items.contains(item) {
-						items.push(item.clone());
+					// Canonicalize omitted and null optional fields before comparing retries.
+					let email: crate::rbac::ScimEmail =
+						serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+					let email = json!(email);
+					if !items.contains(&email) {
+						items.push(email);
 					}
 				}
 			},

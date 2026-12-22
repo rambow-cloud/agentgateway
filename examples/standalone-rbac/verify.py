@@ -401,7 +401,7 @@ ui:
         assert result["totalResults"] == 1
         uid = result["Resources"][0]["id"]
         user_url = scim + "Users/" + uid
-        email = dict(value="dev@example.org", type="work", primary=True)
+        email = dict(value="dev@example.org", primary=True)
         profile = request(port, user_url, **service)
         update = dict(Operations=[dict(op="replace", path="emails", value=[email])])
         version = {"If-Match": profile["meta"]["version"]}
@@ -411,7 +411,7 @@ ui:
         rejected(user_url, "PUT", dict(person, admins=["scim-dev"]), 400)
         rejected(user_url, "PUT", dict(person, emails=[email, email]), 400)
         rejected(user_url, "PATCH", dict(update, role="global.Admin"), 400)
-        add_email = dict(Operations=[dict(op="add", path="emails", value=[email])])
+        add_email = dict(Operations=[dict(op="add", path="emails", value=[dict(email, type=None)])])
         assert request(port, user_url, "PATCH", add_email, **service) == saved
         clear = dict(Operations=[dict(op="remove", path="emails")])
         cleared = request(port, user_url, "PATCH", clear, **service)
