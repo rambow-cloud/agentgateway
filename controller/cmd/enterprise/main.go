@@ -27,15 +27,16 @@ func main() {
 	ui := flag.String("ui-dir", "", "serve the shared UI and API instead of reconciling")
 	costs := flag.Bool("cost-management", false, "enable budgets and virtual keys in the UI")
 	playground := flag.String("playground-origin", "", "public HTTPS gateway origin for Playground requests")
+	budgets := flag.Bool("budget-controller", false, "watch native budget attachments across namespaces")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *ns, *audience, *tls, *ui, *playground, *costs); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *ns, *audience, *tls, *ui, *playground, *costs, *budgets); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("enterprise operator stopped", "error", err)
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bool) error {
+func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, budgets bool) error {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return err
@@ -50,6 +51,12 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 		return err
 	}
 	operator := enterprise.Operator{Client: client, Namespace: ns}
+	if budgets {
+		if ui != "" {
+			return errors.New("budget controller requires its own service account")
+		}
+		return operator.RunBudgetController(ctx)
+	}
 	if ui == "" {
 		return operator.Run(ctx)
 	}

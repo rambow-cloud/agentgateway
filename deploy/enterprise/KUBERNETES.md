@@ -323,3 +323,17 @@ sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contrac
 ```
 
 [原生示例](contracts/samples/policy.yaml)在 HTTPRoute 上显式设置空对象 `spec.traffic.entBudgetEnforcement: {}`。省略该字段表示没有配置预算执行。targetRefs 与 targetSelectors 必须二选一。默认发现策略所在命名空间的预算，Selector 只包含匹配项，All 覆盖所有命名空间。参见[跨命名空间发现](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)。成功保存仅证明 API Server 接受了策略。请勿据此认定网关已执行扣费。
+
+## 原生预算策略挂载和跨空间发现
+
+在已安装上文 Gateway API、GatewayClass 和企业 CRD 的集群执行。每个集群只部署一份[发现控制器](budget-controller.yaml)。使用独立 ServiceAccount 读取集群内的 Namespace、GatewayClass、Gateway、HTTPRoute、EnterpriseAgentgatewayPolicy 和 EnterpriseAgentgatewayBudget，只可更新策略状态，无 Secret 权限。保留原有按空间安装的 Operator 和 UI 权限。先检查集群级权限，再执行以下命令。
+
+```sh
+sed "s|agentgateway-enterprise:local|$REGISTRY/agentgateway-enterprise:$TAG|" deploy/enterprise/budget-controller.yaml | kubectl apply -f -
+kubectl -n agw-system rollout status deploy/agw-budget-controller
+kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A -o json | jq '.items[] | {name:.metadata.name, namespace:.metadata.namespace, ancestors:.status.ancestors}'
+```
+
+按[官方示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)配置 `spec.traffic.entBudgetEnforcement`。省略该字段会撤回预算挂载，空对象启用同空间发现。`discovery.namespaces.from` 可取 Same、Selector、All。Selector 只发现匹配标签的空间，策略自身所在空间也必须匹配。UI 的 watchNamespaces 不影响发现。
+
+在 `status.ancestors` 中查找 `agentgateway.dev/budget-controller`。未解析目标会产生 StatusSummary 和 Attached=False。Attached=True 仅说明目标已解析。此组件尚未将发现的原生预算下发到数据面，不能据此认定请求会被拦截。卸载前先移除策略中的 entBudgetEnforcement 并等待对应状态消失，然后执行 `kubectl delete -f deploy/enterprise/budget-controller.yaml`。
