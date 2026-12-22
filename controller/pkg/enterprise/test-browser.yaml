@@ -10,6 +10,16 @@ config:
     database:
       enabled: true
 llm:
+  budgets:
+  - name: global
+    limit: {unit: USD, amount: 1000000}
+    window: {rolling: 720h}
+    onBudgetExceeded: Block
+  - name: per-key-budgets
+    subject: {user: alice}
+    limit: {unit: Tokens, amount: 25}
+    window: {rolling: 24h}
+    onBudgetExceeded: Block
   gateways: ingress
   discovery: disabled
   policies:

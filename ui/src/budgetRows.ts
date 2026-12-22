@@ -1,0 +1,118 @@
+export interface BudgetEntry {
+	name: string;
+	subject?: Record<string, string>;
+	limit: { amount: string; unit: 'USD' | 'Tokens' };
+	window?: {
+		rolling?: string;
+		unit?: 'Day' | 'Week' | 'Month' | 'Year';
+		alignment?: 'Calendar' | 'Fixed';
+		timeZone?: string;
+	};
+	onBudgetExceeded: 'Audit' | 'Block' | 'Degrade';
+}
+
+export interface BudgetStatus {
+	apiKeyName: string;
+	name: string;
+	limit: {
+		unit: 'USD' | 'Tokens';
+		amount: string;
+	};
+	usage: {
+		used: string;
+		remaining: string;
+		exceeded: boolean;
+	};
+	window: {
+		start: number;
+		/** Null for a budget without a window, which never resets. */
+		end: number | null;
+		durationMs: number | null;
+		expired: boolean;
+	};
+	onBudgetExceeded: 'Audit' | 'Block';
+	updatedAt: number;
+}
+
+export interface BudgetMetadata {
+	partial?: boolean;
+	enforced?: 'True' | 'False' | 'Unknown';
+	reason?: string;
+	budgetStatus?: BudgetStatus;
+}
+export interface BudgetRow extends BudgetMetadata {
+	kind: 'llm.budget';
+	id: string;
+	namespace?: string;
+	cluster?: string;
+	source: 'file' | 'database' | 'managed';
+	value: BudgetEntry | { budgets: BudgetEntry[] };
+}
+export type BudgetFilter = 'all' | 'within' | 'exceeded';
+
+export function entries(row: BudgetRow) {
+	return 'budgets' in row.value ? row.value.budgets : [row.value];
+}
+
+// The file may have changed since the last successful gateway reload.
+export function validateBudgetRows(rows: BudgetRow[]) {
+	for (const row of rows) {
+		const items = entries(row);
+		if (
+			!items.length ||
+			items.some(
+				e =>
+					typeof e.name !== 'string' ||
+					!['Audit', 'Block', 'Degrade'].includes(e.onBudgetExceeded) ||
+					typeof e.limit?.amount !== 'string' ||
+					!['USD', 'Tokens'].includes(e.limit.unit) ||
+					Object.values(e.subject ?? {}).some(value => typeof value !== 'string') ||
+					(e.window?.unit !== undefined && !Object.hasOwn(periods, e.window.unit))
+			)
+		) {
+			throw new Error('Invalid budget configuration');
+		}
+	}
+}
+
+export function scope(row: BudgetRow) {
+	return row.namespace
+		? [row.cluster, row.namespace].filter(Boolean).join('/')
+		: row.source === 'file'
+			? 'Configuration file'
+			: 'Database';
+}
+
+export function budgetState(row: BudgetRow) {
+	if (row.enforced === 'False') return 'inactive';
+	if (row.partial || !row.budgetStatus) return 'unknown';
+	return row.budgetStatus.usage.exceeded ? 'exceeded' : 'within';
+}
+
+export function filterBudgets(rows: BudgetRow[], filter: BudgetFilter, search: string) {
+	const query = search.trim().toLowerCase();
+	return rows.filter(
+		row =>
+			(filter === 'all' || budgetState(row) === filter) &&
+			[row.id, scope(row), ...entries(row).map(e => e.name)].some(value =>
+				value.toLowerCase().includes(query)
+			)
+	);
+}
+
+const periods = { Day: 'Daily', Week: 'Weekly', Month: 'Monthly', Year: 'Yearly' };
+export function budgetPeriod({ window }: BudgetEntry) {
+	if (!window) return 'Never resets';
+	if (window.unit)
+		return window.alignment === 'Calendar'
+			? `Calendar ${window.unit.toLowerCase()} · ${window.timeZone ?? 'UTC'}`
+			: periods[window.unit];
+	return `Rolling ${window.rolling}`;
+}
+
+export function budgetLimit({ limit: { unit, amount } }: BudgetEntry) {
+	const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
+	if (!match) return amount;
+	const whole = BigInt(match[1]).toLocaleString('en-US');
+	return unit === 'Tokens' ? `${whole} tokens` : `$${whole}.${(match[2] ?? '').padEnd(2, '0')}`;
+}

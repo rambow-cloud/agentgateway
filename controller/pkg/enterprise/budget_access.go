@@ -70,6 +70,19 @@ func (b budgetAccess) project(o *object) fields {
 		"kind": "llm.budget", "id": o.GetName(), "namespace": o.GetNamespace(),
 		"source": "managed", "partial": !complete, "value": fields{"budgets": items},
 	}
+	// Only expose current, non-sensitive status. Partial readers must not
+	// infer validation failures from entries they cannot see.
+	if complete {
+		status, _ := o.Object["status"].(fields)
+		for _, c := range objects(status, "conditions") {
+			if c["observedGeneration"] == o.GetGeneration() && c["type"] == "Enforced" {
+				row["enforced"] = c["status"]
+				if c["status"] == "False" {
+					row["reason"] = c["reason"]
+				}
+			}
+		}
+	}
 	// Notification channels can contain credentials. Do not expose raw webhook
 	// URLs, bodies or headers to viewers, even for a self-assigned entry.
 	if manage && editable(o) {

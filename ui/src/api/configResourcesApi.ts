@@ -1,5 +1,6 @@
-import { requestJson } from '@/api/base';
+import { requestJson, requestText } from '@/api/base';
 import { requestConfigWrite } from '@/api/configApi';
+import { type BudgetEntry, type BudgetMetadata, validateBudgetRows } from '@/budgetRows';
 import type { LocalAttachedRoute, LocalAttachedTCPRoute, LocalUIConfig } from '@/gateway-config';
 import type {
 	LlmConfig,
@@ -14,6 +15,7 @@ import type {
 
 export type ConfigResourceKind =
 	| 'modelCatalog'
+	| 'llm.budget'
 	| 'llm.provider'
 	| 'llm.model'
 	| 'llm.virtualModel'
@@ -46,35 +48,38 @@ export type TrafficGatewayResource = TrafficGateway & { name: string };
 export type TrafficRouteResource = LocalAttachedRoute & { name: string };
 export type TrafficTcpRouteResource = LocalAttachedTCPRoute & { name: string };
 
-export type ConfigResourceValue<K extends ConfigResourceKind> = K extends 'modelCatalog'
-	? { base?: unknown; custom?: unknown }
-	: K extends 'llm.settings'
-		? LlmSettingsResource
-		: K extends 'ui.settings'
-			? UiSettingsResource
-			: K extends 'llm.provider'
-				? LlmProvider
-				: K extends 'llm.model'
-					? LlmModel
-					: K extends 'llm.virtualModel'
-						? LlmVirtualModel
-						: K extends 'llm.apiKey' | 'identity.apiKey'
-							? VirtualApiKey
-							: K extends 'mcp.target'
-								? McpTargetResource
-								: K extends 'mcp.settings'
-									? McpSettingsResource
-									: K extends 'traffic.gateway'
-										? TrafficGatewayResource
-										: K extends 'traffic.route'
-											? TrafficRouteResource
-											: K extends 'traffic.tcpRoute'
-												? TrafficTcpRouteResource
-												: K extends PolicyResourceKind
-													? unknown
-													: never;
+export type ConfigResourceValue<K extends ConfigResourceKind> = K extends 'llm.budget'
+	? BudgetEntry | { budgets: BudgetEntry[] }
+	: K extends 'modelCatalog'
+		? { base?: unknown; custom?: unknown }
+		: K extends 'llm.settings'
+			? LlmSettingsResource
+			: K extends 'ui.settings'
+				? UiSettingsResource
+				: K extends 'llm.provider'
+					? LlmProvider
+					: K extends 'llm.model'
+						? LlmModel
+						: K extends 'llm.virtualModel'
+							? LlmVirtualModel
+							: K extends 'llm.apiKey' | 'identity.apiKey'
+								? VirtualApiKey
+								: K extends 'mcp.target'
+									? McpTargetResource
+									: K extends 'mcp.settings'
+										? McpSettingsResource
+										: K extends 'traffic.gateway'
+											? TrafficGatewayResource
+											: K extends 'traffic.route'
+												? TrafficRouteResource
+												: K extends 'traffic.tcpRoute'
+													? TrafficTcpRouteResource
+													: K extends PolicyResourceKind
+														? unknown
+														: never;
 
-export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKind> {
+export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKind>
+	extends BudgetMetadata {
 	kind: K;
 	id: string;
 	uid?: string;
@@ -111,9 +116,22 @@ export function listConfigResources() {
 }
 
 export function listConfigResourcesByKind<K extends ConfigResourceKind>(kind: K) {
-	return requestJson<ConfigResourcesResponse<K>>(
-		`/api/config/resources/${encodeURIComponent(kind)}`
-	);
+	const path = `/api/config/resources/${encodeURIComponent(kind)}`;
+	if (kind === 'llm.budget') {
+		// Preserve literal nanodollars and 64-bit integers in the presentation model.
+		return requestText(path).then((text): ConfigResourcesResponse<K> => {
+			const data: ConfigResourcesResponse<'llm.budget'> = JSON.parse(
+				text,
+				(key: string, value: unknown, context?: { source: string }) =>
+					key === 'amount' && typeof value === 'number'
+						? (context?.source ?? (Number.isSafeInteger(value) ? String(value) : '—'))
+						: value
+			);
+			validateBudgetRows(data.resources);
+			return data as ConfigResourcesResponse<K>;
+		});
+	}
+	return requestJson<ConfigResourcesResponse<K>>(path);
 }
 
 /** Creates or replaces resources. With `createOnly`, an existing one fails with 409. */

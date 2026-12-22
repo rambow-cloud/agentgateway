@@ -185,6 +185,7 @@ impl Budget {
 }
 
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub struct BudgetLimit {
 	pub unit: BudgetLimitUnit,
 	pub amount: BudgetAmount,
@@ -270,6 +271,7 @@ impl BudgetLimitUnit {
 }
 
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub struct BudgetWindow {
 	/// Duration of the fixed usage window, for example `1h`, `24h`, or `30d`.
 	/// Windows are aligned to the Unix epoch rather than starting with the first request: `1h`
@@ -281,7 +283,7 @@ pub struct BudgetWindow {
 }
 
 #[apply(schema_de!)]
-#[derive(Copy)]
+#[derive(Copy, PartialEq)]
 pub enum BudgetExceededAction {
 	#[serde(rename = "Audit")]
 	Audit,
@@ -306,14 +308,18 @@ pub struct MatchedBudgets {
 	pub(crate) budgets: Vec<Budget>,
 }
 
+fn attribute_id(scope: &str) -> String {
+	// A CEL value can exceed PostgreSQL's B-tree tuple limit.
+	format!(
+		"attribute:{}",
+		hex::encode(crate::crypto::digest::sha256(scope.as_bytes()))
+	)
+}
+
 impl MatchedBudgets {
 	fn id(&self, budget: &Budget) -> String {
 		if self.attribute {
-			// A CEL value can exceed PostgreSQL's B-tree tuple limit.
-			format!(
-				"attribute:{}",
-				hex::encode(crate::crypto::digest::sha256(self.api_key_id.as_bytes()))
-			)
+			attribute_id(&self.api_key_id)
 		} else {
 			budget_id(&self.api_key_id, budget)
 		}
@@ -437,6 +443,7 @@ impl BudgetPolicy {
 				counter.definition = None;
 			}
 		}
+		self.register_fixed(&registration.attributes)?;
 		self.attributes.store(Arc::new(registration.attributes));
 		// TODO: temporary migration from key-hash budget ids.
 		if self.database.get().is_some()

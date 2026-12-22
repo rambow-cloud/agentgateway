@@ -133,7 +133,7 @@ export function useConfigResourcesByKind<K extends ConfigResourceKind>(
 	const scope = data?.ui.governance;
 	// A policy can hide individual routes without changing the list permission.
 	const access = accessScope(data);
-	const watch = !!access && (options?.watch || kind === 'traffic.route');
+	const watch = options?.watch || (!!access && kind === 'traffic.route');
 	const hidden = !!scope && !scope.permissions[kind]?.includes('list');
 	const query = useQuery({
 		queryKey: ['configResources', kind, access],

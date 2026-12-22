@@ -2,7 +2,7 @@ export const routes = [
 	['cel', '/cel', 'CEL Playground'],
 	['llm-analytics', '/llm/analytics', 'Analytics'],
 	['llm-client-setup', '/access/client-setup', 'Client Setup'],
-	['llm-costs', '/llm/costs', 'LLM Costs'],
+	['llm-costs', '/llm/costs', 'Cost Management'],
 	['llm-get-started', '/llm/get-started', 'Enable LLM', 'unconfigured'],
 	['llm-guardrails', '/llm/guardrails', 'LLM Guardrails'],
 	['access-keys', '/access/api-keys', 'API Keys'],
