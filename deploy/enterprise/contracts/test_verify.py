@@ -12,10 +12,10 @@ class Contracts(unittest.TestCase):
         root = Path(os.environ["AGW_CONTRACTS"])
         cls.crds = compare(json.loads(p.read_bytes()) for p in (root / "crds").glob("*.json"))
 
-    def test_installed_budget_and_policy(self):
+    def test_installed_native_crds(self):
         chart = Path(__file__).resolve().parents[3] / "controller/install/helm/agentgateway-enterprise"
         docs = render(chart, "--include-crds", "--set", "image=test")
-        for kind in ["EnterpriseAgentgatewayBudget", "EnterpriseAgentgatewayPolicy"]:
+        for kind in ["EnterpriseAgentgatewayBudget", "EnterpriseAgentgatewayPolicy", "EnterpriseAgentgatewayRoleBinding"]:
             expected = self.crds[kind]
             installed = [d for d in docs if d["kind"] == "CustomResourceDefinition"
                          and d["metadata"]["name"] == expected["metadata"]["name"]]

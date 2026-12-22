@@ -23,6 +23,19 @@ go test -v -count=1 ./deploy/enterprise/contracts
 
 验证器不写入现有集群，不会迁移或接管已安装的资源。删除本次创建的本地基准目录即可清理。
 
+## 验证集群级流量角色
+
+本仓库的 agentgateway-enterprise Chart 包含官方 v2026.12.2 集群级 RoleBinding。已有 Helm release 升级时，先对照集群上的 CRD。Helm upgrade 不会自动更新 crds 目录中的定义。以下命令只检查差异和请求合法性。
+
+```bash
+kubectl diff -f controller/install/helm/agentgateway-enterprise/crds/enterpriseagentgateway.solo.io_enterpriseagentgatewayrolebindings.yaml
+# 安装 CRD 后验证样例
+kubectl apply --server-side --dry-run=server --validate=strict -f deploy/enterprise/contracts/samples/role.yaml
+kubectl get enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io
+```
+
+[官方流量角色](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/authorization/role-based/about/)通过 subjects[].dimensions 授予 roles，适用于整个集群。旧组 enterprise.agentgateway.dev 同名资源按 Namespace 管理密钥摘要，两组资源可同时存在。查询时请使用完整资源名。安装定义和通过 API 校验仅说明资源可存储，流量授权还依赖控制器、身份维度和引用角色的策略。
+
 ## 旧资源迁移预检
 
 预检只读取两个本地 JSON 快照和锁定的 CRD 目录，不连接 API Server。先核对当前上下文，确认两个资源组覆盖的命名空间、CRD 和 list 权限齐全。源文件含凭据摘要，请保存在私有目录，禁止上传。以下命令在仓库根目录执行，AGW_CONTRACTS 指向前面生成的基准。

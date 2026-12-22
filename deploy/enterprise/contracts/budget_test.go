@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-func TestBudgetPersistence(t *testing.T) {
+func TestInstalledResourcePersistence(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("requires envtest")
 	}
@@ -36,6 +36,7 @@ func TestBudgetPersistence(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(raw, obj))
 	require.NoError(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: obj.GetNamespace()}}))
 	checkBudgetPolicy(t, c)
+	t.Run("cluster role bindings", func(t *testing.T) { checkClusterRole(t, c) })
 	require.NoError(t, c.Create(ctx, obj, client.FieldValidation("Strict")))
 	spec := func(o *unstructured.Unstructured) map[string]any { return o.Object["spec"].(map[string]any) }
 	entries := spec(obj)["budgets"].([]any)
