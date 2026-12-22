@@ -65,9 +65,8 @@ func TestDimensionConfig(t *testing.T) {
 	check(t, err)
 	require.NotContains(t, call("writers", "PUT", removed, rv, "", 409), "team-b")
 	binding := contractSample(t, "role")
-	binding.SetNamespace("team-b")
 	objects(binding.Object["spec"].(fields), "subjects")[0]["dimensions"] = fields{"costCenter": []any{"cloud"}}
-	bindings := api.Client.Resource(trafficBindings).Namespace("team-b")
+	bindings := api.Client.Resource(trafficBindings)
 	_, err = bindings.Create(ctx, binding, metav1.CreateOptions{})
 	check(t, err)
 	call("writers", "PUT", original, rv, "", 409)
