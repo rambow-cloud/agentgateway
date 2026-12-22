@@ -35,14 +35,16 @@ import (
 )
 
 type AgwCollections struct {
-	trafficRoles         roleLookup
-	EnterpriseModels     krt.Collection[*nativeObject]
-	EnterpriseParameters kclient.Informer[*nativeObject]
-	BudgetRLS            *BudgetRLS
-	OurClient            kgwversioned.Interface
-	Client               apiclient.Client
-	KrtOpts              krtutil.KrtOptions
-	Settings             apisettings.Settings
+	EnterpriseBackends            krt.Collection[*agentgateway.AgentgatewayBackend]
+	EnterpriseBackendsByNamespace krt.Index[string, *agentgateway.AgentgatewayBackend]
+	trafficRoles                  roleLookup
+	EnterpriseModels              krt.Collection[*nativeObject]
+	EnterpriseParameters          kclient.Informer[*nativeObject]
+	BudgetRLS                     *BudgetRLS
+	OurClient                     kgwversioned.Interface
+	Client                        apiclient.Client
+	KrtOpts                       krtutil.KrtOptions
+	Settings                      apisettings.Settings
 
 	GatewaysForDeployer krt.Collection[collections.GatewayForDeployer]
 
@@ -260,6 +262,9 @@ func NewAgwCollections(
 		agwCollections.InferencePools = krt.WrapClient(kclient.NewDelayedInformer[*inf.InferencePool](client, inferencePoolGVR, kubetypes.StandardInformer, kclient.Filter{ObjectFilter: client.ObjectFilter()}), krtOptions.ToOptions("informer/InferencePools")...)
 	}
 	agwCollections.SetupIndexes()
+	if settings.EnableTrafficRoles {
+		agwCollections.watchEnterpriseBackends(filter)
+	}
 
 	if settings.EnableEnterpriseModels {
 		agwCollections.watchEnterpriseModels(filter)

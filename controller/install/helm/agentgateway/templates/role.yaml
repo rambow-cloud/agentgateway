@@ -34,7 +34,7 @@ rules:
 {{- end }}
 {{- if eq (lower (toString $trafficRoles)) "true" }}
 - apiGroups: ["enterpriseagentgateway.solo.io"]
-  resources: ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies"]
+  resources: ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies", "enterpriseagentgatewaybackends"]
   verbs: ["list", "watch"]
 {{- end }}
 

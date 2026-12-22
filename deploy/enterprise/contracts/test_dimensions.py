@@ -55,7 +55,7 @@ class BudgetDimensions(unittest.TestCase):
                      for r in d["rules"] if "enterpriseagentgateway.solo.io" in r["apiGroups"]]
             self.assertEqual(rules, [{
                 "apiGroups": ["enterpriseagentgateway.solo.io"],
-                "resources": ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies"],
+                "resources": ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies", "enterpriseagentgatewaybackends"],
                 "verbs": ["list", "watch"],
             }] if enabled else [])
 

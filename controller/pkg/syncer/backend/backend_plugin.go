@@ -36,21 +36,21 @@ var logger = logging.New("agentgateway/backend")
 
 // NewBackendPlugin creates a new plugin for AgentgatewayBackends
 func NewBackendPlugin(agw *plugins.AgwCollections, resolver remotehttp.Resolver, jwksLookup jwks.Lookup, credentialResolver kubeutils.CredentialResolver) plugins.AgwPlugin {
-	backends := map[schema.GroupKind]plugins.BackendPlugin{
-		wellknown.AgentgatewayBackendGVK.GroupKind(): {
+	build := func(gvk schema.GroupVersionKind, collection krt.Collection[*agentgateway.AgentgatewayBackend]) plugins.BackendPlugin {
+		return plugins.BackendPlugin{
 			BuildReferences: func(input plugins.PolicyPluginInput) krt.Collection[*plugins.PolicyAttachment] {
-				return krt.NewManyCollection(agw.Backends, func(ctx krt.HandlerContext, backend *agentgateway.AgentgatewayBackend) []*plugins.PolicyAttachment {
+				return krt.NewManyCollection(collection, func(ctx krt.HandlerContext, backend *agentgateway.AgentgatewayBackend) []*plugins.PolicyAttachment {
 					pc := plugins.PolicyCtx{
 						Krt:         ctx,
 						Collections: agw,
 						Grants:      input.Grants,
-						SourceGVK:   wellknown.AgentgatewayBackendGVK,
+						SourceGVK:   gvk,
 					}
 					return BuildAgwBackendReferences(pc, backend)
-				}, agw.KrtOpts.ToOptions("references/AgentgatewayBackendPolicyAttachments")...)
+				}, agw.KrtOpts.ToOptions("references/"+gvk.Kind+"PolicyAttachments")...)
 			},
 			Build: func(input plugins.PolicyPluginInput) (krt.StatusCollection[controllers.Object, any], krt.Collection[agwir.AgwResource]) {
-				status, col := krt.NewStatusManyCollection(agw.Backends, func(ctx krt.HandlerContext, backend *agentgateway.AgentgatewayBackend) (
+				status, col := krt.NewStatusManyCollection(collection, func(ctx krt.HandlerContext, backend *agentgateway.AgentgatewayBackend) (
 					*agentgateway.AgentgatewayBackendStatus,
 					[]agwir.AgwResource,
 				) {
@@ -59,16 +59,25 @@ func NewBackendPlugin(agw *plugins.AgwCollections, resolver remotehttp.Resolver,
 						Collections:        agw,
 						References:         input.References,
 						Grants:             input.Grants,
-						SourceGVK:          wellknown.AgentgatewayBackendGVK,
+						SourceGVK:          gvk,
 						Resolver:           resolver,
 						JWKSLookup:         jwksLookup,
 						CredentialResolver: credentialResolver,
 					}
 					return TranslateAgwBackend(pc, backend, input.References)
-				}, agw.KrtOpts.ToOptions("backends/Agentgateway")...)
-				return plugins.ConvertStatusCollection(status, agw.KrtOpts.ToOptions, "backends/Agentgateway"), col
+				}, agw.KrtOpts.ToOptions("backends/"+gvk.Kind)...)
+				if gvk == plugins.EnterpriseBackendGVK {
+					return nil, col
+				}
+				return plugins.ConvertStatusCollection(status, agw.KrtOpts.ToOptions, "backends/"+gvk.Kind), col
 			},
-		},
+		}
+	}
+	backends := map[schema.GroupKind]plugins.BackendPlugin{
+		wellknown.AgentgatewayBackendGVK.GroupKind(): build(wellknown.AgentgatewayBackendGVK, agw.Backends),
+	}
+	if agw.EnterpriseBackends != nil {
+		backends[plugins.EnterpriseBackendGVK.GroupKind()] = build(plugins.EnterpriseBackendGVK, agw.EnterpriseBackends)
 	}
 	if agw.Settings.EnableXBackend {
 		backends[wellknown.XBackendGVK.GroupKind()] = plugins.BackendPlugin{
@@ -86,6 +95,13 @@ func NewBackendPlugin(agw *plugins.AgwCollections, resolver remotehttp.Resolver,
 	return plugins.AgwPlugin{ContributesBackends: backends}
 }
 
+func backendKind(pc plugins.PolicyCtx) string {
+	if pc.SourceGVK == plugins.EnterpriseBackendGVK {
+		return pc.SourceGVK.Kind
+	}
+	return wellknown.AgentgatewayBackendGVK.Kind
+}
+
 func BuildAgwBackendReferences(
 	pc plugins.PolicyCtx,
 	backend *agentgateway.AgentgatewayBackend,
@@ -93,7 +109,7 @@ func BuildAgwBackendReferences(
 	var attachments []*plugins.PolicyAttachment
 	self := utils.TypedNamespacedName{
 		Namespace: backend.Namespace, Name: backend.Name,
-		Kind: wellknown.AgentgatewayBackendGVK.Kind,
+		Kind: backendKind(pc),
 	}
 	app := func(ref gwv1.BackendObjectReference) {
 		gk := schema.GroupKind{Group: string(ptr.OrDefault(ref.Group, "")), Kind: string(ptr.OrDefault(ref.Kind, wellknown.ServiceKind))}
@@ -248,6 +264,22 @@ func TranslateAgwBackend(
 ) (*agentgateway.AgentgatewayBackendStatus, []agwir.AgwResource) {
 	var results []agwir.AgwResource
 	backends, err := BuildAgwBackend(ctx, backend)
+	if ctx.SourceGVK == plugins.EnterpriseBackendGVK {
+		if err != nil {
+			backends = nil
+		}
+		// Type every generated resource, including MCP's static child backends.
+		prefix := ctx.SourceGVK.Group + "/" + ctx.SourceGVK.Kind + "/"
+		for _, be := range backends {
+			be.Name.Kind = new(ctx.SourceGVK.Kind)
+			be.Key = prefix + be.Key
+			for _, target := range be.GetMcp().GetTargets() {
+				if child, ok := target.Backend.GetKind().(*api.BackendReference_Backend); ok {
+					child.Backend = prefix + child.Backend
+				}
+			}
+		}
+	}
 	condition := metav1.Condition{
 		Type:               "Accepted",
 		Status:             metav1.ConditionTrue,
@@ -273,7 +305,7 @@ func TranslateAgwBackend(
 
 	gtws := references.LookupGatewaysForBackend(ctx.Krt, utils.TypedNamespacedName{
 		NamespacedName: config.NamespacedName(backend),
-		Kind:           wellknown.AgentgatewayBackendGVK.Kind,
+		Kind:           backendKind(ctx),
 	})
 	// handle all backends created as an MCPBackend backend may create multiple backends
 	for gateway := range gtws {

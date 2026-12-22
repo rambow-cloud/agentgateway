@@ -96,10 +96,14 @@ func TranslateMCPSelectorTargets(
 
 	matchingServices := krt.Fetch(ctx.Krt, ctx.Collections.Services, opts...)
 	if selector.Namespace != nil {
+		source := wellknown.AgentgatewayBackendGVK
+		if ctx.SourceGVK == plugins.EnterpriseBackendGVK {
+			source = ctx.SourceGVK
+		}
 		matchingServices = slices.Filter(matchingServices, func(service *corev1.Service) bool {
 			return service.Namespace == namespace || ctx.Grants.BackendAllowed(
 				ctx.Krt,
-				wellknown.AgentgatewayBackendGVK,
+				source,
 				gwv1b1.ObjectName(service.Name),
 				gwv1b1.Namespace(service.Namespace),
 				namespace,
