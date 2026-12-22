@@ -14726,6 +14726,24 @@
     "LocalLLMConfig": {
       "type": "object",
       "properties": {
+        "budgets": {
+          "description": "Independently enforced budgets selected by request attributes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttributeBudget"
+          }
+        },
+        "onNoMatchingBudget": {
+          "description": "Controls parsed inference requests that match no attribute budget.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalNoMatchingBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "discovery": {
           "description": "discovery controls wildcard expansion in the models endpoint. Defaults to the local catalog.",
           "$ref": "#/$defs/Discovery",
@@ -14796,6 +14814,61 @@
         }
       },
       "additionalProperties": false
+    },
+    "AttributeBudget": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "onUnresolvedSubject": {
+          "$ref": "#/$defs/UnresolvedSubjectAction",
+          "default": "Allow"
+        },
+        "name": {
+          "type": "string"
+        },
+        "limit": {
+          "$ref": "#/$defs/BudgetLimit"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BudgetWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onBudgetExceeded": {
+          "$ref": "#/$defs/BudgetExceededAction"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "limit",
+        "onBudgetExceeded"
+      ]
+    },
+    "UnresolvedSubjectAction": {
+      "type": "string",
+      "enum": [
+        "Allow",
+        "Block"
+      ]
+    },
+    "LocalNoMatchingBudget": {
+      "type": "string",
+      "enum": [
+        "Allow",
+        "Block"
+      ]
     },
     "Discovery": {
       "oneOf": [

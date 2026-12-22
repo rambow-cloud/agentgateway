@@ -6167,6 +6167,17 @@
 |`tcpRoutes[].backends[].policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
 |`tcpRoutes[].backends[].policies.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
 |`llm`|object|llm defines a set of LLM models to be exposed by the proxy. When configured, LLM models will be<br>served under the attached `gateways` using the standard serving paths (`/v1/models`, `/v1/chat/completions`, etc).|
+|`llm.budgets`|[]object|Independently enforced budgets selected by request attributes.|
+|`llm.budgets[].subject`|object||
+|`llm.budgets[].onUnresolvedSubject`|enum|Possible values: `Allow`, `Block`.|
+|`llm.budgets[].name`|string||
+|`llm.budgets[].limit`|object||
+|`llm.budgets[].limit.unit`|enum|Possible values: `USD`, `Tokens`.|
+|`llm.budgets[].limit.amount`|number||
+|`llm.budgets[].window`|object||
+|`llm.budgets[].window.rolling`|string|Duration of the fixed usage window, for example `1h`, `24h`, or `30d`.<br>Windows are aligned to the Unix epoch rather than starting with the first request: `1h`<br>follows UTC clock hours, `24h` starts at midnight UTC, and `30d` uses consecutive 30-day<br>periods rather than calendar months.|
+|`llm.budgets[].onBudgetExceeded`|enum|Possible values: `Audit`, `Block`.|
+|`llm.onNoMatchingBudget`|enum|Controls parsed inference requests that match no attribute budget.<br>Possible values: `Allow`, `Block`.|
 |`llm.discovery`|enum|discovery controls wildcard expansion in the models endpoint. Defaults to the local catalog.<br>Possible values: `catalog`, `disabled`.|
 |`llm.pathPrefix`|string|pathPrefix mounts the standard LLM endpoints under this path, for example /foo/v1/messages.<br>Defaults to the root. A non-empty prefix must start with `/`. Trailing slashes are ignored.<br>The prefix is removed before model routing.|
 |`llm.gateways`|string|gateways attaches the LLM routes to named gateways. This can take the form of `<gateway-name>` or `<gateway-name>/<listener-name>` to attach to a specific listener within a gateway.<br>When omitted and a gateway named `default` exists, the LLM API routes attach to it unless `port` is set.|

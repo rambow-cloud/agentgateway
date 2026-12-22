@@ -3398,3 +3398,85 @@ mcp:
 		"{err}"
 	);
 }
+
+#[tokio::test]
+async fn standalone_attribute_and_key_budgets() {
+	let raw = r#"
+config:
+  database: {url: "sqlite::memory:"}
+  standardAttributes:
+    team: 'request.headers["x-team"]'
+llm:
+  models:
+  - name: gpt-4o-mini
+    provider: openAI
+    params: {model: gpt-4o-mini, apiKey: local}
+  policies:
+    apiKey:
+      mode: strict
+      keys:
+      - key: sk-budget
+        metadata: {name: engineering}
+        budgets:
+        - name: daily
+          limit: {unit: USD, amount: 0.000000001}
+          window: {rolling: 24h}
+          onBudgetExceeded: Block
+  budgets:
+  - name: daily
+    subject: {team: "*", model: "*"}
+    limit: {unit: Tokens, amount: 100000}
+    window: {rolling: 24h}
+    onBudgetExceeded: Block
+  - name: lifetime
+    limit: {unit: USD, amount: 0.123456789}
+    onBudgetExceeded: Audit
+"#;
+	let exact = raw
+		.replace("0.000000001", "1000000000.000000001")
+		.replace("0.123456789", "1000000000.123456789");
+	let rendered = crate::config_store::materialize_config(&exact, &[]).unwrap();
+	assert!(rendered.contains("1000000000.123456789"));
+	let normalized = normalize_test_config(&rendered).await.unwrap();
+	let policy = http::budget::BudgetPolicy::default();
+	policy
+		.apply_registration(normalized.budget_registration)
+		.unwrap();
+	let keys = policy.status(None).unwrap().budgets;
+	assert_eq!(keys.len(), 1);
+	assert_eq!(keys[0].limit.amount, "1000000000.000000001");
+	for (key, value, diagnostic) in [
+		("name: lifetime", "name: daily", "duplicate budget name"),
+		(
+			"team: \"*\"",
+			"unconfigured: \"*\"",
+			"unknown standard attribute",
+		),
+		("100000", "1.1", "whole numbers"),
+		("100000", "-1", "negative"),
+		("0.123456789", "0.1234567891", "9 fractional digits"),
+		("0.123456789", "1e27", "database integer range"),
+		("0.123456789", "1, reserve: 20", "unknown field"),
+		("100000", "1000000000000000000.1", "whole numbers"),
+		(
+			"0.123456789",
+			"1000000000.0000000001",
+			"9 fractional digits",
+		),
+	] {
+		let err = normalize_test_config(&raw.replace(key, value))
+			.await
+			.unwrap_err();
+		assert!(
+			format!("{err:#}").contains(diagnostic),
+			"{key} {value}: {err:#}"
+		);
+	}
+	let err = normalize_test_config(&raw.replace("  database: {url: \"sqlite::memory:\"}\n", ""))
+		.await
+		.unwrap_err();
+	assert!(
+		format!("{err:#}").contains("llm.budgets requires config.database"),
+		"{err:#}"
+	);
+}

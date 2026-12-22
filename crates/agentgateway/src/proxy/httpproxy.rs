@@ -1333,6 +1333,7 @@ impl HTTPProxy {
 				log.llm_response = Default::default();
 				log.mcp_status = Default::default();
 				log.llm_request = None;
+				log.budget_settlements.retain(|s| !s.is_attribute());
 				log.retry_attempt = Some(n);
 				head.headers.insert(
 					HeaderName::from_static("x-retry-attempt"),
@@ -3256,6 +3257,15 @@ async fn send_backend_call(
 							llm_request.streaming,
 						);
 					});
+					log.add(|l| l.llm_request = Some(llm_request.clone()));
+					if crate::llm::checks_attribute_budgets(&req, &llm_request) {
+						inputs.cfg.budget_policy.apply_attributes(
+							&req,
+							llm_request.request_model.as_str(),
+							&llm_provider,
+							log.as_deref_mut(),
+						)?;
+					}
 					// If a user doesn't configure explicit overrides for connecting to a provider, setup default
 					// paths, TLS, etc.
 					llm
@@ -3292,7 +3302,7 @@ async fn send_backend_call(
 						)
 						.await?
 					};
-					log.add(|l| l.llm_request = Some(llm_request.clone()));
+
 					(req, response_policies, Some(llm_request))
 				},
 				RouteType::Models => {

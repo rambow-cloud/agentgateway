@@ -1,0 +1,337 @@
+use std::collections::{BTreeMap, HashSet};
+
+use ::cel::Value;
+use anyhow::ensure;
+
+use super::*;
+use crate::cel::{Executor, Expression};
+use crate::proxy::ProxyResponseReason;
+use crate::telemetry::log::{LoggingFields, RequestLog};
+
+#[apply(schema_de!)]
+pub(crate) struct AttributeBudget {
+	#[serde(default)]
+	subject: BTreeMap<String, String>,
+	#[serde(default)]
+	#[cfg_attr(feature="schema", schemars(extend("default" = "Allow")))]
+	on_unresolved_subject: UnresolvedSubjectAction,
+	name: String,
+	pub(super) limit: BudgetLimit,
+	#[serde(default)]
+	window: Option<BudgetWindow>,
+	on_budget_exceeded: BudgetExceededAction,
+}
+
+#[apply(schema_de!)]
+#[derive(Default, Copy)]
+pub(crate) enum UnresolvedSubjectAction {
+	#[default]
+	#[serde(rename = "Allow")]
+	Allow,
+	#[serde(rename = "Block")]
+	Block,
+}
+
+#[apply(schema_de!)]
+#[derive(Default, Copy)]
+pub(crate) enum LocalNoMatchingBudget {
+	#[default]
+	#[serde(rename = "Allow")]
+	Allow,
+	#[serde(rename = "Block")]
+	Block,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct AttributeBudgets {
+	entries: Vec<AttributeBudget>,
+	on_miss: Option<LocalNoMatchingBudget>,
+	expressions: BTreeMap<String, Arc<Expression>>,
+}
+
+impl AttributeBudget {
+	fn budget(&self) -> Budget {
+		Budget {
+			name: self.name.clone(),
+			limit: self.limit.clone(),
+			window: self.window.clone(),
+			on_budget_exceeded: self.on_budget_exceeded,
+		}
+	}
+}
+
+fn forbidden(message: &str, code: &str) -> ProxyError {
+	let body = serde_json::json!({"error":{"message":message,"type":"permission_error","code":code}});
+	let response = ::http::Response::builder()
+		.status(403)
+		.header("content-type", "application/json")
+		.body(crate::http::Body::from(body.to_string()))
+		.expect("static budget rejection response");
+	ProxyError::direct_response_from(ProxyResponseReason::Authorization, response)
+}
+
+impl AttributeBudgets {
+	pub(super) fn is_empty(&self) -> bool {
+		self.entries.is_empty()
+	}
+
+	pub(crate) fn compile(
+		entries: &[AttributeBudget],
+		fields: &LoggingFields,
+		database: bool,
+		on_miss: Option<LocalNoMatchingBudget>,
+	) -> anyhow::Result<Self> {
+		ensure!(
+			entries.is_empty() || database,
+			"llm.budgets requires config.database to be configured"
+		);
+		let mut names = HashSet::new();
+		let mut expressions = BTreeMap::new();
+		for entry in entries {
+			ensure!(!entry.name.is_empty(), "budget names must not be empty");
+			ensure!(
+				names.insert(&entry.name),
+				"duplicate budget name {:?} in llm.budgets",
+				entry.name
+			);
+			entry
+				.budget()
+				.validate()
+				.with_context(|| format!("llm.budgets[{}]", entry.name))?;
+			for key in entry.subject.keys() {
+				if matches!(key.as_str(), "model" | "provider") || expressions.contains_key(key) {
+					continue;
+				}
+				let field = format!("agentgateway.{key}");
+				let (_, expr) = fields
+					.add
+					.iter()
+					.find(|(k, _)| k.as_ref() == field)
+					.with_context(|| {
+						format!(
+							"llm.budgets[{}]: unknown standard attribute {key:?}",
+							entry.name
+						)
+					})?;
+				expressions.insert(key.clone(), expr.clone());
+			}
+		}
+		Ok(Self {
+			entries: entries.to_vec(),
+			on_miss,
+			expressions,
+		})
+	}
+
+	fn matches(
+		&self,
+		req: &crate::http::Request,
+		model: &str,
+		provider: &str,
+	) -> Result<Vec<MatchedBudgets>, ()> {
+		let exec = Executor::new_request(req);
+		let mut values = BTreeMap::from([
+			("model", Ok(model.to_owned())),
+			("provider", Ok(provider.to_owned())),
+		]);
+		for (key, expr) in &self.expressions {
+			let result = exec
+				.eval(expr)
+				.map_err(|_| "evaluation_error")
+				.and_then(|v| match v.always_materialize().as_ref() {
+					Value::String(s) => Ok(s.to_string()),
+					Value::Bytes(b) => std::str::from_utf8(b.as_ref())
+						.map(str::to_owned)
+						.map_err(|_| "invalid_utf8"),
+					Value::Bool(b) => Ok(b.to_string()),
+					Value::Int(n) => Ok(n.to_string()),
+					Value::UInt(n) => Ok(n.to_string()),
+					Value::Float(n) => Ok(n.to_string()),
+					Value::Null => Err("null"),
+					_ => Err("unsupported_type"),
+				});
+			values.insert(key.as_str(), result);
+		}
+		let mut matched = vec![];
+		'entry: for entry in &self.entries {
+			let mut scope = BTreeMap::new();
+			let mut unresolved = None;
+			for (key, want) in &entry.subject {
+				match values[key.as_str()].as_deref() {
+					Err(reason) => unresolved = Some((key, *reason)),
+					Ok("") => unresolved = Some((key, "empty")),
+					Ok(actual) if want == "*" || actual == want => {
+						scope.insert(key, actual);
+					},
+					Ok(_) => continue 'entry,
+				}
+			}
+			if let Some((key, reason)) = unresolved {
+				if matches!(entry.on_unresolved_subject, UnresolvedSubjectAction::Block) {
+					tracing::warn!(target: "budget", budget = entry.name, dimension = key, reason, "budget subject dimension diagnostic");
+					return Err(());
+				}
+				continue;
+			}
+			// Sorted keys plus JSON escaping make the id unambiguous even for arbitrary CEL strings.
+			matched.push(MatchedBudgets {
+				attribute: true,
+				api_key: String::new(),
+				api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
+				budgets: vec![entry.budget()],
+			});
+		}
+		Ok(matched)
+	}
+}
+
+impl BudgetPolicy {
+	fn register_scope(&self, group: &MatchedBudgets) -> anyhow::Result<()> {
+		let budget = &group.budgets[0];
+		self.configure_counter(
+			&group.id(budget),
+			&BudgetDefinition {
+				api_key_id: group.api_key_id.clone(),
+				api_key: String::new(),
+				budget: budget.clone(),
+				legacy_id: None,
+			},
+			Utc::now(),
+		)
+	}
+
+	#[allow(clippy::result_large_err)]
+	pub(crate) fn apply_attributes(
+		&self,
+		req: &crate::http::Request,
+		model: &str,
+		provider: &str,
+		log: Option<&mut RequestLog>,
+	) -> Result<(), ProxyError> {
+		let attrs = self.attributes.load();
+		if attrs.entries.is_empty() && attrs.on_miss.is_none() {
+			return Ok(());
+		}
+		let log = log
+			.context("missing budget settlement context")
+			.map_err(ProxyError::Processing)?;
+		let matches = attrs.matches(req, model, provider).map_err(|()| {
+			log.metrics.budget_unresolved_subject_rejections.inc();
+			forbidden("unresolved budget subject", "unresolved_budget_subject")
+		})?;
+		if matches.is_empty() {
+			let block = matches!(attrs.on_miss, Some(LocalNoMatchingBudget::Block));
+			let action = if block { "BLOCK" } else { "ALLOW" };
+			if log.budget_no_match_action.replace(action).is_none() {
+				log
+					.metrics
+					.budget_no_match_requests
+					.get_or_create(&crate::telemetry::metrics::BudgetMiss { action })
+					.inc();
+			}
+			return if block {
+				Err(forbidden("no matching budget", "no_matching_budget"))
+			} else {
+				Ok(())
+			};
+		}
+		for group in matches {
+			self
+				.register_scope(&group)
+				.map_err(ProxyError::Processing)?;
+			log.pending_budgets.push(group);
+		}
+		self.apply(log)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn rules() -> AttributeBudgets {
+		let entries = crate::serdes::yaml::from_str::<Vec<AttributeBudget>>(
+			r#"
+- name: global
+  limit: {unit: Tokens, amount: 1}
+  onBudgetExceeded: Audit
+- name: team
+  subject: {model: mini, team: "*", provider: openai}
+  onUnresolvedSubject: Block
+  limit: {unit: Tokens, amount: 1}
+  onBudgetExceeded: Block
+- name: personal
+  subject: {user: "*"}
+  limit: {unit: Tokens, amount: 10}
+  onBudgetExceeded: Block
+"#,
+		)
+		.unwrap();
+		let raw =
+			crate::serdes::yaml::from_str("team: 'request.headers[\"x-team\"]'\nuser: '42'").unwrap();
+		let fields = crate::config::standard_attributes(Some(&raw)).unwrap();
+		AttributeBudgets::compile(&entries, &fields, true, None).unwrap()
+	}
+
+	#[test]
+	fn unresolved_subject_requires_all_other_dimensions_to_match() {
+		let attrs = rules();
+		let req = crate::http::Request::default();
+		assert!(attrs.matches(&req, "mini", "openai").is_err());
+		assert_eq!(attrs.matches(&req, "other", "openai").unwrap().len(), 2);
+		assert_eq!(attrs.matches(&req, "mini", "other").unwrap().len(), 2);
+	}
+
+	#[tokio::test]
+	async fn matching_scopes_persist_without_leaking_into_key_status() {
+		let pool =
+			crate::database::DatabasePool::connect_with_max_connections("sqlite::memory:", Some(1))
+				.await
+				.unwrap();
+		let attrs = rules();
+		let scope = |team: &str| {
+			let mut req = crate::http::Request::default();
+			req.headers_mut().insert("x-team", team.parse().unwrap());
+			attrs.matches(&req, "mini", "openai").unwrap()
+		};
+		let policy = Arc::new(BudgetPolicy::default());
+		policy.initialize(pool.clone()).await.unwrap();
+		let idle = Arc::new(BudgetPolicy::default());
+		idle.initialize(pool.clone()).await.unwrap();
+		idle.attributes.store(Arc::new(attrs.clone()));
+		let long = scope(&"x".repeat(8000));
+		assert!(long[1].id(&long[1].budgets[0]).len() < 100);
+		let matched = scope("A");
+		assert_eq!(matched.len(), 3);
+		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(2);
+		for group in &matched {
+			policy.register_scope(group).unwrap();
+			assert!(policy.check(group).unwrap().is_none());
+			policy.settle(group, &usage);
+		}
+		policy.flush().await.unwrap();
+		idle.flush().await.unwrap();
+		idle.register_scope(&matched[1]).unwrap();
+		assert!(idle.check(&matched[1]).unwrap().is_some());
+		let restarted = Arc::new(BudgetPolicy::default());
+		restarted.initialize(pool).await.unwrap();
+		for (i, group) in scope("A").iter().enumerate() {
+			restarted.register_scope(group).unwrap();
+			assert_eq!(restarted.check(group).unwrap().is_some(), i == 1);
+			assert_eq!(
+				restarted
+					.counters
+					.get(&group.id(&group.budgets[0]))
+					.unwrap()
+					.amount,
+				Decimal::from(2)
+			);
+		}
+		for group in scope("B") {
+			restarted.register_scope(&group).unwrap();
+			assert!(restarted.check(&group).unwrap().is_none());
+		}
+		assert!(restarted.status(None).unwrap().budgets.is_empty());
+	}
+}

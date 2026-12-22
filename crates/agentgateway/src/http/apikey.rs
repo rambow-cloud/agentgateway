@@ -2,14 +2,13 @@ use std::collections::HashSet;
 use std::hash::Hash;
 
 use ::cel::Value;
-use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Deserializer, Serializer};
 use subtle::ConstantTimeEq;
 
 use crate::http::Request;
 use crate::http::auth::AuthorizationLocation;
-use crate::http::budget::{Budget, BudgetLimitUnit, MatchedBudgets, NANODOLLARS_PER_USD};
+use crate::http::budget::{Budget, MatchedBudgets};
 use crate::proxy::ProxyError;
 use crate::proxy::dtrace::{self, pol_result};
 use crate::{apply, *};
@@ -564,38 +563,7 @@ impl LocalAPIKey {
 				budget.name,
 				api_key.as_deref().unwrap_or_default(),
 			);
-			if let Some(window) = &budget.window {
-				let window_ms = window.rolling.as_millis();
-				anyhow::ensure!(
-					window_ms > 0,
-					"budget rolling windows must be greater than zero"
-				);
-				anyhow::ensure!(
-					window_ms <= i64::MAX as u128,
-					"budget rolling window is too large"
-				);
-			}
-			let amount = budget.limit.amount.decimal().normalize();
-			let multiplier = match budget.limit.unit {
-				BudgetLimitUnit::Usd => {
-					anyhow::ensure!(
-						amount.scale() <= 9,
-						"USD budget limits support at most 9 fractional digits"
-					);
-					NANODOLLARS_PER_USD
-				},
-				BudgetLimitUnit::Tokens => {
-					anyhow::ensure!(
-						amount.fract().is_zero(),
-						"token budget limits must be whole numbers"
-					);
-					1
-				},
-			};
-			anyhow::ensure!(
-				amount * Decimal::from(multiplier) <= Decimal::from(i64::MAX),
-				"budget limit exceeds database integer range"
-			);
+			budget.validate()?;
 		}
 		// Budget usage follows the server-managed key id, so regenerating the key value keeps the
 		// usage. File keys without an id fall back to the key hash.
@@ -606,6 +574,7 @@ impl LocalAPIKey {
 			.unwrap_or(key_hash.as_str())
 			.to_owned();
 		let budgets = (!budgets.is_empty()).then(|| MatchedBudgets {
+			attribute: false,
 			api_key: api_key.expect("budget API keys have a name"),
 			api_key_id,
 			budgets,

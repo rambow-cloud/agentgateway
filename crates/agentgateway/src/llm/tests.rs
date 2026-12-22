@@ -2552,6 +2552,64 @@ async fn messages_to_completions_final_transformation() {
 }
 
 #[tokio::test]
+async fn detect_budget_checks_require_parsed_inference() {
+	let provider = AIProvider::OpenAI(openai::Provider {
+		model_override: None,
+		moderation: None,
+	});
+	let backend = openai_test_backend_info();
+	let body = r#"{"model":"mini","messages":[]}"#;
+	for (path, content, raw, expected) in [
+		("/v1/chat/completions", "application/json", body, true),
+		("/v1/chat/completions", "text/plain", body, false),
+		("/v1/chat/completions", "application/json", "invalid", false),
+		("/v1/messages/count_tokens", "application/json", body, false),
+		(
+			"/v1beta/models/gemini:countTokens",
+			"application/json",
+			body,
+			false,
+		),
+		("/v1/custom", "application/json", body, true),
+		(
+			"/v1/custom",
+			"application/json",
+			r#"{"interaction":{"model":"mini"}}"#,
+			true,
+		),
+		(
+			"/v1/custom",
+			"application/json",
+			r#"{"message":{"model":"mini"}}"#,
+			true,
+		),
+		("/v1/custom", "application/json", "{}", false),
+	] {
+		let req = ::http::Request::builder()
+			.uri(path)
+			.header("content-type", content)
+			.body(Body::from(raw))
+			.unwrap();
+		let RequestResult::Success {
+			request,
+			llm_request,
+			..
+		} = provider
+			.process_detect_request(&backend, None, req, &mut None)
+			.await
+			.unwrap()
+		else {
+			panic!("expected detect success")
+		};
+		assert_eq!(
+			super::checks_attribute_budgets(&request, &llm_request),
+			expected,
+			"{path} {content} {raw}"
+		);
+	}
+}
+
+#[tokio::test]
 async fn detect_final_transformations_skip_opaque_bodies() {
 	use crate::llm::policy::Policy;
 
