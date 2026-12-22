@@ -16,6 +16,7 @@ import {
 	validateDraft
 } from '@/budgetDraft';
 import { type BudgetRow, budgetLimit, budgetPeriod } from '@/budgetRows';
+import { BudgetWindow } from '@/components/BudgetWindow';
 import { CurrencyContext, DisplayLimit } from '@/components/CostCurrency';
 import { StatusBanner } from '@/components/Primitives';
 import { fromDollars, toDollars } from '@/currency';
@@ -275,6 +276,8 @@ function EntryFields({
 					/>
 				</label>
 			)}
+			<BudgetWindow window={window} editing />
+			{editing && <p>Changing the reset period or calendar time zone starts a new allowance.</p>}
 			{!managed && (
 				<>
 					<strong>When the limit is reached</strong>

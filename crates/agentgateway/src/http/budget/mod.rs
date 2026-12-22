@@ -397,7 +397,10 @@ fn budget_id(api_key_id: &str, budget: &Budget) -> String {
 /// produces consecutive 30-day periods measured from 1970-01-01 rather than calendar months.
 /// UTC and fixed durations deliberately avoid daylight-saving and other local-calendar behavior.
 /// [`UNBOUNDED_WINDOW`] spans from the Unix epoch to the latest representable time.
-fn budget_window(now: UnixDate, rolling: Duration) -> anyhow::Result<(UnixDate, UnixDate)> {
+pub(crate) fn budget_window(
+	now: UnixDate,
+	rolling: Duration,
+) -> anyhow::Result<(UnixDate, UnixDate)> {
 	let unbounded = rolling == UNBOUNDED_WINDOW;
 	let rolling = TimeDelta::from_std(rolling).context("budget rolling window is too large")?;
 	let start = if unbounded {

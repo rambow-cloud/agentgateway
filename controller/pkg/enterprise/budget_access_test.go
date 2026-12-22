@@ -144,6 +144,16 @@ func TestBudgetDiagnostics(t *testing.T) {
 	require.NotContains(t, partial, "reason")
 }
 
+func TestCalendarBackendWarning(t *testing.T) {
+	o := contractSample(t, "budget")
+	items := objects(o.Object["spec"].(fields), "budgets")
+	items[0]["window"] = fields{"unit": "Month", "alignment": "Calendar"}
+	o.Object["status"] = fields{"conditions": []any{fields{"observedGeneration": o.GetGeneration(), "type": "Enforced", "status": "False", "reason": "EnforcementUnavailable", "message": "calendar-aligned windows are not supported by the rls budget backend; they require the postgres budget backend"}}}
+	row := fields{}
+	projectBudgetStatus(row, o, items)
+	require.Equal(t, map[string][]string{"alice-daily-tokens": {"Calendar window not enforced · Requires PostgreSQL"}}, row["entryWarnings"])
+}
+
 func TestNativeBudgetBrowser(t *testing.T) {
 	if os.Getenv("AGW_TEST_BROWSER") != "1" {
 		t.Skip("set AGW_TEST_BROWSER=1")

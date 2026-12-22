@@ -18,6 +18,7 @@ async function test(browser, mode, url) {
 		if (!process.env.AGW_SCREENSHOTS) return;
 		await page.mouse.move(0, 0);
 		await page.evaluate(() => document.fonts.ready);
+		await page.evaluate(() => window.scrollTo(0, 0));
 		await page.screenshot({
 			path: path.join(
 				process.env.AGW_SCREENSHOTS,
@@ -147,6 +148,15 @@ async function test(browser, mode, url) {
 			await snap("reader");
 			return;
 		}
+		const reset = page.locator("time").last();
+		const fixed = async (days) => {
+			const span = 86400000 * days;
+			const end = (Math.floor(Date.now() / span) + 1) * span;
+			await expect(reset).toHaveAttribute(
+				"datetime",
+				new Date(end).toISOString(),
+			);
+		};
 		const create = button(managed ? "Create Budget" : "New budget");
 		await create.click();
 		if (managed) {
@@ -156,7 +166,21 @@ async function test(browser, mode, url) {
 			await choose("Limit unit", "Tokens");
 			await choose("Rolling Resets", "Daily (24 hours)");
 			await choose("When exceeded", "BLOCK");
+			await fixed(1);
 			await snap("daily");
+			await choose("Rolling Resets", "Monthly (30 days)");
+			await fixed(30);
+			await snap("fixed-month");
+			await choose("Rolling Resets", "Calendar month");
+			await input("Time zone").fill("America/Los_Angeles");
+			await expect(reset).toHaveAttribute("datetime", /-01T0[78]:00:00.000Z$/);
+			await snap("calendar-month");
+			await input("Time zone").fill("America/Nowhere");
+			await expect(
+				page.getByText(/Unknown time zone. Using UTC/),
+			).toBeVisible();
+			await expect(reset).toHaveAttribute("datetime", /-01T00:00:00.000Z$/);
+			await snap("calendar-utc");
 			await button("Cancel").click();
 			await create.click();
 			await choose("Namespace", "team-a");
@@ -199,7 +223,19 @@ async function test(browser, mode, url) {
 			await choose("Dimension", "costCenter");
 			await input("Subject value").fill("finance");
 		} else {
+			await fixed(1);
 			await snap("daily");
+			await input("Rolling window").fill("720h");
+			await fixed(30);
+			await snap("fixed-month");
+			await input("Rolling window").fill("");
+			await expect(
+				page.getByText("Never resets", { exact: true }),
+			).toBeVisible();
+			await expect(reset).toHaveCount(0);
+			await snap("unbounded");
+			await input("Rolling window").fill("24h");
+			await fixed(1);
 			await expect(
 				page.getByRole("combobox", { name: "Display currency" }),
 			).toHaveCount(0);

@@ -191,6 +191,7 @@ pub fn router(
 		.route("/api/costs/models", get(cost_models))
 		.route("/api/costs/catalog", get(cost_catalog))
 		.route("/api/costs/refresh-base", post(refresh_base_costs))
+		.route("/api/config/budget-window", get(preview_budget_window))
 		.route("/api/budgets/status", get(budget_status))
 		.route_layer(axum::middleware::from_fn_with_state(
 			app.clone(),
@@ -1978,6 +1979,30 @@ async fn cost_models(
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowQuery {
+	rolling: Option<String>,
+}
+
+async fn preview_budget_window(Query(q): Query<WindowQuery>) -> Result<Json<Value>, ErrorResponse> {
+	let Some(text) = q.rolling else {
+		return Ok(Json(
+			serde_json::json!({"start":0,"end":null,"timeZone":"UTC"}),
+		));
+	};
+	let invalid = || ErrorResponse::Status(StatusCode::BAD_REQUEST, "Invalid rolling window".into());
+	let duration = agent_core::durfmt::parse(&text).map_err(|_| invalid())?;
+	if duration.as_millis() == 0 {
+		return Err(invalid());
+	}
+	let (start, end) =
+		crate::http::budget::budget_window(Utc::now(), duration).map_err(|_| invalid())?;
+	Ok(Json(
+		serde_json::json!({"start":start.timestamp_millis(),"end":end.timestamp_millis(),"timeZone":"UTC"}),
+	))
+}
+
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BudgetStatusQuery {
 	api_key_name: Option<String>,
@@ -2202,6 +2227,23 @@ async fn tail_logs(
 mod tests {
 	use super::*;
 	use crate::client::{self, Client};
+
+	#[tokio::test]
+	async fn standalone_budget_window_preview() {
+		let preview = |rolling: Option<&str>| {
+			preview_budget_window(Query(WindowQuery {
+				rolling: rolling.map(str::to_owned),
+			}))
+		};
+		assert!(preview(None).await.unwrap().0["end"].is_null());
+		let day = preview(Some("24h")).await.unwrap().0;
+		let start = day["start"].as_i64().unwrap();
+		assert_eq!(start % 86400000, 0);
+		assert_eq!(day["end"].as_i64().unwrap(), start + 86400000);
+		for invalid in ["0s", "-1h", "nope"] {
+			assert!(preview(Some(invalid)).await.is_err());
+		}
+	}
 
 	#[test]
 	fn native_budget_status_requires_private_admin_address() {
