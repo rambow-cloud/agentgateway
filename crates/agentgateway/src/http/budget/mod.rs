@@ -22,6 +22,8 @@ pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBu
 mod database;
 mod kubernetes;
 pub use kubernetes::KubernetesWindow;
+mod reset;
+pub(crate) use reset::ResetScope;
 mod status;
 
 pub use status::{
@@ -35,6 +37,7 @@ type UnixDate = chrono::DateTime<Utc>;
 /// attached during policy registration, regardless of which happens first.
 #[derive(Debug, Clone)]
 struct BudgetCounter {
+	stored_scope: Option<String>,
 	definition: Option<BudgetDefinition>,
 	amount: Decimal,
 	pending: Decimal,
@@ -61,6 +64,7 @@ impl BudgetCounter {
 		let rolling = (window_end - window_start).to_std()?;
 		Ok(Self {
 			definition: Some(definition.clone()),
+			stored_scope: None,
 			amount: Decimal::ZERO,
 			pending: Decimal::ZERO,
 			unit: Some(budget.limit.unit),
@@ -103,6 +107,7 @@ impl BudgetCounter {
 
 #[derive(Debug, Clone)]
 struct PersistedBudgetUsage {
+	scope: Option<String>,
 	window_start: UnixDate,
 	window_end: UnixDate,
 	unit: Option<BudgetLimitUnit>,
@@ -112,6 +117,7 @@ struct PersistedBudgetUsage {
 
 #[derive(Debug, Clone)]
 struct PendingBudgetUsage {
+	scope: Option<String>,
 	budget_id: String,
 	window_start: UnixDate,
 	window_end: UnixDate,

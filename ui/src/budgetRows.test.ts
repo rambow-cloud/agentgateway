@@ -6,9 +6,11 @@ import {
 	budgetLimit,
 	budgetPeriod,
 	budgetState,
+	currentUsage,
 	decimalAmount,
 	entries,
 	filterBudgets,
+	nearLimit,
 	stillEditable,
 	validateBudgetRows
 } from '#budgetRows.ts';
@@ -157,4 +159,33 @@ test('filter by a custom dimension and its value across budget sources', () => {
 	for (const query of ['COSTCENTER', 'research', 'costCenter = research']) {
 		assert.deepEqual(filterBudgets(rows, 'all', query), [local, managed]);
 	}
+});
+
+test('independent scope allowances are never added together', () => {
+	const measured = (used: string, expired = false) => ({
+		window: { ...window, expired },
+		usage: { used, exceeded: Number(used) >= 100 }
+	});
+	const row = {
+		...base,
+		source: 'file',
+		budgetScopes: [measured('8'), measured('95'), measured('110', true)]
+	} as unknown as BudgetRow;
+	assert.equal(currentUsage(row, entry)?.used, '95');
+	assert.equal(budgetState(row), 'within');
+	assert.equal(budgetState({ ...row, budgetScopes: [] }), 'unknown');
+});
+
+test('scope severity uses exact decimal thresholds and large token counts', () => {
+	assert.equal(nearLimit('0.08', '0.10'), true);
+	assert.equal(nearLimit('0.079999999999999999999', '0.1'), false);
+	const row = {
+		...base,
+		source: 'file',
+		budgetScopes: [
+			{ window, usage: { used: '9007199254740992', exceeded: false } },
+			{ window, usage: { used: '9007199254740993', exceeded: true } }
+		]
+	} as unknown as BudgetRow;
+	assert.equal(budgetState(row), 'exceeded');
 });
