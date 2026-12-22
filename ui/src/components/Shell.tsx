@@ -17,6 +17,7 @@ import {
 	MessageSquarePlus,
 	Moon,
 	Network,
+	PanelLeft,
 	Play,
 	Plug,
 	Route,
@@ -46,6 +47,8 @@ type NavItemConfig = {
 	label: string;
 	icon: React.ComponentType<{ size?: number }>;
 	placeholder?: boolean;
+	heading?: boolean;
+	configure?: string;
 	exact?: boolean;
 };
 
@@ -142,6 +145,7 @@ function AppLayout({
 	const router = useRouterState();
 	const navigate = useNavigate();
 	const { theme, toggleTheme } = useTheme();
+	const [collapsed, setCollapsed] = useState(false);
 	const nav = navGroups.flatMap(group => group.items);
 	const matchedNav = nav
 		.filter(item => navItemActive(item, router.location.pathname))
@@ -171,8 +175,8 @@ function AppLayout({
 	};
 
 	return (
-		<Layout className="app-shell">
-			<aside className="sidebar">
+		<Layout className={collapsed ? 'app-shell sidebar-collapsed' : 'app-shell'}>
+			<aside className="sidebar" id="app-sidebar">
 				<Link to="/" className="brand" aria-label="agentgateway home">
 					<img className="brand-logo brand-logo-light" src={logoLight} alt="agentgateway" />
 					<img className="brand-logo brand-logo-dark" src={logoDark} alt="agentgateway" />
@@ -230,6 +234,22 @@ function AppLayout({
 				</div>
 			</aside>
 			<Layout className="main-area">
+				<header className="section-bar">
+					<Button
+						type="text"
+						icon={<PanelLeft size={17} />}
+						aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+						aria-expanded={!collapsed}
+						aria-controls="app-sidebar"
+						onClick={() => setCollapsed(!collapsed)}
+					/>
+					{matchedNav?.heading ? (
+						<h1>{matchedNav.label}</h1>
+					) : (
+						matchedNav && <span>{matchedNav.label}</span>
+					)}
+					{matchedNav?.configure && <Link to={matchedNav.configure}>Configure</Link>}
+				</header>
 				<Layout.Content className="content">{children}</Layout.Content>
 			</Layout>
 		</Layout>
@@ -338,7 +358,12 @@ function navigationGroups(
 				icon: Coins
 			},
 		!dumpMode &&
-			features?.dimensions && { to: '/llm/dimensions', label: 'Dimensions', icon: ListTree },
+			features?.dimensions && {
+				to: '/llm/dimensions',
+				label: 'Dimensions',
+				icon: ListTree,
+				heading: true
+			},
 		!dumpMode &&
 			features?.costManagement !== false &&
 			(!features?.keyAccess || features.keyAccess.viewGlobal || features.keyAccess.viewLlm) &&
@@ -358,7 +383,13 @@ function navigationGroups(
 					{ to: '/llm/models', label: 'Models', icon: Bot },
 					{ to: '/traffic/listeners', label: 'Listeners', icon: Network }
 				]
-			: collections.map(({ key, label, icon }) => ({ to: `/inventory/${key}`, label, icon }))),
+			: collections.map(({ key, label, icon, configure }) => ({
+					to: `/inventory/${key}`,
+					label,
+					icon,
+					heading: true,
+					configure: ui && ui.configStoreMode !== 'readOnly' ? configure : undefined
+				}))),
 		{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck }
 	);
 	group(

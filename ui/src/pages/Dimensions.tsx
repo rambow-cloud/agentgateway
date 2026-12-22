@@ -283,9 +283,6 @@ function Editor({ current, reload }: { current: DimensionConfig; reload: () => P
 	}
 	return (
 		<div className="page-stack dimension-page">
-			<h1>
-				<Network size={16} /> Dimensions
-			</h1>
 			<PageHeader
 				title="Scopes & Attributes"
 				description={current.source}
