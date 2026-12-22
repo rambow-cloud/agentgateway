@@ -1932,6 +1932,27 @@ impl ModelRoute {
 			},
 			Some(model_route::Kind::VirtualModel(virtual_model)) => {
 				let routing = match &virtual_model.routing {
+					Some(virtual_model::Routing::Auto(auto)) => {
+						if !(1..=10).contains(&auto.targets.len())
+							|| auto.targets.iter().any(|t| {
+								t.model.is_empty() || (!t.invalid && t.route.as_deref().is_none_or(str::is_empty))
+							}) {
+							return Err(ProtoError::Generic(
+								"auto routing requires 1 to 10 concrete model targets".to_string(),
+							));
+						}
+						llm::model_router::VirtualModelRouting::Auto(
+							auto
+								.targets
+								.iter()
+								.map(|t| llm::model_router::AutoTarget {
+									model: t.model.clone(),
+									invalid: t.invalid,
+									route: t.route.as_deref().map(strng::new),
+								})
+								.collect(),
+						)
+					},
 					Some(virtual_model::Routing::Weighted(weighted)) => {
 						if weighted.targets.is_empty() {
 							return Err(ProtoError::Generic(

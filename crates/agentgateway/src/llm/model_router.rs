@@ -274,6 +274,7 @@ pub struct VirtualModelRoute {
 
 #[apply(schema_ser_schema!)]
 pub enum VirtualModelRouting {
+	Auto(Vec<AutoTarget>),
 	Weighted(Vec<WeightedTarget>),
 	Failover {
 		backend: RouteBackendReference,
@@ -298,6 +299,15 @@ impl OriginalModel {
 			extensions.insert(OriginalModel(model));
 		}
 	}
+}
+
+#[apply(schema_ser_schema!)]
+pub struct AutoTarget {
+	pub model: String,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub invalid: bool,
+	#[serde(skip)]
+	pub route: Option<strng::Strng>,
 }
 
 #[apply(schema_ser_schema!)]
@@ -444,7 +454,9 @@ impl ModelRouter {
 						ctx.register_expression(expression);
 					}
 				},
-				VirtualModelRouting::Weighted(_) | VirtualModelRouting::Failover { .. } => {},
+				VirtualModelRouting::Auto(_)
+				| VirtualModelRouting::Weighted(_)
+				| VirtualModelRouting::Failover { .. } => {},
 			}
 		}
 	}
@@ -488,6 +500,18 @@ impl ModelRouter {
 		req: &mut Request,
 		catalog: &llm::catalog::ModelCatalog,
 		client: &PolicyClient,
+	) -> ResolveResult {
+		self
+			.resolve_with_budget(req, catalog, client, &|_| false)
+			.await
+	}
+
+	pub(crate) async fn resolve_with_budget(
+		&self,
+		req: &mut Request,
+		catalog: &llm::catalog::ModelCatalog,
+		client: &PolicyClient,
+		prefer_cheaper: &(dyn Fn(&Request) -> bool + Sync),
 	) -> ResolveResult {
 		if !self.path_prefix.is_empty() {
 			let rewritten = http::modify_req_uri(req, |uri| {
@@ -545,7 +569,14 @@ impl ModelRouter {
 			.find(|model| model.name == requested_model.model)
 		{
 			return self
-				.resolve_virtual_model(virtual_model, req, requested_model.location, client)
+				.resolve_virtual_model(
+					virtual_model,
+					req,
+					requested_model.location,
+					client,
+					catalog,
+					prefer_cheaper,
+				)
 				.await;
 		}
 		tracing::trace!(
@@ -656,6 +687,10 @@ impl ModelRouter {
 		catalog: &llm::catalog::CatalogSnapshot,
 	) -> llm::model_list::ModelInfo {
 		let targets: Vec<(&str, bool, Option<&str>)> = match &model.routing {
+			VirtualModelRouting::Auto(targets) => targets
+				.iter()
+				.map(|t| (t.model.as_str(), t.invalid, t.route.as_deref()))
+				.collect(),
 			VirtualModelRouting::Weighted(targets) => targets
 				.iter()
 				.map(|t| (t.model.as_str(), t.invalid, t.route.as_deref()))
@@ -691,18 +726,63 @@ impl ModelRouter {
 		}
 	}
 
+	// The auto list is ordered by cost. If a cheaper tier cannot serve
+	// the request, retain Top and run the usual authorization checks.
+	fn can_serve_tier(
+		&self,
+		target: &AutoTarget,
+		req: &Request,
+		catalog: &llm::catalog::ModelCatalog,
+	) -> bool {
+		let Some(route) = self.models.iter().find(|r| {
+			!target.invalid
+				&& r.serves(&target.model, target.route.as_deref())
+				&& header_matches(&r.header_matches, req)
+		}) else {
+			return false;
+		};
+		let Some(body) = req.body().extension::<crate::json::ParsedJson>() else {
+			return true;
+		};
+		let info = model_info(route, target.model.clone(), &catalog.snapshot());
+		supports_request(&info, &body.0)
+	}
+
 	async fn resolve_virtual_model(
 		&self,
 		virtual_model: &VirtualModelRoute,
 		req: &mut Request,
 		location: RequestedModelLocation,
 		client: &PolicyClient,
+		catalog: &llm::catalog::ModelCatalog,
+		prefer_cheaper: &(dyn Fn(&Request) -> bool + Sync),
 	) -> ResolveResult {
 		let mut fields = Vec::new();
 		let mut virtual_model = virtual_model;
 		let mut depth = 0;
 		let (target, route) = loop {
 			let (target, invalid, route) = match &virtual_model.routing {
+				VirtualModelRouting::Auto(targets) => {
+					let Some((top, lower)) = targets.split_last() else {
+						return ResolveResult::Rejected(
+							ProxyResponseReason::ModelRouting,
+							llm_error_response(
+								::http::StatusCode::NOT_FOUND,
+								"No automatic model target",
+								"virtual_model_not_resolved",
+							),
+						);
+					};
+					let selected = lower
+						.last()
+						.filter(|t| prefer_cheaper(req) && self.can_serve_tier(t, req, catalog))
+						.unwrap_or(top);
+					(
+						selected.model.clone(),
+						selected.invalid,
+						selected.route.clone(),
+					)
+				},
 				VirtualModelRouting::Weighted(targets) => {
 					match targets.choose_weighted(&mut rand::rng(), |target| target.weight) {
 						Ok(target) => (target.model.clone(), target.invalid, target.route.clone()),
@@ -991,6 +1071,53 @@ fn api_key_discoverable_models<'a>(
 			.get::<crate::http::apikey::ModelAccessPolicy>(),
 		configured_model,
 	)
+}
+
+// Unknown catalog fields must not disqualify a user-defined model.
+fn supports_request(info: &llm::model_list::ModelInfo, body: &Value) -> bool {
+	let caps = &info.capabilities;
+	if (caps.tool_call == Some(false)
+		&& body["tools"]
+			.as_array()
+			.is_some_and(|tools| !tools.is_empty()))
+		|| (caps.reasoning == Some(false)
+			&& ["reasoning", "reasoning_effort", "thinking"]
+				.iter()
+				.any(|key| body.get(*key).is_some()))
+		|| (caps.structured_output == Some(false)
+			&& (body
+				.pointer("/response_format/type")
+				.and_then(Value::as_str)
+				== Some("json_schema")
+				|| body.pointer("/text/format/type").and_then(Value::as_str) == Some("json_schema")))
+		|| (caps.temperature == Some(false) && body.get("temperature").is_some())
+	{
+		return false;
+	}
+	let output = ["max_completion_tokens", "max_output_tokens", "max_tokens"]
+		.into_iter()
+		.find_map(|key| body.get(key)?.as_u64());
+	if let (Some(limit), Some(requested)) = (info.limits.output, output)
+		&& requested > limit
+	{
+		return false;
+	}
+	if !info.modalities.input.is_empty() {
+		for message in body["messages"].as_array().into_iter().flatten() {
+			for part in message["content"].as_array().into_iter().flatten() {
+				let kind = match part["type"].as_str() {
+					Some("image_url" | "image" | "input_image") => "image",
+					Some("input_audio" | "audio") => "audio",
+					Some("video_url" | "video") => "video",
+					_ => continue,
+				};
+				if !info.modalities.input.iter().any(|m| m == kind) {
+					return false;
+				}
+			}
+		}
+	}
+	true
 }
 
 fn model_info(
@@ -1993,6 +2120,103 @@ mod tests {
 			.expect("error body");
 		let body: Value = serde_json::from_slice(&body).expect("error JSON");
 		assert_eq!(body["error"]["code"], "virtual_model_target_not_found");
+	}
+
+	#[tokio::test]
+	async fn auto_model_prefers_only_one_tier_cheaper() {
+		let names = ["small", "medium", "large"];
+		let models = names
+			.iter()
+			.map(|name| ModelRoute {
+				discovery: None,
+				metadata: None,
+				id: None,
+				route_key: Some(strng::new(name)),
+				name: name.to_string(),
+				created: 0,
+				visibility: ModelVisibility::Internal,
+				header_matches: vec![],
+				backend: RouteBackendReference {
+					weight: 1,
+					target: RouteBackendTarget::Backend(strng::new(name)),
+					inline_policies: vec![],
+				},
+				policies: ModelRoutePolicies {
+					passthrough: None,
+					llm: Arc::default(),
+					authorization: None,
+				},
+				backend_policies: vec![],
+			})
+			.collect();
+		let tiers = names
+			.iter()
+			.map(|name| AutoTarget {
+				model: name.to_string(),
+				route: Some(strng::new(name)),
+				invalid: false,
+			})
+			.collect();
+		let router = ModelRouter::new(
+			models,
+			vec![VirtualModelRoute {
+				name: "smart".into(),
+				metadata: None,
+				created: 0,
+				llm_policy: Arc::default(),
+				routing: VirtualModelRouting::Auto(tiers),
+			}],
+		);
+		for (over, expected) in [(false, "large"), (true, "medium")] {
+			let mut req = ::http::Request::builder()
+				.uri("http://example.com/v1/chat/completions")
+				.body(http::Body::from(r#"{"model":"smart"}"#))
+				.unwrap();
+			let ResolveResult::Backend(b) = router
+				.resolve_with_budget(
+					&mut req,
+					&llm::catalog::ModelCatalog::default(),
+					&crate::test_helpers::policy_client(),
+					&|r| {
+						assert_eq!(r.extensions().get::<OriginalModel>().unwrap().0, "smart");
+						over
+					},
+				)
+				.await
+			else {
+				panic!("auto routing failed")
+			};
+			assert!(
+				matches!(&b.backend.target,RouteBackendTarget::Backend(key) if key.as_str()==expected)
+			);
+			assert_eq!(
+				req.body().extension::<crate::json::ParsedJson>().unwrap().0["model"],
+				expected
+			);
+		}
+	}
+
+	#[test]
+	fn auto_model_capabilities() {
+		let mut info = llm::model_list::ModelInfo::default();
+		let tools = serde_json::json!({"tools":[{"type":"function"}]});
+		assert!(supports_request(&info, &tools));
+		info.capabilities.tool_call = Some(false);
+		info.limits.output = Some(100);
+		info.modalities.input = vec!["text".into()];
+		assert!(!supports_request(&info, &tools));
+		assert!(!supports_request(
+			&info,
+			&serde_json::json!({"max_tokens":101})
+		));
+		assert!(!supports_request(
+			&info,
+			&serde_json::json!({"messages":[{"content":[{"type":"image_url"}]}]})
+		));
+		assert!(supports_request(
+			&info,
+			&serde_json::json!({"messages":[{"content":"hello"}]})
+		));
 	}
 
 	#[tokio::test]

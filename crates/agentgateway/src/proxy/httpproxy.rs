@@ -2747,7 +2747,15 @@ async fn make_backend_call(
 		}
 		let client = PolicyClient::new(inputs.clone()).with_parent(&req);
 		let resolved = router
-			.resolve(&mut req, &inputs.model_catalog, &client)
+			.resolve_with_budget(&mut req, &inputs.model_catalog, &client, &|request| {
+				route_policies.budgets.as_deref().is_some_and(|policy| {
+					inputs.cfg.budget_policy.prefers_cheaper(
+						policy,
+						&inputs.cfg.logging.standard_attributes.load(),
+						request,
+					)
+				})
+			})
 			.await;
 		if let Some(original_model) = req.extensions().get::<model_router::OriginalModel>() {
 			log.add(|log| log.original_model = Some(original_model.0.clone()));
