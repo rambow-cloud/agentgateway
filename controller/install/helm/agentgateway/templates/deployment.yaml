@@ -196,7 +196,10 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
-            {{- if $rls }}
+            {{- if $auto }}
+            - name: AGW_CLASS_RLS_PORT
+              value: {{ .Values.rateLimiter.ports.grpc | quote }}
+            {{- else if $rls }}
             - name: AGW_RLS_PORT
               value: {{ .Values.rateLimiter.ports.grpc | quote }}
             {{- end }}
@@ -204,7 +207,7 @@ spec:
             - {name: AGW_DISABLE_EXTENSION_DEPLOYER, value: "true"}
             {{- end }}
             {{- if .Values.controller.extraEnv }}
-            {{- if hasKey .Values.controller.extraEnv "AGW_DISABLE_EXTENSION_DEPLOYER" }}
+            {{- if or (hasKey .Values.controller.extraEnv "AGW_DISABLE_EXTENSION_DEPLOYER") (hasKey .Values.controller.extraEnv "AGW_CLASS_RLS_PORT") }}
             {{- fail "Use extensionDeployer.enabled instead of controller.extraEnv.AGW_DISABLE_EXTENSION_DEPLOYER" }}
             {{- end }}
             {{- $extraEnv := .Values.controller.extraEnv }}

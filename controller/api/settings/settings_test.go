@@ -35,6 +35,11 @@ func allEnvVarsSet() map[string]string {
 		"AGW_DATABASE_URL_SECRET_NAME":      "db",
 		"AGW_DATABASE_URL_SECRET_KEY":       "url",
 		"AGW_DATABASE_MAX_CONNECTIONS":      "10",
+		"AGW_ENABLE_ENTERPRISE_PARAMETERS":  "true",
+		"AGW_DISABLE_EXTENSION_DEPLOYER":    "true",
+		// Ports are mutually exclusive and require xDS authentication. See TestRlsSettings.
+		"AGW_RLS_PORT":                      "0",
+		"AGW_CLASS_RLS_PORT":                "0",
 		"AGW_RATE_LIMIT_API":                "true",
 		"AGW_ENABLE_RLS_BUDGETS":            "true",
 		"AGW_ENABLE_TRAFFIC_ROLES":          "true",
@@ -118,6 +123,7 @@ func TestSettings(t *testing.T) {
 				AgentgatewayXdsServicePort: 5678,
 				NoListenersDummyPort:       8443,
 				BudgetBackend:              "postgres", DatabaseURLSecretName: "db", DatabaseURLSecretKey: "url", DatabaseMaxConnections: ptr.To(uint32(10)),
+				EnableEnterpriseParameters: true, DisableExtensionDeployer: true,
 				RateLimitAPI:                true,
 				EnableRlsBudgets:            true,
 				EnableTrafficRoles:          true,
@@ -404,6 +410,23 @@ func TestRlsSettings(t *testing.T) {
 	settings, err := BuildSettings()
 	require.NoError(t, err)
 	require.Equal(t, uint16(8083), settings.RlsPort)
+	t.Run("automatic", func(t *testing.T) {
+		t.Setenv("AGW_CLASS_RLS_PORT", "8083")
+		t.Setenv("AGW_ENABLE_ENTERPRISE_PARAMETERS", "true")
+		_, err := BuildSettings()
+		require.ErrorContains(t, err, "AGW_CLASS_RLS_PORT")
+		t.Setenv("AGW_RLS_PORT", "0")
+		cfg, err := BuildSettings()
+		require.NoError(t, err)
+		require.Equal(t, uint16(8083), cfg.ClassRlsPort)
+		for env, value := range map[string]string{"DISABLE_EXTENSION_DEPLOYER": "true", "ENABLE_ENTERPRISE_PARAMETERS": "false", "XDS_AUTH": "false", "XDS_MODE": "either"} {
+			t.Run(env, func(t *testing.T) {
+				t.Setenv("AGW_"+env, value)
+				_, err := BuildSettings()
+				require.ErrorContains(t, err, "AGW_CLASS_RLS_PORT")
+			})
+		}
+	})
 	for env, value := range map[string]string{"XDS_MODE": "either", "XDS_AUTH": "false", "RATE_LIMIT_API": "false", "ENABLE_RLS_BUDGETS": "false"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv("AGW_"+env, value)

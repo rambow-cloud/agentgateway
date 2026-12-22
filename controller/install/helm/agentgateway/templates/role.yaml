@@ -241,6 +241,18 @@ metadata:
   name: agentgateway-{{ .Release.Namespace }}-local
   namespace: {{ .Release.Namespace }}
 rules:
+{{- if include "agentgateway.classBudgets" . }}
+# Per-class extensions always run here, even with restricted gatewayNamespaces.
+- apiGroups: [networking.k8s.io]
+  resources: [networkpolicies]
+  verbs: [get, create, update, delete]
+- apiGroups: [apps]
+  resources: [deployments]
+  verbs: [get, create, update, delete]
+- apiGroups: [""]
+  resources: [services, secrets]
+  verbs: [get, create, update, delete]
+{{- end }}
 # Coordinates controller leader election in the controller namespace.
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
