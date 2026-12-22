@@ -35,6 +35,7 @@ import (
 )
 
 type AgwCollections struct {
+	EnterpriseModels     krt.Collection[*nativeObject]
 	EnterpriseParameters kclient.Informer[*nativeObject]
 	BudgetRLS            *BudgetRLS
 	OurClient            kgwversioned.Interface
@@ -259,6 +260,9 @@ func NewAgwCollections(
 	}
 	agwCollections.SetupIndexes()
 
+	if settings.EnableEnterpriseModels {
+		agwCollections.watchEnterpriseModels(filter)
+	}
 	if settings.EnableEnterpriseParameters {
 		agwCollections.EnterpriseParameters = kclient.NewDelayedInformer[*nativeObject](client,
 			nativeGV.WithResource("enterpriseagentgatewayparameters"), kubetypes.DynamicInformer, filter)

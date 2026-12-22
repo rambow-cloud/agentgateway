@@ -183,6 +183,7 @@ type Settings struct {
 	DisableExtensionDeployer   bool    `split_words:"true"`
 	RlsPort                    uint16  `split_words:"true"`
 	RateLimitAPI               bool    `split_words:"true"`
+	EnableEnterpriseModels     bool    `split_words:"true"`
 	EnableEnterpriseParameters bool    `split_words:"true"`
 	EnableRlsBudgets           bool    `split_words:"true"`
 	BudgetBackend              string  `split_words:"true" default:"rls"`

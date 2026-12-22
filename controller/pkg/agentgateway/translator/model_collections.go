@@ -529,6 +529,9 @@ func convertAgentgatewayModel(ctx RouteContext, model *agentgateway.Agentgateway
 		resources = append(resources, generated...)
 		conversionErr = err
 	} else {
+		if modelGVK(model) == plugins.EnterpriseModelGVK {
+			return nil, fmt.Errorf("unsupported EnterpriseAgentgatewayModel configuration")
+		}
 		return nil, fmt.Errorf("model must define provider or virtualModel")
 	}
 
@@ -612,6 +615,29 @@ func translateVirtualModel(ctx RouteContext, model *agentgateway.AgentgatewayMod
 				Failover: &api.ModelRoute_VirtualModel_Failover{Backend: backendRef(backend.Key)},
 			},
 		}, []*api.Resource{backendResource(backend)}, err
+	case modelGVK(model) == plugins.EnterpriseModelGVK && ctx.Collections != nil && ctx.Collections.EnterpriseModels != nil:
+		raw := ptr.Flatten(krt.FetchOne(ctx.Krt, ctx.Collections.EnterpriseModels, krt.FilterKey(model.Namespace+"/"+model.Name)))
+		if raw == nil || raw.GetUID() != model.UID || raw.GetGeneration() != model.Generation {
+			return nil, nil, fmt.Errorf("automatic model unavailable")
+		}
+		_, auto, valid := plugins.ProjectModel(raw)
+		if !valid || auto == nil {
+			return nil, nil, fmt.Errorf("invalid automatic model")
+		}
+		selected := &api.ModelRoute_VirtualModel_Auto{}
+		var errs []error
+		for _, ref := range auto.Targets {
+			name, route, err := resolveVirtualModelTarget(ctx, model, parent, ref)
+			if err == nil && route == nil {
+				err = fmt.Errorf("automatic target %s must reference a concrete model", ref.ModelRef.Name)
+			}
+			if err != nil {
+				errs = append(errs, err)
+				name = unresolvedModelTargetName(ref)
+			}
+			selected.Targets = append(selected.Targets, &api.ModelRoute_VirtualModel_Auto_Target{Model: name, Route: route, Invalid: err != nil})
+		}
+		return &api.ModelRoute_VirtualModel{Routing: &api.ModelRoute_VirtualModel_Auto_{Auto: selected}}, nil, errors.Join(errs...)
 	default:
 		return nil, nil, fmt.Errorf("virtualModel must define weighted, conditional, failover, or callout")
 	}
