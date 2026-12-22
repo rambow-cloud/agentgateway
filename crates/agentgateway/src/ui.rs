@@ -598,7 +598,10 @@ struct RuntimeUiInfo {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RuntimeFeatures {
+	budget_database: bool,
+	cost_management_writes: bool,
 	dimensions: bool,
 	telemetry: bool,
 }
@@ -634,6 +637,8 @@ struct UiConfigResource {
 	value: ResourceValue,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	budget_status: Option<crate::http::budget::BudgetStatus>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	resource_version: Option<String>,
 	source: ConfigResourceSource,
 	/// The stored revision, incremented on each change. Present only for stored resources.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -684,6 +689,7 @@ impl From<ConfigResource> for UiConfigResource {
 			uid: resource.uid,
 			value: ResourceValue::Json(resource.value),
 			budget_status: None,
+			resource_version: None,
 			source: ConfigResourceSource::Database,
 			revision: Some(resource.revision),
 			created_at: Some(resource.created_at),
@@ -701,6 +707,7 @@ impl From<PreparedResource> for UiConfigResource {
 			uid: None,
 			value: ResourceValue::Json(resource.value),
 			budget_status: None,
+			resource_version: None,
 			source: ConfigResourceSource::File,
 			revision: None,
 			created_at: None,
@@ -797,6 +804,18 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			},
 			ui: RuntimeUiInfo {
 				features: RuntimeFeatures {
+					budget_database: app.state.database.is_some(),
+					cost_management_writes: app.state.database.is_some()
+						&& access.as_ref().is_none_or(|a| a.platform_admin)
+						&& permissions
+							.is_none_or(|p| p.permits_route("/api/config/resources/llm.budget", false))
+						&& match app.state.storage.mode {
+							ConfigStoreMode::File => {
+								app.ensure_file_writable().is_ok() && config_file_path(&app).is_ok()
+							},
+							ConfigStoreMode::Hybrid => app.config_resource_store.is_some(),
+							ConfigStoreMode::ReadOnly => false,
+						},
 					dimensions: !restricted && app.state.xds.local_config.is_some(),
 					telemetry: !restricted && crate::telemetry::log_store::enabled(),
 				},
@@ -1171,6 +1190,21 @@ async fn list_resources(
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& let ResourceValue::Json(value) = &row.value
 		{
+			if auth.allows(row.kind, &row.id, value, management::Access::Manage) {
+				row.resource_version = match row.source {
+					ConfigResourceSource::File
+						if app.state.storage.mode == ConfigStoreMode::File
+							&& app.ensure_file_writable().is_ok()
+							&& config_file_path(app).is_ok() =>
+					{
+						Some(file_budget_tag(value, precise.get(&row.id))?)
+					},
+					ConfigResourceSource::Database if !app.state.storage.is_read_only() => {
+						Some(stored_budget_tag(row.uid.as_deref(), row.revision))
+					},
+					_ => None,
+				};
+			}
 			row.budget_status = app
 				.state
 				.budget_policy
@@ -1359,8 +1393,30 @@ async fn upsert_config_resources(
 	.await
 }
 
-/// The revision an item write's `If-Match` requires. File resources have no revision, so file
-/// mode ignores it.
+// Bind file edits to the exact budget, including nanodollars that Value
+// cannot represent. In hybrid mode a delete and recreate can reuse revision 1.
+fn file_budget_tag(value: &Value, precise: Option<&String>) -> anyhow::Result<String> {
+	let bytes = serde_json::to_vec(&(value, precise))?;
+	Ok(format!(
+		r#""budget-file-{}""#,
+		hex::encode(crate::crypto::digest::sha256(&bytes))
+	))
+}
+fn stored_budget_tag(uid: Option<&str>, revision: Option<i64>) -> String {
+	format!(
+		r#""budget-db-{}-{}""#,
+		uid.unwrap_or_default(),
+		revision.unwrap_or_default()
+	)
+}
+
+#[derive(Clone, Copy)]
+enum ItemMatch<'a> {
+	Any,
+	Revision(i64),
+	Budget(&'a str),
+}
+
 fn parse_if_match(headers: &HeaderMap) -> Result<Option<i64>, ErrorResponse> {
 	let Some(value) = headers.get(axum::http::header::IF_MATCH) else {
 		return Ok(None);
@@ -1376,6 +1432,50 @@ fn parse_if_match(headers: &HeaderMap) -> Result<Option<i64>, ErrorResponse> {
 			"If-Match must be a revision".into(),
 		)
 	})
+}
+
+fn item_match(
+	headers: &HeaderMap,
+	kind: ConfigResourceKind,
+) -> Result<ItemMatch<'_>, ErrorResponse> {
+	if headers.get_all(axum::http::header::IF_MATCH).iter().count() > 1 {
+		return Err(ErrorResponse::Status(
+			StatusCode::BAD_REQUEST,
+			"Expected one If-Match".into(),
+		));
+	}
+	if kind == ConfigResourceKind::LlmBudget
+		&& let Some(value) = headers
+			.get(axum::http::header::IF_MATCH)
+			.and_then(|h| h.to_str().ok())
+		&& value.starts_with("\"budget-")
+	{
+		return Ok(ItemMatch::Budget(value));
+	}
+	Ok(parse_if_match(headers)?.map_or(ItemMatch::Any, ItemMatch::Revision))
+}
+
+// Numeric revisions apply only to database resources, as before.
+async fn read_for_edit(
+	app: &App,
+	kind: ConfigResourceKind,
+	id: &str,
+	expected: ItemMatch<'_>,
+) -> Result<Value, ErrorResponse> {
+	let ItemMatch::Budget(tag) = expected else {
+		return read_file_config(app).await;
+	};
+	let source = app.cfg()?.read_to_string().await?;
+	let config = yaml::from_str(&source)?;
+	let precise = crate::http::budget::amounts::precise_limits(&source)?;
+	if let Some(old) = crate::config_store::file_config_resource(&config, kind, id)
+		&& file_budget_tag(old, precise.get(id))? == tag
+	{
+		return Ok(config);
+	}
+	Err(resource_api_error(ConfigResourceError::StaleRevision(
+		format!("{kind}/{id} was modified concurrently"),
+	)))
 }
 
 /// Whether a collection write must only create resources: `If-None-Match: *`.
@@ -1409,15 +1509,18 @@ fn ensure_absent(
 /// Rejects a write after a stale read. Writes require the generation of the snapshot `row` came
 /// from, so `row` cannot change between this check and the write.
 fn ensure_revision(
-	if_match: Option<i64>,
+	if_match: ItemMatch<'_>,
 	kind: ConfigResourceKind,
 	id: &str,
 	row: Option<&ConfigResource>,
 ) -> Result<(), ErrorResponse> {
 	let stale = match (if_match, row) {
-		(Some(revision), Some(row)) => row.revision != revision, // modified since read
-		(Some(_), None) => true,                                 // deleted since read
-		(None, _) => false,
+		(ItemMatch::Revision(revision), Some(row)) => row.revision != revision,
+		(ItemMatch::Budget(tag), Some(row)) => {
+			stored_budget_tag(row.uid.as_deref(), Some(row.revision)) != tag
+		},
+		(ItemMatch::Any, _) => false,
+		(_, None) => true,
 	};
 	if stale {
 		return Err(resource_api_error(ConfigResourceError::StaleRevision(
@@ -1446,13 +1549,13 @@ async fn update_config_resource(
 	app.ensure_writable()?;
 	let kind = parse_api_kind(&kind)?;
 	let mut resource: crate::config_store::ConfigResourceUpsert = resource_body(kind, &body, false)?;
-	let if_match = parse_if_match(&headers)?;
+	let if_match = item_match(&headers, kind)?;
 	if app.state.storage.mode == ConfigStoreMode::Hybrid && kind.settings_fields().is_some() {
 		remove_file_owned_settings(kind, &read_file_config(&app).await?, &mut resource.value)?;
 	}
 	let _writer = lock_file_or_budget(&app, kind).await;
 	if app.state.storage.mode == ConfigStoreMode::File {
-		return update_file_config_resource(&app, &auth, kind, &id, resource.value)
+		return update_file_config_resource(&app, &auth, kind, &id, resource.value, if_match)
 			.await
 			.map(Json);
 	}
@@ -1530,8 +1633,9 @@ async fn update_file_config_resource(
 	kind: ConfigResourceKind,
 	id: &str,
 	value: Value,
+	if_match: ItemMatch<'_>,
 ) -> Result<UiConfigResourcesResponse, ErrorResponse> {
-	let mut config = read_file_config(app).await?;
+	let mut config = read_for_edit(app, kind, id, if_match).await?;
 	let mut prepared = match kind {
 		ConfigResourceKind::LlmApiKey | ConfigResourceKind::IdentityApiKey => {
 			crate::config_store::prepare_file_api_key_update(
@@ -1638,10 +1742,10 @@ async fn delete_config_resource(
 ) -> Result<Json<Value>, ErrorResponse> {
 	app.ensure_writable()?;
 	let kind = parse_api_kind(&kind)?;
-	let if_match = parse_if_match(&headers)?;
+	let if_match = item_match(&headers, kind)?;
 	if app.state.storage.mode == ConfigStoreMode::File {
 		let _writer = app.state.config_reload_status.file_write.lock().await;
-		let mut config = read_file_config(&app).await?;
+		let mut config = read_for_edit(&app, kind, &id, if_match).await?;
 		if let Some(old) = crate::config_store::file_config_resource(&config, kind, &id) {
 			auth.require_manage(kind, &id, old)?;
 		}
@@ -2708,8 +2812,19 @@ false,
 				assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
 			}
 			entry["limit"]["amount"] = 1.into();
-			let (status, result) = send("PUT", ITEM, Some("1"), serde_json::json!({"value":entry})).await;
+			let tag = rows.iter().find(|r| r["id"] == "team").unwrap()["resourceVersion"]
+				.as_str()
+				.unwrap();
+			let (status, result) = send("PUT", ITEM, Some(tag), serde_json::json!({"value":entry})).await;
 			assert_eq!(status, StatusCode::OK, "{result}");
+			for method in ["PUT", "DELETE"] {
+				assert_eq!(
+					send(method, ITEM, Some(tag), serde_json::json!({"value":entry}))
+						.await
+						.0,
+					StatusCode::PRECONDITION_FAILED
+				);
+			}
 			if mode == ConfigStoreMode::Hybrid {
 				assert_eq!(
 					send("DELETE", ITEM, Some("1"), Value::Null).await.0,
@@ -2732,6 +2847,25 @@ false,
 				send("DELETE", ITEM, Some("2"), Value::Null).await.0,
 				StatusCode::OK
 			);
+			if mode == ConfigStoreMode::Hybrid {
+				let new = serde_json::json!({"resources":[{"value":{"name":"team","limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Audit"}}]});
+				assert_eq!(
+					send("PUT", COLLECTION, Some("*"), new).await.0,
+					StatusCode::OK
+				);
+				assert_eq!(
+					send("DELETE", ITEM, Some(tag), Value::Null).await.0,
+					StatusCode::PRECONDITION_FAILED
+				);
+				let current = list().await;
+				let version = current.iter().find(|r| r["id"] == "team").unwrap()["resourceVersion"]
+					.as_str()
+					.unwrap();
+				assert_eq!(
+					send("DELETE", ITEM, Some(version), Value::Null).await.0,
+					StatusCode::OK
+				);
+			}
 			let rows = list().await;
 			assert_eq!(rows.len(), 1);
 			assert_eq!(rows[0]["id"], "baseline");
