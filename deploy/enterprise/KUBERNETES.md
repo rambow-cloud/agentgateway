@@ -318,7 +318,7 @@ Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costC
 
 开启 OIDC 与 `ui.features.costManagement` 后，UI 服务账号需要在监听范围内列举 Secret。允许写入时还需要 get、create、update。删除单个密钥只更新 data，不删除整个 Secret。Kubernetes RBAC 无法限制 Secret 标签，list 可以读取全部数据。生产环境请显式设置 `ui.kubernetes.watchNamespaces`，仅纳入受信任的专用命名空间。Chart 会同时加入 UI 和已指定的控制器命名空间。留空意味着整个集群。不要把 UI 服务账号交给终端用户。
 
-[官方权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)规定粗粒度仅 global.Admin 管理密钥。细粒度按用户归属与 agentgateway:virtual-keys 授权判断，global.Admin 不自动越权。本实现对内建本人签发增加一项保护，group 必须出现在已验证的 IdP 组中。代其他用户签发需要显式 manage 授权。自定义元数据由签发人填写，不应用作高权限授权凭据。
+[官方权限](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)规定粗粒度仅 global.Admin 管理密钥。细粒度按用户归属与 agentgateway:virtual-keys 授权判断，global.Admin 不自动越权。本实现对内建本人签发增加保护。仅允许本人 user 与已验证 IdP 组中的 group，不接受额外身份字段。由于 virtualKey 角色在全局生效，服务器在本人输入的 ID 前追加由 OIDC 主体、用户名、命名空间和键集确定的 self- 前缀。请使用签发响应中完整的 id 来配置预算。该前缀保留给自助签发。代其他用户签发需要显式 manage 授权。自定义元数据由签发人填写，不应用作高权限授权凭据。
 
 仅管理带有上述非空标签、类型为 Opaque 的键集。新建时标签值取 Secret 名称，已有 Secret 的标签保持不变。请让 Secret 中的数据项名称与 metadata.id 一致。新密钥只在成功响应中返回一次，勿记录响应体或将明文放进截图。遗失后撤销并重新签发。GitOps、受控和不可变 Secret 只读。
 

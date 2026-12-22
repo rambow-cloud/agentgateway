@@ -48,7 +48,7 @@ func TestVirtualKeySets(t *testing.T) {
 			key := value(result, "key")
 			require.GreaterOrEqual(t, len(key), 26)
 			issued = append(issued, key)
-			return ""
+			return value(result, "id")
 		}
 		return w.Body.String()
 	}
@@ -76,7 +76,20 @@ func TestVirtualKeySets(t *testing.T) {
 	id.fine = true
 	call("alice", "admins", "POST", bob, "", 403)
 	call("bob", "admins", "POST", bob, "", 403)
-	call("bob", "sales", "POST", bob, "", 200)
+	forged := bob
+	forged.Metadata = map[string]string{"user": "bob", "group": "sales", "user_id": "alice"}
+	call("bob", "sales", "POST", forged, "", 403)
+	duplicate := bob
+	duplicate.KeySet = "other-keys"
+	duplicate.ID = "a"
+	otherID := call("bob", "sales", "POST", duplicate, "", 200)
+	require.NotEqual(t, "a", otherID)
+	bob.ID = "a"
+	own := call("bob", "sales", "POST", bob, "", 200)
+	require.NotEqual(t, otherID, own)
+	require.NotEqual(t, "a", own)
+	call("bob", "sales", "POST", bob, "", 409)
+	bob.ID = own
 	both := get()
 	require.True(t, first.Object["data"].(fields)["a"] == both.Object["data"].(fields)["a"])
 	require.Len(t, both.Object["data"], 2)
@@ -119,6 +132,15 @@ func TestVirtualKeySets(t *testing.T) {
 	call("alice", "engineering", "DELETE", alice, current.GetResourceVersion(), 409)
 	require.Equal(t, current.GetResourceVersion(), get().GetResourceVersion())
 	require.NotContains(t, call("alice", "engineering", "GET", keyChange{}, "", 200), "llm-keys")
+	sensitive := &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metadata": fields{"name": "external", "labels": fields{keySetLabel: "demo"}}, "stringData": fields{
+		"clear-id": `{"key":"clear-id","metadata":{"id":"clear-id","user":"alice","group":"engineering"}}`,
+		"ok":       `{"key":"clear-field","metadata":{"id":"ok","user":"alice","group":"engineering","clear-field":"value","note":"prefix-clear-field"}}`,
+	}}}
+	_, err = keys.Create(ctx, sensitive, metav1.CreateOptions{})
+	check(t, err)
+	external := call("alice", "engineering", "GET", keyChange{}, "", 200)
+	require.Contains(t, external, `"id":"ok"`)
+	require.NotContains(t, external, "clear-")
 	a.CostManagement = false
 	call("alice", "engineering", "GET", keyChange{}, "", 403)
 }

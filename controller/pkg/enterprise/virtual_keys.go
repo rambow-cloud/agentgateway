@@ -3,8 +3,10 @@ package enterprise
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -51,7 +53,7 @@ func reservedKeyField(field string) bool {
 }
 
 // Do not serialize the Secret, key material or untyped nested metadata to the UI.
-func keyMetadata(id string, encoded any) (map[string]string, bool) {
+func keyMetadata(o *object, id string, encoded any) (map[string]string, bool) {
 	text, _ := encoded.(string)
 	data, err := base64.StdEncoding.DecodeString(text)
 	var entry struct {
@@ -66,9 +68,14 @@ func keyMetadata(id string, encoded any) (map[string]string, bool) {
 	if err != nil || len(issues) > 0 || (entry.Key == "") == (entry.Hash == "") || entry.Metadata["id"] != id {
 		return nil, false
 	}
+	// External sets can also repeat the credential in an ID or a metadata name.
+	material := entry.Key + entry.Hash // exactly one is present
+	if strings.Contains(id, material) || strings.Contains(o.GetName(), material) || strings.Contains(o.GetNamespace(), material) {
+		return nil, false
+	}
 	out := map[string]string{}
 	for field, raw := range entry.Metadata {
-		if v, ok := raw.(string); ok && !reservedKeyField(field) && v != entry.Key && v != entry.Hash {
+		if v, ok := raw.(string); ok && !reservedKeyField(field) && !strings.Contains(field, material) && !strings.Contains(v, material) {
 			out[field] = v
 		}
 	}
@@ -92,7 +99,7 @@ func (a *API) listVirtualKeys(ctx context.Context, w http.ResponseWriter, g gran
 			ns := o.GetNamespace()
 			data, _ := o.Object["data"].(fields)
 			for id, encoded := range data {
-				meta, legacy := keyMetadata(id, encoded)
+				meta, legacy := keyMetadata(o, id, encoded)
 				if !a.permitsKey(g, "view", ns, meta["user"]) {
 					continue
 				}
@@ -159,8 +166,22 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 				return
 			}
 		}
-		if a.Identity.fine && !g.permits(virtualKeys, "manage", map[string][]string{"namespace": {ns}, "user": {meta["user"]}}) && !slices.Contains(a.caller.groups, meta["group"]) {
-			deny()
+		if a.Identity.fine && !g.permits(virtualKeys, "manage", map[string][]string{"namespace": {ns}, "user": {meta["user"]}}) {
+			// A self-issued credential cannot assert arbitrary CEL authorization
+			// claims or borrow a cluster-wide role via another set's virtualKey.
+			actor := a.caller.actor
+			if actor.issuer == "" || actor.sub == "" || len(meta) != 2 || !slices.Contains(a.caller.groups, meta["group"]) {
+				deny()
+				return
+			}
+			scope, _ := json.Marshal([]string{actor.issuer, actor.sub, a.caller.user, ns, set})
+			id = fmt.Sprintf("self-%.16x-%s", sha256.Sum256(scope), id)
+			if len(validation.IsConfigMapKey(id)) > 0 {
+				http.Error(w, "Key ID too long", 400)
+				return
+			}
+		} else if strings.HasPrefix(id, "self-") {
+			http.Error(w, "Reserved key ID prefix", 422)
 			return
 		}
 	} else if len(r.Header.Values("If-Match")) != 1 || r.Header.Get("If-Match") == "" {
@@ -186,7 +207,7 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 		}
 		// Do not adopt arbitrary Secrets or add an ambiguous duplicate metadata.id.
 		for name, value := range data {
-			if parsed, _ := keyMetadata(name, value); parsed == nil {
+			if parsed, _ := keyMetadata(o, name, value); parsed == nil {
 				conflict()
 				return
 			}
@@ -200,7 +221,7 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 		}
 		data[id] = base64.StdEncoding.EncodeToString(encoded)
 	} else {
-		current, _ := keyMetadata(id, data[id])
+		current, _ := keyMetadata(o, id, data[id])
 		if !a.permitsKey(g, "manage", ns, current["user"]) {
 			deny()
 			return
@@ -221,7 +242,7 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 	if create {
-		respond(w, fields{"key": key})
+		respond(w, fields{"key": key, "id": id})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
