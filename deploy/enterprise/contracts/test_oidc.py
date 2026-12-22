@@ -85,6 +85,14 @@ class OIDC(unittest.TestCase):
         self.assertEqual(rules("test-access")[1]["resources"], ["enterpriseagentgatewayrbacpolicies/status"])
         self.assertEqual(rules("test-access")[1]["verbs"], ["update"])
 
+        self.assertFalse(any(set(r["verbs"]) - {"list", "get"} for r in resource(docs, "Role", "test-ui")["rules"]))
+
+    def test_upgrade_without_cluster(self):
+        for mode in ("coarse", "fine-grained"):
+            docs = render("-f", HERE / "oidc.yaml", "--set", f"ui.cluster=null,ui.rbac.mode={mode}")
+            pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+            self.assertIn({"name": "LOCAL_CLUSTER_NAME", "value": "mgmt-cluster"}, pod["containers"][0]["env"])
+
     def test_existing_proxy(self):
         docs = render()
         self.assertIn("tokenreviews", str(resource(docs, "ClusterRole", "default-test-ui")))

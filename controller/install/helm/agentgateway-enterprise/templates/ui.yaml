@@ -57,12 +57,18 @@ rules:
 - apiGroups: ["agentgateway.dev"]
   resources: ["agentgatewaymodels","agentgatewaybackends"]
   verbs: ["list"]
+{{- if eq $ui.rbac.mode "fine-grained" }}
+- apiGroups: ["enterprise.agentgateway.dev"]
+  resources: ["enterpriseagentgatewaypolicies"]
+  verbs: ["get","list"]
+{{- else }}
 - apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewayrbacpolicies"]
   verbs: ["get","list"]
 - apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewaypolicies","enterpriseagentgatewayrolebindings","enterpriseagentgatewaybudgets"]
   verbs: ["get","list","create","update","delete"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -155,7 +161,7 @@ spec:
         - name: ADDITIONAL_OIDC_SCOPES
           value: {{ join " " $ui.oidc.additionalScopes | quote }}
         - name: LOCAL_CLUSTER_NAME
-          value: {{ required "ui.cluster is required" $ui.cluster | quote }}
+          value: {{ default "mgmt-cluster" $ui.cluster | quote }}
         - name: MANAGEMENT_RBAC_MODE
           value: {{ $ui.rbac.mode | quote }}
         - name: MANAGEMENT_RBAC_USER_CLAIM
