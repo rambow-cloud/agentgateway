@@ -742,7 +742,7 @@ impl ModelRouter {
 			return false;
 		};
 		let Some(body) = req.body().extension::<crate::json::ParsedJson>() else {
-			return true;
+			return false;
 		};
 		let info = model_info(route, target.model.clone(), &catalog.snapshot());
 		supports_request(&info, &body.0)
@@ -773,10 +773,24 @@ impl ModelRouter {
 							),
 						);
 					};
-					let selected = lower
-						.last()
-						.filter(|t| prefer_cheaper(req) && self.can_serve_tier(t, req, catalog))
-						.unwrap_or(top);
+					let selected = if let Some(candidate) = lower.last()
+						&& prefer_cheaper(req)
+					{
+						// Gemini selects the model from the URI so requested_model
+						// has not parsed its generation options or media yet.
+						if matches!(location, RequestedModelLocation::Path)
+							&& let Err(resp) = json_body(req).await
+						{
+							return ResolveResult::Rejected(ProxyResponseReason::InvalidRequest, *resp);
+						}
+						if self.can_serve_tier(candidate, req, catalog) {
+							candidate
+						} else {
+							top
+						}
+					} else {
+						top
+					};
 					(
 						selected.model.clone(),
 						selected.invalid,
@@ -1076,42 +1090,81 @@ fn api_key_discoverable_models<'a>(
 // Unknown catalog fields must not disqualify a user-defined model.
 fn supports_request(info: &llm::model_list::ModelInfo, body: &Value) -> bool {
 	let caps = &info.capabilities;
+	let generation = &body["generationConfig"];
 	if (caps.tool_call == Some(false)
 		&& body["tools"]
 			.as_array()
 			.is_some_and(|tools| !tools.is_empty()))
 		|| (caps.reasoning == Some(false)
-			&& ["reasoning", "reasoning_effort", "thinking"]
+			&& (["reasoning", "reasoning_effort", "thinking"]
 				.iter()
-				.any(|key| body.get(*key).is_some()))
+				.any(|key| body.get(*key).is_some())
+				|| generation.get("thinkingConfig").is_some()))
 		|| (caps.structured_output == Some(false)
 			&& (body
 				.pointer("/response_format/type")
 				.and_then(Value::as_str)
 				== Some("json_schema")
-				|| body.pointer("/text/format/type").and_then(Value::as_str) == Some("json_schema")))
-		|| (caps.temperature == Some(false) && body.get("temperature").is_some())
+				|| body.pointer("/text/format/type").and_then(Value::as_str) == Some("json_schema")
+				|| generation.get("responseSchema").is_some()
+				|| generation.get("responseJsonSchema").is_some()))
+		|| (caps.temperature == Some(false)
+			&& (body.get("temperature").is_some() || generation.get("temperature").is_some()))
 	{
 		return false;
 	}
 	let output = ["max_completion_tokens", "max_output_tokens", "max_tokens"]
 		.into_iter()
-		.find_map(|key| body.get(key)?.as_u64());
+		.find_map(|key| body.get(key)?.as_u64())
+		.or_else(|| generation["maxOutputTokens"].as_u64());
 	if let (Some(limit), Some(requested)) = (info.limits.output, output)
 		&& requested > limit
 	{
 		return false;
 	}
-	if !info.modalities.input.is_empty() {
-		for message in body["messages"].as_array().into_iter().flatten() {
-			for part in message["content"].as_array().into_iter().flatten() {
+	let allows = |options: &[String], kind: &str| {
+		options.is_empty() || options.iter().any(|m| m.eq_ignore_ascii_case(kind))
+	};
+	for list in [&body["modalities"], &generation["responseModalities"]] {
+		if list.as_array().is_some_and(|items| {
+			items
+				.iter()
+				.filter_map(Value::as_str)
+				.any(|m| !allows(&info.modalities.output, m))
+		}) {
+			return false;
+		}
+	}
+	for list in [&body["messages"], &body["input"], &body["contents"]] {
+		for item in list.as_array().into_iter().flatten() {
+			let parts = item["content"]
+				.as_array()
+				.or_else(|| item["parts"].as_array());
+			for part in parts.map_or_else(|| std::slice::from_ref(item), Vec::as_slice) {
 				let kind = match part["type"].as_str() {
 					Some("image_url" | "image" | "input_image") => "image",
 					Some("input_audio" | "audio") => "audio",
 					Some("video_url" | "video") => "video",
-					_ => continue,
+					Some("input_file" | "document") => return false,
+					_ => {
+						let Some(data) = ["inlineData", "fileData", "inline_data", "file_data"]
+							.iter()
+							.find_map(|key| part.get(*key))
+						else {
+							continue;
+						};
+						let Some((mime, _)) = data
+							.get("mimeType")
+							.or_else(|| data.get("mime_type"))
+							.and_then(Value::as_str)
+							.and_then(|s| s.split_once('/'))
+						else {
+							return false;
+						};
+						mime
+					},
 				};
-				if !info.modalities.input.iter().any(|m| m == kind) {
+				if !allows(&info.modalities.input, kind) {
 					return false;
 				}
 			}
@@ -2128,7 +2181,7 @@ mod tests {
 		let models = names
 			.iter()
 			.map(|name| ModelRoute {
-				discovery: None,
+				discovery: llm::discovery::ModelDiscovery::new(strng::new("openai"), None, None),
 				metadata: None,
 				id: None,
 				route_key: Some(strng::new(name)),
@@ -2167,15 +2220,65 @@ mod tests {
 				routing: VirtualModelRouting::Auto(tiers),
 			}],
 		);
-		for (over, expected) in [(false, "large"), (true, "medium")] {
+		let catalog = llm::catalog::ModelCatalog::from_json(
+			r#"{"providers":{"openai":{"models":{"medium":{"modalities":{"input":["text"],"output":["text"]},"limits":{"output":100},"capabilities":{"toolCall":false}}}}}"#,
+		);
+		let chat = "/v1/chat/completions";
+		let gemini = "/v1beta/models/smart:generateContent";
+		for (path, body, over, expected) in [
+			(chat, r#"{"model":"smart"}"#, false, "large"),
+			(chat, r#"{"model":"smart"}"#, true, "medium"),
+			(
+				"/v1/responses",
+				r#"{"model":"smart","input":[{"role":"user","content":[{"type":"input_image","image_url":"url"}]}]}"#,
+				true,
+				"large",
+			),
+			(
+				chat,
+				r#"{"model":"smart","modalities":["text","audio"]}"#,
+				true,
+				"large",
+			),
+			(
+				gemini,
+				r#"{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}]}"#,
+				true,
+				"large",
+			),
+			(
+				gemini,
+				r#"{"generationConfig":{"maxOutputTokens":101}}"#,
+				true,
+				"large",
+			),
+			(
+				gemini,
+				r#"{"generationConfig":{"responseModalities":["IMAGE"]}}"#,
+				true,
+				"large",
+			),
+			(
+				gemini,
+				r#"{"tools":[{"functionDeclarations":[]}]}"#,
+				true,
+				"large",
+			),
+			(
+				gemini,
+				r#"{"contents":[{"parts":[{"text":"hi"}]}]}"#,
+				true,
+				"medium",
+			),
+		] {
 			let mut req = ::http::Request::builder()
-				.uri("http://example.com/v1/chat/completions")
-				.body(http::Body::from(r#"{"model":"smart"}"#))
+				.uri(path)
+				.body(http::Body::from(body))
 				.unwrap();
 			let ResolveResult::Backend(b) = router
 				.resolve_with_budget(
 					&mut req,
-					&llm::catalog::ModelCatalog::default(),
+					&catalog,
 					&crate::test_helpers::policy_client(),
 					&|r| {
 						assert_eq!(r.extensions().get::<OriginalModel>().unwrap().0, "smart");
@@ -2189,10 +2292,17 @@ mod tests {
 			assert!(
 				matches!(&b.backend.target,RouteBackendTarget::Backend(key) if key.as_str()==expected)
 			);
-			assert_eq!(
-				req.body().extension::<crate::json::ParsedJson>().unwrap().0["model"],
-				expected
-			);
+			if path == gemini {
+				assert_eq!(
+					req.uri().path(),
+					format!("/v1beta/models/{expected}:generateContent")
+				);
+			} else {
+				assert_eq!(
+					req.body().extension::<crate::json::ParsedJson>().unwrap().0["model"],
+					expected
+				);
+			}
 		}
 	}
 
