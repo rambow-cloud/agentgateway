@@ -110,10 +110,21 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, b
 		}
 	}
 	writes, configured := os.LookupEnv("AGENTGATEWAY_COST_WRITES_ENABLED")
-	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{
+	api := enterprise.API{
 		Operator: operator, Reviews: reviews, Identity: identity, Directory: directory, Usage: telemetry, Audience: audience, Playground: playground,
 		CostManagement: costs, DisableCostWrites: configured && writes != "true",
-	})
+	}
+	if dsn := os.Getenv("AGW_MAPPING_URL"); dsn != "" {
+		api.Mappings, err = enterprise.OpenDirectory(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer api.Mappings.Close()
+		if err := api.StartMappingObserver(ctx); err != nil {
+			return err
+		}
+	}
+	handler, err := enterprise.NewUI(os.DirFS(ui), api)
 	if err != nil {
 		return err
 	}

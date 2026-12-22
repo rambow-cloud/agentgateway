@@ -30,6 +30,7 @@ type API struct {
 	Operator
 	Identity            *Identity
 	Directory           *pgxpool.Pool
+	Mappings            *pgxpool.Pool
 	Usage               *sql.DB
 	caller              subject
 	browserSession      bool
