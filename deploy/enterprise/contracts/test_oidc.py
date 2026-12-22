@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 import yaml
@@ -65,6 +66,32 @@ class OIDC(unittest.TestCase):
         self.assertEqual(backend["MANAGEMENT_RBAC_USER_CLAIM"], "sub")
         self.assertEqual(backend["MANAGEMENT_RBAC_GROUPS_CLAIM"], "Groups")
         self.assertEqual(settings(docs)["defaultRoles"], [])
+
+    def test_production_preflight(self):
+        def preflight(data, message):
+            result = subprocess.run([sys.executable, HERE / "check_oidc.py", "agentgateway-system"],
+                                    input=data, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0 if message == "checked offline" else 1)
+            self.assertIn(message, result.stdout + result.stderr)
+            self.assertNotIn("private-sample", result.stdout + result.stderr)
+            self.assertNotIn("cHJpdmF0ZS1zYW1wbGU=", result.stdout + result.stderr)
+
+        upstream = Path(os.environ["AGW_CONTRACTS"]) / "kubernetes-autoauth.json"
+        preflight(yaml.safe_dump_all(json.loads(upstream.read_text())), "autoAuth")
+        preflight(yaml.safe_dump_all(render()), "TokenReview")
+        args = ["--namespace", "agentgateway-system", "--set", "ui.oidc.issuer=https://id.example,"
+                "ui.backend.oidc.secretRef=external,ui.backend.oidc.secretKey=key"]
+        manifests = yaml.safe_dump_all(render(*args))
+        preflight(manifests, "matching backend Secret")
+        secret = "---\nkind: Secret\nmetadata: {name: external}\ndata: {key: cHJpdmF0ZS1zYW1wbGU=}\n"
+        preflight(manifests + secret, "checked offline")
+        preflight(manifests + secret.replace("key:", "wrong:"), "empty OIDC")
+        preflight(manifests + secret.replace("name:", "namespace: other, name:"), "matching backend Secret")
+        preflight(manifests.replace("https://", "http://") + secret, "HTTPS")
+        preflight(manifests.replace("enterprise-agentgateway-ui-backend", "enterprise-agentgateway-ui") + secret,
+                  "separate public")
+        preflight(yaml.safe_dump_all(render(*args, "--set", "ui.backend.oidc.secret=private-sample")), "checked offline")
+        preflight("broken: [private-sample", "Invalid manifests")
 
     def test_trace_paths(self):
         key = "ui.rbac.traces.metadataAllowlist"

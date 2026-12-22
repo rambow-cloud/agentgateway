@@ -87,19 +87,32 @@ Standalone 和 Kubernetes 共用同一个 React 应用、主导航、登录页�
 
 官方 [OIDC values 样例](contracts/oidc.yaml)中的变量需先展开。生产环境优先使用已有 Secret，避免将凭据写进 Helm 发布记录。将 `BACKEND_SECRET_FILE` 指向受保护的文件，再设置公开的 `BACKEND_ISSUER`、`FRONTEND_CLIENT_ID` 和 `BACKEND_CLIENT_ID`。以下命令用于首次安装或从默认值启用 UI。升级已有部署时也需传入原有 values，确认没有保留内联的 `ui.backend.oidc.secret`。
 
+使用 Bash、Python 3 和 PyYAML 离线预检。以下命令先检查将要安装的清单。预检通过后才会在集群中创建 Secret 和更新 release。不要使用 `set -x` 或保存含凭据的中间输出。
+
 ```bash
-kubectl -n "$NS" create secret generic ui-oidc \
-  --from-file="clientSecret=${BACKEND_SECRET_FILE:?}"
-helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait --set budgetDimensions.enabled=false \
-  --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
-  --set ui.enabled=true --set-string tlsSecret=access-ui-tls \
-  --set-string "ui.kubernetes.watchNamespaces[0]=$NS" \
-  --set-string ui.oidc.issuer="${BACKEND_ISSUER:?}" \
-  --set-string ui.oidc.clientId="${FRONTEND_CLIENT_ID:?}" \
-  --set-string ui.backend.oidc.clientId="${BACKEND_CLIENT_ID:?}" \
-  --set-string ui.backend.oidc.secretRef=ui-oidc
+set -euo pipefail
+secret=(kubectl -n "$NS" create secret generic ui-oidc
+  --from-file="clientSecret=${BACKEND_SECRET_FILE:?}")
+release=(access "$CHART/agentgateway-enterprise" -n "$NS" --set budgetDimensions.enabled=false
+  --set-string image="$REGISTRY/agentgateway-enterprise:$TAG"
+  --set ui.enabled=true --set-string tlsSecret=access-ui-tls
+  --set-string "ui.kubernetes.watchNamespaces[0]=$NS"
+  --set-string ui.oidc.issuer="${BACKEND_ISSUER:?}"
+  --set-string ui.oidc.clientId="${FRONTEND_CLIENT_ID:?}"
+  --set-string ui.backend.oidc.clientId="${BACKEND_CLIENT_ID:?}"
+  --set-string ui.backend.oidc.secretRef=ui-oidc)
+{
+  helm template "${release[@]}"
+  printf '\n---\n'
+  "${secret[@]}" --dry-run=client -o yaml
+} | python3 deploy/enterprise/contracts/check_oidc.py "$NS"
+
+"${secret[@]}"
+helm upgrade --install "${release[@]}" --wait
 kubectl -n "$NS" rollout status deploy/access-ui
 ```
+
+预检仅面向外部 OIDC 生产配置。检查同一命名空间的 UI Deployment、HTTPS issuer、分开的客户端 ID、只读凭据挂载和非空的 Secret.data。标准输入应包含一个 release 及其后端 Secret，支持 v2026.12.2 官方 Chart 和本仓库兼容 Chart 的默认挂载方式。使用已有 Secret 时，改用匹配的 Secret 清单进行预检，跳过创建步骤。若 Helm 已生成内联 Secret，只需传入渲染结果。官方演示模式和本地 TokenReview 会分别给出原因并以非零状态退出。离线检查无法验证 IdP 注册、凭据有效性或运行时权限。
 
 - 打开 `/ui/inventory/routes`，经 SSO 返回原页面。浏览器登录校验 ID token 的 nonce、客户端和主体，按 ID token 声明映射身份。访问令牌必须是同一主体的签名 JWT，受众包含任一客户端 ID 或 `ui.oidc.audience`。管理 API 直接接受 Bearer JWT，按该令牌自身的声明授权。需要更多 scope 时使用 `ui.oidc.additionalScopes` 列表。
 - 默认用户字段为 `preferred_username`，组字段为 `Groups`。请在 ID token 及直接调用 API 的令牌中提供对应声明。[官方角色映射](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#role-mapping)直接读取声明，默认表达式需要组列表。若 IdP 发送单个组字符串，改用适配字符串的 CEL 表达式。变更用户字段前先迁移策略、虚拟密钥及预算的归属。coarse 模式没有匹配角色且未设置默认角色时返回 403。
