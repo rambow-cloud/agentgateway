@@ -92,23 +92,26 @@ const indexRoute = createRoute({
 	component: HomePage
 });
 
+const inventorySearch = (
+	params: Record<string, unknown>
+): Partial<Record<'cluster' | 'namespace' | 'resource' | 'q', string>> =>
+	Object.fromEntries(
+		Object.entries(params).filter(
+			([k, v]) => ['cluster', 'namespace', 'resource', 'q'].includes(k) && typeof v === 'string'
+		)
+	);
+
 const dumpPoliciesRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/traffic/policies',
+	validateSearch: inventorySearch,
 	component: InventoryPolicies
 });
 
 const inventoryRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/inventory/$collection',
-	validateSearch: (
-		params: Record<string, unknown>
-	): Partial<Record<'cluster' | 'namespace' | 'resource' | 'q', string>> =>
-		Object.fromEntries(
-			Object.entries(params).filter(
-				([k, v]) => ['cluster', 'namespace', 'resource', 'q'].includes(k) && typeof v === 'string'
-			)
-		),
+	validateSearch: inventorySearch,
 	component: InventoryPage
 });
 

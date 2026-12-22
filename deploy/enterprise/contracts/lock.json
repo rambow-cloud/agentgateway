@@ -12,6 +12,7 @@
     "EnterpriseAgentgatewayRoleBinding": "6b6293bc2c517f02493e3bf42d833e7dd583e572f2b2822c2600f17e9c53c13b",
     "EnterpriseAgentgatewayRBACPolicy": "de21cfad553977ed397acebae8be147290cac498484d169a46b1afb3194c4f34",
     "AgentgatewayBackend": "7144d5d7d12b0ea351060e9e55fcefae9f977c20b007c0f3c0e17ba6fc2af02c",
+    "AgentgatewayPolicy": "45e160b641a6f8533710875649d65b1fbfeb3327a17a6456505c39537bc2e49f",
     "AgentgatewayModel": "0fdd90aecb7651a7600b221ea1ae4a576d66a456a90c039d3e03c81db5a870e4",
     "EnterpriseAgentgatewayBackend": "c2cf1336e659fcbe96d4e37c22bd80e404faa1631ffdea042b229d008d1c8f82",
     "EnterpriseAgentgatewayModel": "f68fecf2e4887708e438d772a2a26d9dfef2eff80b382caddf42692d76faf3f6"
