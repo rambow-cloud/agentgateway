@@ -138,6 +138,9 @@ func TestPlaygroundStream(t *testing.T) {
 		check(t, otherRoutes.Delete(ctx, other.GetName(), metav1.DeleteOptions{}))
 		probe(204)
 	}
+	if os.Getenv("AGW_TEST_CLICKHOUSE") == "1" {
+		api.Usage = traceStore(t, "JSON").Usage
+	}
 	if out, err := exec.CommandContext(ctx, "node", "playground.cjs", bearerUI(t, api, token), gateway.URL, disabled).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
