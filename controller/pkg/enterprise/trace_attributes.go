@@ -49,7 +49,6 @@ func (a API) canReadTracePayloads() bool {
 func traceAttributes(attrs fields, metadata map[string]bool, payload bool) fields {
 	visible := fields{}
 	hidden := map[string]bool{}
-	parents := map[string]bool{}
 	var visit func(string, fields)
 	visit = func(prefix string, attrs fields) {
 		for name, v := range attrs {
@@ -68,11 +67,6 @@ func traceAttributes(attrs fields, metadata map[string]bool, payload bool) field
 			}
 			if payload || metadata[path] {
 				visible[path] = v
-				if !payload {
-					for p := path; p != "" && !parents[p]; p = traceParent(p) {
-						parents[p] = true
-					}
-				}
 			} else {
 				hidden[path] = true
 			}
@@ -80,15 +74,21 @@ func traceAttributes(attrs fields, metadata map[string]bool, payload bool) field
 	}
 	visit("", attrs)
 	for path := range hidden {
-		// Do not disclose nested argument names. Preserve visible siblings
-		// and stop at the closest metadata boundary (e.g. mcp.tool).
-		for p := traceParent(path); p != "" && !metadata[path] && !parents[p]; p = traceParent(p) {
-			path = p
-			if strings.Count(path, ".") <= 1 {
-				break
+		// Even a key below an object can contain user input. Do not
+		// reveal dynamic siblings of a specifically allowlisted leaf.
+		if !metadata[path] {
+			if p := traceParent(path); p != "" {
+				path = p
+				for ancestor := p; ancestor != ""; ancestor = traceParent(ancestor) {
+					if metadata[ancestor] || strings.Count(ancestor, ".") == 1 {
+						path = ancestor
+					}
+				}
 			}
 		}
-		visible[path] = redactedTrace
+		if _, ok := visible[path]; !ok {
+			visible[path] = redactedTrace
+		}
 	}
 	return visible
 }

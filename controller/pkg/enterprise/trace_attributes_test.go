@@ -27,7 +27,7 @@ func TestTracePaths(t *testing.T) {
 	require.Equal(t, "/mcp", safe["url.path"])
 	require.Equal(t, "tools/call", safe["mcp.method.name"])
 	require.Equal(t, "echo", safe["gen_ai.tool.name"])
-	for _, key := range []string{"gen_ai.request.user", "mcp.tool", "mcp.resource", "mcp.error", "custom", "prompt", "url.query"} {
+	for _, key := range []string{"gen_ai.request", "mcp.tool", "mcp.resource", "mcp.error", "custom", "prompt", "url"} {
 		require.Equal(t, redactedTrace, safe[key], key)
 	}
 	require.NotContains(t, safe, "mcp.tool.arguments")
@@ -49,8 +49,8 @@ func TestNestedTraceObjects(t *testing.T) {
 		require.Equal(t, fields{"mcp.tool": redactedTrace}, traceAttributes(fields{"mcp.tool": v}, metadata, false))
 	}
 	metadata["mcp.tool.arguments.id"] = true
-	got := traceAttributes(fields{"mcp.tool.arguments.id": "allowed", "mcp.tool.result.private.name": "secret"}, metadata, false)
-	require.Equal(t, fields{"mcp.tool.arguments.id": "allowed", "mcp.tool.result": redactedTrace}, got)
+	got := traceAttributes(fields{"mcp.tool.arguments.id": "allowed", "mcp.tool.result.private.name": "secret", "mcp.tool.arguments.customer_42.value": "private", "mcp.tool.arguments.account_99": "private"}, metadata, false)
+	require.Equal(t, fields{"mcp.tool.arguments.id": "allowed", "mcp.tool": redactedTrace}, got)
 }
 
 func TestTracePolicy(t *testing.T) {
