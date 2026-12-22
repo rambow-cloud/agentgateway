@@ -40,6 +40,8 @@ export interface BudgetMetadata {
 	partial?: boolean;
 	enforced?: 'True' | 'False' | 'Unknown';
 	reason?: string;
+	partiallyValid?: boolean;
+	entryWarnings?: Record<string, string[]>;
 	budgetStatus?: BudgetStatus;
 }
 export interface BudgetRow extends BudgetMetadata {

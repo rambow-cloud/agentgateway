@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
+	budgetconfig "github.com/agentgateway/agentgateway/controller/pkg/budgets"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -121,6 +122,28 @@ func TestBudgetResourceStatus(t *testing.T) {
 	require.NotContains(t, b.project(o), "reason")
 }
 
+func TestBudgetDiagnostics(t *testing.T) {
+	o := contractSample(t, "budget")
+	o.SetGeneration(2)
+	reader := budgetAccess{caller: subject{user: "alice", roles: []string{"global.Reader"}}}
+	visible := objects(o.Object["spec"].(fields), "budgets")[0]
+	visible["subject"] = fields{"user": "alice"}
+	c := fields{"type": "Enforced", "reason": "InvalidDimensionExpression", "status": "False", "observedGeneration": int64(2), "message": `Budget entry "bob-daily-usd" dimension "virtualKey": invalid CEL syntax. https://private.invalid`}
+	o.Object["status"] = fields{"conditions": []any{c}}
+	row := reader.project(o)
+	require.Equal(t, map[string][]string{"bob-daily-usd": {"Invalid CEL expression: virtualKey"}}, row["entryWarnings"])
+	require.NotContains(t, row["value"].(fields)["budgets"].([]fields)[1], "entryWarnings")
+	require.NotContains(t, row, "message")
+	o.SetGeneration(3)
+	require.NotContains(t, reader.project(o), "entryWarnings")
+	o.SetGeneration(2)
+	reader.fine = true
+	partial := reader.project(o)
+	require.Equal(t, true, partial["partial"])
+	require.NotContains(t, partial, "entryWarnings")
+	require.NotContains(t, partial, "reason")
+}
+
 func TestNativeBudgetBrowser(t *testing.T) {
 	if os.Getenv("AGW_TEST_BROWSER") != "1" {
 		t.Skip("set AGW_TEST_BROWSER=1")
@@ -138,9 +161,17 @@ func TestNativeBudgetBrowser(t *testing.T) {
 			entry["window"] = fields{"unit": "Day"}
 			entry["subject"] = fields{"user": "alice"}
 		}
-		o.Object["spec"] = fields{"budgets": []any{entry}}
-		_, err := api.namespaced(enterpriseBudgets).Create(t.Context(), o, metav1.CreateOptions{FieldValidation: "Strict"})
+		items := []any{entry}
+		if name == "global" {
+			entry["window"] = fields{"unit": "Month", "alignment": "Calendar", "timeZone": "America/Nowhere"}
+		} else {
+			items = append(items, fields{"name": "engineering", "subject": fields{"department": "engineering"}, "limit": fields{"unit": "Tokens", "amount": int64(500)}, "window": fields{"unit": "Day"}, "onBudgetExceeded": "Block"})
+		}
+		o.Object["spec"] = fields{"budgets": items}
+		created, err := api.namespaced(enterpriseBudgets).Create(t.Context(), o, metav1.CreateOptions{FieldValidation: "Strict"})
 		check(t, err)
+		accepted, enforced := budgetConditions(created, true, false, budgetconfig.Dimensions{"user": true})
+		check(t, api.updateBudgetStatus(t.Context(), created, accepted, enforced))
 	}
 	token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"admins"}})
 	restricted := *id
