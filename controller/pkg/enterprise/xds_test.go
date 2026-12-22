@@ -153,7 +153,15 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	}
 	charges := make(chan string, 16)
 	misses := make(chan string, 16)
-	if checkBudget {
+	// Legacy virtual keys also check 429, but only native policies emit
+	// entry telemetry and expose a Kubernetes budget status.
+	var native, missing *api.Policy
+	for _, p := range before {
+		if p.GetTraffic().GetBudgetEnforcement() != nil {
+			native = p
+		}
+	}
+	if native != nil {
 		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			data, err := io.ReadAll(r.Body)
 			var logs logspb.ExportLogsServiceRequest
@@ -304,6 +312,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	for _, p := range before {
 		other := proto.Clone(p).(*api.Policy)
 		if auth := other.GetTraffic().GetApiKeyAuth(); auth != nil {
+			missing = other
 			auth.ApiKeys[0].Metadata, err = structpb.NewStruct(map[string]any{"role": "developer"})
 			check(t, err)
 		}
@@ -324,6 +333,8 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		if code := post("test-virtual-key"); code != 429 {
 			t.Fatalf("budget: HTTP %d", code)
 		}
+	}
+	if native != nil {
 		rows := budgetStatus("")
 		if len(rows) != 1 || value(rows[0], "name") != "team-b/team-budgets/team" || value(rows[0], "usage", "used") != "110" || value(rows[0], "usage", "remaining") != "0" {
 			t.Fatalf("incorrect native usage: %v", rows)
@@ -355,12 +366,13 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		ads.updates <- policies(list, fmt.Sprint(version))
 		acked(fmt.Sprint(version))
 	}
-	if checkBudget {
-		assertAdmission(t, before[1], conflicting[0], after, install, func() (int, []byte) { return send("test-virtual-key") }, &calls, misses)
+	if native != nil {
+		require.NotNil(t, missing)
+		assertAdmission(t, native, missing, after, install, func() (int, []byte) { return send("test-virtual-key") }, &calls, misses)
 	}
 	install(after)
 	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
-	if checkBudget && len(budgetStatus("")) != 0 {
+	if native != nil && len(budgetStatus("")) != 0 {
 		t.Fatal("withdrawn budget still visible on admin listener")
 	}
 	t.Log("live proxy: HTTP 401, 403, 200, then denied after revocation")
@@ -418,6 +430,7 @@ func assertAdmission(t *testing.T, budget, missing *api.Policy, empty []*api.Pol
 	expectMiss("BLOCK")
 	policy := proto.Clone(budget).(*api.Policy)
 	spec := policy.GetTraffic().GetBudgetEnforcement()
+	require.Len(t, spec.Entries, 1)
 	team := spec.Entries[0]
 	global := proto.Clone(team).(*api.BudgetEnforcement_Entry)
 	global.Subject = nil
