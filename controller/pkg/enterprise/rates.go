@@ -40,7 +40,7 @@ func readRates(body io.Reader, now time.Time) (*referenceRates, error) {
 	}
 	day := envelope.Day
 	date, err := time.Parse(time.DateOnly, day.Date)
-	if err != nil || date.After(now) || now.Sub(date) > 7*24*time.Hour {
+	if err != nil || date.After(now) || now.Sub(date) >= 7*24*time.Hour {
 		return nil, errors.New("invalid rate date")
 	}
 	result := &referenceRates{Date: day.Date, Rates: map[string]string{"EUR": "1"}}
@@ -93,6 +93,10 @@ func (c *rateCache) load(ctx context.Context, client *http.Client, now time.Time
 	}
 	c.rates = rates
 	c.next = now.Add(time.Hour)
+	published, _ := time.Parse(time.DateOnly, rates.Date) // validated by readRates
+	if expiry := published.Add(7 * 24 * time.Hour); expiry.Before(c.next) {
+		c.next = expiry
+	}
 	return rates
 }
 
