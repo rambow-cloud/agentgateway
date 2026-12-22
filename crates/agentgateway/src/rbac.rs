@@ -143,6 +143,8 @@ impl ManagementRbac {
 pub(crate) struct Directory {
 	pub issuer: String,
 	pub organizations: Vec<Organization>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub archived: Vec<ArchivedScope>,
 	pub workspaces: Vec<Workspace>,
 	pub users: Vec<User>,
 	// Separate from editable profile data: renaming a person cannot re-enable access.
@@ -176,6 +178,15 @@ pub(crate) struct Provisioned {
 	pub external_id: Option<String>,
 	// A group uses its server-assigned ID directly. Users have a separate OIDC subject.
 	pub subject: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ArchivedScope {
+	pub organization: String,
+	pub workspace: Option<String>,
+	pub name: String,
+	pub archived_at: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

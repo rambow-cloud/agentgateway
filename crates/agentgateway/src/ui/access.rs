@@ -4,8 +4,8 @@ use super::*;
 use crate::config_store::{self, ConfigResourceKind as Kind};
 use crate::http::apikey::TenantScope;
 use crate::rbac::{
-	AccessRequest, AccessReview, Binding, Directory, Exit, Group, ManagementRbac, Organization, Role,
-	User, Workspace,
+	AccessRequest, AccessReview, ArchivedScope, Binding, Directory, Exit, Group, ManagementRbac,
+	Organization, Role, User, Workspace,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -264,6 +264,7 @@ impl Principal {
 			.collect();
 		json!({
 				"principal": self,
+				"archived": dir.archived.iter().filter(|a|self.platform_admin || (a.workspace.is_some() && p.org_admin(&a.organization))).collect::<Vec<_>>(),
 								"reviews":dir.reviews.iter().filter(|r|p.org_admin(&r.binding.scope.organization)).collect::<Vec<_>>(),
 								"exclusions":dir.exclusions.iter().filter(|s|p.org_admin(&s.organization)).collect::<Vec<_>>(),
 								"exits":if self.platform_admin {dir.exits.as_slice()} else {&[]},
@@ -559,6 +560,10 @@ fn replace<T>(items: &mut Vec<T>, value: T, matches: impl Fn(&T, &T) -> bool) {
 	}
 }
 
+fn conflict(message: &str) -> ErrorResponse {
+	ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+}
+
 fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), ErrorResponse> {
 	use Change::*;
 	let offboard = matches!(change, OffboardUser { .. });
@@ -773,6 +778,20 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SaveOrganization { value } => {
 			require(who.platform_admin)?;
+			if dir
+				.archived
+				.iter()
+				.any(|a| a.workspace.is_none() && a.organization == value.id)
+			{
+				return Err(conflict("Archived organization IDs cannot be reused."));
+			}
+			if dir
+				.organizations
+				.iter()
+				.any(|o| o.id != value.id && o.name == value.name)
+			{
+				return Err(conflict("Organization name already in use."));
+			}
 			if let Some(old) = dir.organizations.iter().find(|o| o.id == value.id) {
 				if old.allowed_models != value.allowed_models {
 					dir
@@ -795,7 +814,32 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		RemoveOrganization { id } => {
 			require(who.platform_admin)?;
-			dir.organizations.retain(|o| o.id != id);
+			let pos = dir
+				.organizations
+				.iter()
+				.position(|o| o.id == id)
+				.ok_or_else(denied)?;
+			let org = &dir.organizations[pos];
+			let now = Utc::now().timestamp();
+			if !org.members.is_empty()
+				|| org.provisioner.is_some()
+				|| dir.workspaces.iter().any(|w| w.organization == id)
+				|| dir.groups.iter().any(|g| g.organization == id)
+				|| dir
+					.pending
+					.iter()
+					.any(|r| r.binding.scope.organization == id && r.deadline > now)
+			{
+				return Err(conflict(
+					"Remove workspaces, groups, members, SCIM and active requests before archiving this organization.",
+				));
+			}
+			dir.archived.push(ArchivedScope {
+				organization: id.clone(),
+				workspace: None,
+				name: dir.organizations.remove(pos).name,
+				archived_at: now,
+			});
 			dir.pending.retain(|r| r.binding.scope.organization != id);
 		},
 		Onboard {
@@ -896,6 +940,24 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SaveWorkspace { value } => {
 			check_workspace_change(dir, who, &value)?;
+			if dir
+				.archived
+				.iter()
+				.any(|a| a.organization == value.organization && a.workspace.as_ref() == Some(&value.id))
+			{
+				return Err(conflict(
+					"Archived workspace IDs cannot be reused in this organization.",
+				));
+			}
+			if dir
+				.workspaces
+				.iter()
+				.any(|w| w.organization == value.organization && w.id != value.id && w.name == value.name)
+			{
+				return Err(conflict(
+					"Workspace name already in use in this organization.",
+				));
+			}
 			if dir.workspaces.iter().any(|w| {
 				w.organization == value.organization
 					&& w.id == value.id
@@ -912,12 +974,33 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		RemoveWorkspace { organization, id } => {
 			require(who.permissions(dir).org_admin(&organization))?;
-			dir.pending.retain(|r| {
-				r.binding.scope.organization != organization || r.binding.scope.workspace != id
-			});
-			dir
+			let pos = dir
 				.workspaces
-				.retain(|w| w.organization != organization || w.id != id);
+				.iter()
+				.position(|w| w.organization == organization && w.id == id)
+				.ok_or_else(denied)?;
+			let now = Utc::now().timestamp();
+			let matches = |s: &TenantScope| s.organization == organization && s.workspace == id;
+			if dir.bindings.iter().any(|b| matches(&b.scope))
+				|| dir.groups.iter().any(|g| {
+					g.organization == organization && g.grants.iter().any(|grant| grant.workspace == id)
+				})
+				|| dir
+					.pending
+					.iter()
+					.any(|r| matches(&r.binding.scope) && r.deadline > now)
+			{
+				return Err(conflict(
+					"Remove memberships, group grants and active requests before archiving this workspace.",
+				));
+			}
+			dir.pending.retain(|r| !matches(&r.binding.scope));
+			dir.archived.push(ArchivedScope {
+				organization,
+				workspace: Some(id),
+				name: dir.workspaces.remove(pos).name,
+				archived_at: now,
+			});
 		},
 		SaveBinding { value } => {
 			require(value.expires_at.is_none() && who.permissions(dir).can_manage(&value))?;
@@ -1556,6 +1639,52 @@ mod tests {
 		.unwrap();
 		assert!(!member.permissions(&d).space_admin("a", "same"));
 		assert!(d.effective()[1].allowed_models.is_empty());
+	}
+
+	#[test]
+	fn archive_requires_an_empty_scope_and_reserves_its_id() {
+		let mut d = directory();
+		let owner = actor("owner");
+		let admin = Principal {
+			platform_admin: true,
+			..actor("root")
+		};
+		let workspace = d.workspaces[0].clone();
+		let org = d.organizations[0].clone();
+		let remove = || Change::RemoveWorkspace {
+			organization: "a".into(),
+			id: "same".into(),
+		};
+		assert!(edit(&mut d, &owner, remove()).is_err());
+		assert!(d.archived.is_empty());
+		d.bindings.retain(|b| b.scope.organization != "a");
+		d.validate().unwrap();
+		assert!(edit(&mut d, &actor("outside"), remove()).is_err());
+		edit(&mut d, &owner, remove()).unwrap();
+		assert_eq!(d.workspaces[0].organization, "b");
+		assert!(edit(&mut d, &owner, Change::SaveWorkspace { value: workspace }).is_err());
+		assert_eq!(
+			owner.view(&d, &[], 3, true, &[])["archived"][0]["workspace"],
+			"same"
+		);
+		assert_eq!(
+			actor("member").view(&d, &[], 3, true, &[])["archived"],
+			json!([])
+		);
+		let remove_org = || Change::RemoveOrganization { id: "a".into() };
+		assert!(edit(&mut d, &admin, remove_org()).is_err());
+		d.organizations[0].members.clear();
+		edit(&mut d, &admin, remove_org()).unwrap();
+		let mut reloaded: Directory = serde_json::from_value(serde_json::to_value(d).unwrap()).unwrap();
+		assert_eq!(reloaded.archived.len(), 2);
+		assert!(
+			edit(
+				&mut reloaded,
+				&admin,
+				Change::SaveOrganization { value: org }
+			)
+			.is_err()
+		);
 	}
 
 	#[test]

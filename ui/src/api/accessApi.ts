@@ -50,7 +50,14 @@ export interface Exit {
 	kubernetes: boolean;
 	policies: boolean;
 }
+export interface ArchivedScope {
+	organization: string;
+	workspace: string | null;
+	name: string;
+	archivedAt: number;
+}
 export interface Directory {
+	archived?: ArchivedScope[];
 	reviews?: { binding: Binding; reviewer: string | null; reviewedAt: number }[];
 	exclusions?: Scope[];
 	exits?: Exit[];
