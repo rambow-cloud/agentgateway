@@ -1,7 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 
+import { ApiError } from '@/api/base';
 import {
 	type Change,
 	changeMappings,
@@ -16,17 +17,26 @@ const expiry = (until?: number | null) =>
 const path = (r: Pick<Resource, 'namespace' | 'name'>) => r.namespace + '/' + r.name;
 
 export function ResourceMappings({ actor }: { actor: string }) {
+	const client = useQueryClient();
+	const queryKey = ['directoryMappings', actor];
 	const [selection, setSelection] = useState<string[]>([]);
 	const [editing, setEditing] = useState<Resource[]>();
 	const query = useQuery({
-		queryKey: ['directoryMappings', actor],
+		queryKey,
 		queryFn: () => getMappings(actor),
 		retry: false,
 		gcTime: 0,
-		refetchInterval: editing ? false : 15000,
-		refetchOnWindowFocus: !editing
+		refetchInterval: editing ? 3000 : 15000
 	});
-	const data = query.data;
+	const data = query.isError ? undefined : query.data;
+	// React Query keeps the same object for unchanged snapshots. Never
+	// reuse a selection or a draft after visibility or ownership changes.
+	const [previous, setPrevious] = useState(data);
+	if (previous !== data) {
+		setPrevious(data);
+		setSelection([]);
+		setEditing(undefined);
+	}
 	if (query.error)
 		return (
 			<Alert
@@ -119,10 +129,10 @@ export function ResourceMappings({ actor }: { actor: string }) {
 				<MappingEditor
 					data={data}
 					rows={editing}
-					close={saved => {
+					close={reset => {
 						setEditing(undefined);
-						if (saved) setSelection([]);
-						void query.refetch();
+						if (reset) void client.resetQueries({ queryKey });
+						else void query.refetch();
 					}}
 				/>
 			)}
@@ -137,7 +147,7 @@ function MappingEditor({
 }: {
 	data: Inventory;
 	rows: Resource[];
-	close: (saved: boolean) => void;
+	close: (reset: boolean) => void;
 }) {
 	const [review, setReview] = useState<{ change: Change; preview: Preview }>();
 	const [pending, setPending] = useState(false);
@@ -158,6 +168,10 @@ function MappingEditor({
 			if (confirmed) close(true);
 			else setReview({ change, preview });
 		} catch (err) {
+			if (err instanceof ApiError && [401, 403, 404, 412].includes(err.status)) {
+				close(true);
+				return;
+			}
 			setReview(undefined);
 			setError(err instanceof Error ? err.message : 'Unable to update mappings.');
 		} finally {

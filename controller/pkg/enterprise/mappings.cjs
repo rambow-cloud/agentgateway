@@ -29,6 +29,28 @@ async function run() {
 			});
 		};
 		await open(standalone);
+		const save = async (change) => {
+			const result = await page.evaluate(async (body) => {
+				const url = "/api/config/access";
+				const { generation } = await (await fetch(url)).json();
+				const res = await fetch(url + "?waitForReload=true", {
+					method: "PUT",
+					headers: {
+						"Content-Type": "application/json",
+						"If-Match": String(generation),
+						"X-Requested-With": "agentgateway",
+						"X-Agentgateway-Expected-Subject": encodeURIComponent(
+							JSON.stringify("alice"),
+						),
+					},
+					body: JSON.stringify(body),
+				});
+				return res.ok
+					? "ok"
+					: res.status + " " + (await res.text()).slice(0, 180);
+			}, change);
+			expect(result).toBe("ok");
+		};
 		for (const change of [
 			...["alice", "staff"].map((id) => ({
 				action: "saveUser",
@@ -63,26 +85,7 @@ async function run() {
 				},
 			},
 		]) {
-			const result = await page.evaluate(async (body) => {
-				const url = "/api/config/access";
-				const { generation } = await (await fetch(url)).json();
-				const res = await fetch(url + "?waitForReload=true", {
-					method: "PUT",
-					headers: {
-						"Content-Type": "application/json",
-						"If-Match": String(generation),
-						"X-Requested-With": "agentgateway",
-						"X-Agentgateway-Expected-Subject": encodeURIComponent(
-							JSON.stringify("alice"),
-						),
-					},
-					body: JSON.stringify(body),
-				});
-				return res.ok
-					? "ok"
-					: res.status + " " + (await res.text()).slice(0, 180);
-			}, change);
-			expect(result).toBe("ok");
+			await save(change);
 		}
 		for (const [origin, label] of [
 			[standalone, "standalone"],
@@ -148,6 +151,24 @@ async function run() {
 			dialog.getByRole("button", { name: "Confirm changes" }),
 		).toBeDisabled();
 		await snap("conflict");
+		await save({
+			action: "saveOrganization",
+			value: {
+				id: "north",
+				name: "North",
+				admins: ["staff"],
+				members: ["alice"],
+				allowedModels: [],
+			},
+		});
+		await expect(dialog).toHaveCount(0);
+		await expect(
+			page.getByText("Organization administrator required", { exact: false }),
+		).toBeVisible();
+		await expect(page.getByText("research/chat", { exact: true })).toHaveCount(
+			0,
+		);
+		await snap("revoked");
 	} finally {
 		await browser.close();
 	}
