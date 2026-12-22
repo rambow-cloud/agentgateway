@@ -39,6 +39,7 @@ class OIDC(unittest.TestCase):
                    if "OIDC" in e["name"] or e["name"] in {
                        "CLIENT_ID", "RBAC_CONFIG_MAP_NAME", "MANAGEMENT_RBAC_MODE",
                        "MANAGEMENT_RBAC_USER_CLAIM", "MANAGEMENT_RBAC_GROUPS_CLAIM",
+                       "MANAGEMENT_RBAC_TRACE_METADATA_ALLOWLIST",
                        "AGENTGATEWAY_COST_WRITES_ENABLED"}}
             mounts = [m for c in pods["containers"] for m in c.get("volumeMounts", []) if "oidc" in m["name"]]
             return env, mounts
@@ -49,6 +50,18 @@ class OIDC(unittest.TestCase):
         docs.remove(secret)
         self.assertNotIn("BACKEND_CLIENT_SECRET", str(docs))
         self.assertNotIn(secret["data"]["clientSecret"], str(docs))
+
+    def test_trace_paths(self):
+        key = "ui.rbac.traces.metadataAllowlist"
+        for paths in (None, [], ["gen_ai.request.user", "department.name"]):
+            docs = render("--set", "ui.oidc.issuer=https://id.example", "--set-json",
+                          f"{key}={json.dumps(paths)}")
+            pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+            env = {e["name"]: e.get("value") for c in pod["containers"] for e in c["env"]}
+            self.assertEqual(json.loads(env["MANAGEMENT_RBAC_TRACE_METADATA_ALLOWLIST"]), paths or [])
+        for invalid in ['"url.query"', '{}', '[123]', '[null]']:
+            with self.assertRaises(subprocess.CalledProcessError):
+                render("--set", "ui.oidc.issuer=https://id.example", "--set-json", f"{key}={invalid}")
 
     def test_reference_and_role_merge(self):
         base = ["--set", "ui.oidc.issuer=https://id.example,ui.backend.oidc.secretRef=custom,"

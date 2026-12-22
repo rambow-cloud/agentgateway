@@ -195,6 +195,14 @@ spec:
           value: {{ default "mgmt-cluster" $ui.cluster | quote }}
         - name: MANAGEMENT_RBAC_MODE
           value: {{ $ui.rbac.mode | quote }}
+        {{- $paths := ($ui.rbac.traces | default dict).metadataAllowlist }}
+        {{- if kindIs "invalid" $paths }}{{ $paths = list }}{{ end }}
+        {{- if not (kindIs "slice" $paths) }}{{ fail "rbac.traces.metadataAllowlist must be a list of attribute-path strings or null" }}{{ end }}
+        {{- range $paths }}
+        {{- if not (kindIs "string" .) }}{{ fail "rbac.traces.metadataAllowlist entries must be strings" }}{{ end }}
+        {{- end }}
+        - name: MANAGEMENT_RBAC_TRACE_METADATA_ALLOWLIST
+          value: {{ $paths | toJson | quote }}
         - name: MANAGEMENT_RBAC_USER_CLAIM
           value: {{ required "ui.rbac.subjectMapping.userClaim is required" $ui.rbac.subjectMapping.userClaim | quote }}
         - name: MANAGEMENT_RBAC_GROUPS_CLAIM

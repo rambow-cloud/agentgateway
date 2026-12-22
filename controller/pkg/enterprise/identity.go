@@ -34,6 +34,7 @@ type subject struct {
 }
 
 type Identity struct {
+	traceMetadata          map[string]bool
 	directory              *directoryGateway
 	connectors             *connectorService
 	controllerNamespace    string
@@ -127,6 +128,10 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 		return nil, err
 	}
 	id.fine = mode == "fine-grained"
+	id.traceMetadata, err = traceMetadata(os.Getenv("MANAGEMENT_RBAC_TRACE_METADATA_ALLOWLIST"))
+	if err != nil {
+		return nil, err
+	}
 	id.controllerNamespace = os.Getenv("AGENTGATEWAY_NAMESPACE")
 	if id.controllerNamespace == "" {
 		id.controllerNamespace = namespace
