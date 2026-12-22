@@ -30,8 +30,8 @@ import { useRuntimeInfo } from '@/hooks';
 const labels = { policies: 'policy', roles: 'binding', budgets: 'budget', access: 'grant' };
 const descriptions = {
 	policies: 'Review route protection and check whether each policy has been applied.',
-	roles: 'Bind virtual keys to traffic roles. Keys with the same user ID share a personal budget.',
-	budgets: 'Monthly budgets apply across routes. Create a new budget to change a limit.',
+	roles: 'Virtual keys with the same user ID share a personal budget.',
+	budgets: 'Monthly budgets apply across routes.',
 	access: 'Management grants are read-only. Traffic roles are assigned separately.'
 };
 
