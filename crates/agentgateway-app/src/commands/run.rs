@@ -64,12 +64,17 @@ pub(crate) fn execute(args: RunArgs) -> anyhow::Result<()> {
 				),
 				None => None,
 			};
-			if let Some(pool) = database_pool.clone() {
-				if config.xds.address.is_some()
-					&& let Some(meter) = &config.metering
-				{
-					meter.start_xds(pool.clone()).await?;
-				}
+			if config.xds.address.is_some()
+				&& let Some(meter) = &config.metering
+				&& let Some(pool) = &database_pool
+			{
+				meter.start_xds(pool.clone()).await?;
+			}
+			if let Some(database) = &config.xds.budget_database {
+				let pool = database.connect().await?;
+				config.budget_policy.initialize(pool).await?;
+				info!(target: "budget", "xDS budget database schema is ready");
+			} else if let Some(pool) = database_pool.clone() {
 				config.budget_policy.initialize(pool).await?;
 			}
 			let config_resource_store = if config.storage.mode == ConfigStoreMode::Hybrid {

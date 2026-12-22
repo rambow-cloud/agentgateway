@@ -33,6 +33,37 @@ struct TracingEnvOverrides {
 	protocol: Option<trc::Protocol>,
 }
 
+fn xds_budget_database() -> anyhow::Result<Option<crate::database::BudgetDatabase>> {
+	match env_var("BUDGET_BACKEND").as_deref() {
+		Ok("rls") | Err(env::VarError::NotPresent) => return Ok(None),
+		Ok("postgres") => (),
+		_ => anyhow::bail!("BUDGET_BACKEND must be postgres or rls"),
+	}
+	let url = env_var("DATABASE_URL")
+		.map_err(|_| anyhow::anyhow!("BUDGET_BACKEND=postgres requires DATABASE_URL"))?;
+	let url = url.trim();
+	anyhow::ensure!(
+		crate::database::is_postgres_url(url)
+			&& !url.contains(char::is_control)
+			&& !url.ends_with("://"),
+		"invalid budget Postgres DATABASE_URL"
+	);
+	// SQLx logs unrecognized query keys and values. Parse this Secret only once, silently.
+	let options = tracing::dispatcher::with_default(&tracing::dispatcher::Dispatch::none(), || {
+		url.parse::<sqlx::postgres::PgConnectOptions>()
+	})
+	.map_err(|_| anyhow::anyhow!("invalid budget Postgres DATABASE_URL"))?;
+	let max_connections = parse::<u32>("DATABASE_MAX_CONNECTIONS")?;
+	anyhow::ensure!(
+		max_connections != Some(0),
+		"DATABASE_MAX_CONNECTIONS must be positive"
+	);
+	Ok(Some(crate::database::BudgetDatabase {
+		options,
+		max_connections,
+	}))
+}
+
 /// Trims surrounding whitespace from the url and validates the settings.
 fn normalize_database_config(
 	field: &str,
@@ -191,6 +222,11 @@ pub fn parse_config(
 		};
 		let headers = parse_headers("XDS_HEADER_").ctx("invalid XDS_HEADER_*")?;
 		XDSConfig {
+			budget_database: if address.is_some() {
+				xds_budget_database()?
+			} else {
+				None
+			},
 			address,
 			auth,
 			ca_cert: xds_root_cert,
@@ -1716,6 +1752,63 @@ config:
 
 		assert_eq!(config.storage.mode, ConfigStoreMode::File);
 		assert!(config.database.is_none());
+	}
+
+	#[test]
+	fn xds_budget_database_is_scoped_and_redacted() {
+		let url = "postgresql://db:private-pass@localhost:5432/budget";
+		let settings = [
+			("BUDGET_BACKEND", "postgres"),
+			("DATABASE_URL", url),
+			("DATABASE_MAX_CONNECTIONS", "7"),
+		];
+		let xds = r#"{"config":{"xdsAddress":"http://127.0.0.1:15010","namespace":"default","gateway":"gw","database":{"url":"local.sqlite"}}}"#;
+		{
+			let _env = TestEnv::set(&settings);
+			let config = parse_config(xds.to_owned(), None).unwrap();
+			let db = config.xds.budget_database.as_ref().unwrap();
+			assert_eq!(db.options.get_database(), Some("budget"));
+			assert_eq!(db.max_connections, Some(7));
+			assert_eq!(config.database.unwrap().url, "local.sqlite");
+			assert!(!format!("{:?}", config.xds).contains("private-pass"));
+			assert!(
+				!serde_json::to_string(&config.xds)
+					.unwrap()
+					.contains("private-pass")
+			);
+			let standalone = parse_config("{}".into(), None).unwrap();
+			assert!(standalone.xds.budget_database.is_none() && standalone.database.is_none());
+		}
+		for backend in [
+			vec![settings[1]],
+			vec![("BUDGET_BACKEND", "rls"), settings[1]],
+		] {
+			let _env = TestEnv::set(&backend);
+			assert!(
+				parse_config(xds.to_owned(), None)
+					.unwrap()
+					.xds
+					.budget_database
+					.is_none()
+			);
+		}
+		for invalid in [
+			vec![settings[0]],
+			vec![settings[0], ("DATABASE_URL", "postgres://")],
+			vec![("BUDGET_BACKEND", "unsupported")],
+			vec![settings[0], ("DATABASE_URL", "sqlite://private-pass")],
+			vec![
+				settings[0],
+				("DATABASE_URL", "postgres://db:private-pass@localhost:bad"),
+			],
+			vec![settings[0], settings[1], ("DATABASE_MAX_CONNECTIONS", "0")],
+		] {
+			let _env = TestEnv::set(&invalid);
+			let err = parse_config(xds.to_owned(), None)
+				.err()
+				.expect("invalid settings");
+			assert!(!format!("{err:#}").contains("private-pass"));
+		}
 	}
 
 	#[test]

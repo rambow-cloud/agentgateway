@@ -1006,6 +1006,8 @@ pub enum ThreadingMode {
 #[derive(serde::Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct XDSConfig {
+	#[serde(skip)]
+	pub budget_database: Option<database::BudgetDatabase>,
 	/// XDS address to use. If unset, XDS will not be used.
 	pub address: Option<String>,
 	pub auth: AuthSource,
