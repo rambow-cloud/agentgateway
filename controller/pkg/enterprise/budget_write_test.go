@@ -64,6 +64,13 @@ func TestBudgetWrites(t *testing.T) {
 	original := get()
 	require.Equal(t, spec, original.Object["spec"])
 	rev := original.GetResourceVersion()
+	rule := objects(entries[0], "notifications")[0]
+	rule["thresholdPercent"] = json.Number("90.000000000000001")
+	require.Contains(t, write("PUT", rev, 422), "spec.budgets[0].notifications[0].thresholdPercent")
+	delete(rule, "thresholdPercent")
+	entries[1]["limit"].(fields)["amount"] = json.Number("18446744073709.001")
+	require.Contains(t, write("PUT", rev, 422), "spec.budgets[1].limit.amount")
+	require.Equal(t, rev, get().GetResourceVersion())
 	entries[1]["limit"].(fields)["amount"] = int64(0)
 	require.Contains(t, write("PUT", rev, 422), "spec.budgets")
 	require.Equal(t, rev, get().GetResourceVersion())

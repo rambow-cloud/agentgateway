@@ -3,6 +3,7 @@ package enterprise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -29,6 +30,25 @@ func (b budgetAccess) canWrite(ns, name string, spec fields) bool {
 		}
 	}
 	return true
+}
+
+// Reject fractional input before the dynamic client re-encodes it. A float
+// such as 18446744073709.001 would otherwise round to a valid whole dollar.
+func invalidBudgetNumber(spec fields) string {
+	for i, entry := range objects(spec, "budgets") {
+		limit, _ := entry["limit"].(fields)
+		if _, ok := limit["amount"].(int64); !ok {
+			return fmt.Sprintf("spec.budgets[%d].limit.amount", i)
+		}
+		for j, rule := range objects(entry, "notifications") {
+			if v, present := rule["thresholdPercent"]; present {
+				if _, ok := v.(int64); !ok {
+					return fmt.Sprintf("spec.budgets[%d].notifications[%d].thresholdPercent", i, j)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // Do not copy admission errors into responses. They can include webhook
@@ -117,6 +137,10 @@ func (a *API) writeBudget(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	if r.Method == http.MethodPut && !access.canWrite(ns, name, body.Value) {
 		deny()
+		return
+	}
+	if field := invalidBudgetNumber(body.Value); field != "" {
+		http.Error(w, "Invalid budget at "+field, http.StatusUnprocessableEntity)
 		return
 	}
 	if obj != nil && rv != obj.GetResourceVersion() {
