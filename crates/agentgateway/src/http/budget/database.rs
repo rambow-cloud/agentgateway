@@ -157,7 +157,8 @@ impl BudgetPolicy {
 		let _flush = self.flush_lock.lock().await;
 		// Wildcard scopes are created lazily. An idle replica must still see
 		// usage written by other replicas before its first matching request.
-		if self.attributes.load().is_empty()
+		if !self.xds_postgres
+			&& self.attributes.load().is_empty()
 			&& !self
 				.counters
 				.iter()

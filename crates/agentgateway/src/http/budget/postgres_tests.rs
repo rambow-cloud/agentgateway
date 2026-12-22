@@ -463,7 +463,7 @@ async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
 	};
 	let database = postgres.create_database("calendar").await;
 	let start = async || {
-		let policy = Arc::new(BudgetPolicy::default());
+		let policy = Arc::new(BudgetPolicy::new(true));
 		policy
 			.initialize(DatabasePool::Postgres(postgres.pool(&database, 1).await))
 			.await
@@ -492,13 +492,16 @@ async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
 	let b = start().await;
 	let scoped = group("red", "America/Los_Angeles");
 	a.register_scope(&scoped).unwrap();
-	b.register_scope(&scoped).unwrap();
+
 	let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
-	usage.total_tokens = Some(3);
+	usage.total_tokens = Some(6);
 	a.settle(&scoped, &usage);
-	b.settle(&scoped, &usage);
+
 	a.flush().await.unwrap();
 	b.flush().await.unwrap();
+	// The second proxy did not have a matching request before syncing.
+	b.register_scope(&scoped).unwrap();
+	assert!(b.status(None).unwrap().budgets.is_empty());
 	a.flush().await.unwrap();
 	for proxy in [&a, &b] {
 		assert!(proxy.check(&scoped).unwrap().is_some());

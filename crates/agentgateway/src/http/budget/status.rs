@@ -77,7 +77,7 @@ impl BudgetPolicy {
 		self.filtered_status(|d| api_key_name.is_none_or(|name| d.api_key == name))
 	}
 	pub(crate) fn status_for_key(&self, id: &str) -> anyhow::Result<BudgetStatusResponse> {
-		self.filtered_status(|d| d.kubernetes_window.is_none() && d.api_key_id == id)
+		self.filtered_status(|d| d.api_key_id == id)
 	}
 	fn filtered_status(
 		&self,
@@ -89,7 +89,7 @@ impl BudgetPolicy {
 			.iter()
 			.filter_map(|counter| {
 				let definition = counter.definition.as_ref()?;
-				if counter.key().starts_with("attribute:") || !include(definition) {
+				if !counter.key().starts_with("api-key:") || !include(definition) {
 					return None;
 				}
 				Self::snapshot(&counter, observed_at)

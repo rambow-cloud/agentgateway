@@ -337,6 +337,8 @@ impl MatchedBudgets {
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct BudgetPolicy {
 	#[serde(skip)]
+	xds_postgres: bool,
+	#[serde(skip)]
 	attributes: Arc<arc_swap::ArcSwap<AttributeBudgets>>,
 	/// All known counters, including preloaded rows whose configuration has not been registered.
 	#[serde(skip)]
@@ -413,10 +415,18 @@ const UNBOUNDED_WINDOW: Duration =
 	Duration::from_millis(UnixDate::MAX_UTC.timestamp_millis() as u64);
 
 impl BudgetPolicy {
+	pub(crate) fn new(xds_postgres: bool) -> Self {
+		Self {
+			xds_postgres,
+			..Self::default()
+		}
+	}
+
 	/// Creates a policy used while normalizing a candidate local configuration. It shares the live
 	/// counters and database handles, but records definitions separately until the candidate wins.
 	pub(crate) fn registration_policy(&self) -> Self {
 		Self {
+			xds_postgres: self.xds_postgres,
 			attributes: Default::default(),
 			counters: self.counters.clone(),
 			database: self.database.clone(),
