@@ -158,6 +158,7 @@ async fn normalize_test_policies(
 		},
 		&test_config(),
 		super::LocalConfig {
+			rbac: None,
 			role_bindings: vec![],
 			config: Arc::new(None),
 			binds: vec![],
@@ -3275,4 +3276,26 @@ binds:
 	.await
 	.expect_err("a listener named like a gateway should be rejected");
 	assert!(err.to_string().contains("listener name shared"), "{err}");
+}
+
+#[tokio::test]
+async fn test_ui_management_roles() {
+	let yaml = r#"
+rbac:
+  mode: fine-grained
+  policies:
+  - name: admins
+    subjects: [{group: platform-admins}]
+    preset: admin
+  - name: developers
+    subjects: [{group: developers}]
+    preset: self-service
+"#;
+	let config = normalize_test_config(yaml).await.unwrap();
+	assert!(config.runtime_config.management.is_some());
+	assert!(
+		!serde_json::to_string(&config.runtime_config)
+			.unwrap()
+			.contains("platform-admins")
+	);
 }

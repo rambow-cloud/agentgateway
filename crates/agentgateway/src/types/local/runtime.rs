@@ -9,8 +9,11 @@ use super::{
 use crate::ui::client_setup::ClientSetup;
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(Default))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeConfigInfo {
+	#[serde(skip)]
+	pub(crate) management: Option<std::sync::Arc<crate::ui::management::Rules>>,
 	pub(crate) llm: bool,
 	mcp: bool,
 	/// Whether the config has a `ui` section.
@@ -25,6 +28,7 @@ pub(crate) struct RuntimeConfigInfo {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(Default))]
 #[serde(rename_all = "camelCase")]
 struct RuntimeEndpoints {
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +96,7 @@ impl RuntimeConfigInfo {
 		};
 		Self {
 			client_setup: None,
+			management: None,
 			llm: llm.is_some(),
 			mcp: mcp.is_some(),
 			ui: ui.is_some(),

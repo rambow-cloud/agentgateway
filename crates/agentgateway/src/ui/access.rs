@@ -23,7 +23,7 @@ pub(super) struct Principal {
 	pub(super) platform_admin: bool,
 }
 
-fn denied() -> ErrorResponse {
+pub(super) fn denied() -> ErrorResponse {
 	ErrorResponse::Status(StatusCode::FORBIDDEN, "Access denied".into())
 }
 
