@@ -560,4 +560,108 @@ mod tests {
 		}
 		assert!(restarted.status(None).unwrap().budgets.is_empty());
 	}
+	#[test]
+	fn kubernetes_budget_layers_share_only_matching_counters() {
+		use crate::types::proto::agent::{BudgetEnforcement, budget_enforcement::Entry};
+		let raw = crate::serdes::yaml::from_str(
+			r#"
+user: 'request.headers["x-user"]'
+team: 'request.headers["x-team"]'
+"#,
+		)
+		.unwrap();
+		let fields = crate::config::standard_attributes(Some(&raw)).unwrap();
+		let entry = |name: &str, subject: &[(&str, &str)]| Entry {
+			name: name.into(),
+			subject: subject
+				.iter()
+				.map(|(k, v)| (k.to_string(), v.to_string()))
+				.collect(),
+			amount: 100,
+			limit_unit: "Tokens".into(),
+			window_unit: "Day".into(),
+			alignment: "Fixed".into(),
+			on_exceeded: "Block".into(),
+			..Default::default()
+		};
+		let spec = BudgetEnforcement {
+			entries: vec![
+				entry("ops/limits/global", &[]),
+				entry("ops/limits/team", &[("team", "eng")]),
+				entry("ops/limits/default", &[("user", "*")]),
+				entry("ops/limits/alice", &[("user", "alice")]),
+				entry(
+					"fin/limits/alice",
+					&[("user", "alice"), ("team", "eng"), ("model", "mini")],
+				),
+				entry("fin/limits/model", &[("model", "large")]),
+			],
+			..Default::default()
+		};
+		let mut native = KubernetesBudgets::compile(&spec).unwrap();
+		native.include(&native.clone());
+		let matched = |user: &str, team: &str, model: &str| {
+			let mut req = crate::http::Request::default();
+			req.headers_mut().insert("x-user", user.parse().unwrap());
+			req.headers_mut().insert("x-team", team.parse().unwrap());
+			native
+				.attributes
+				.matches(Some((&native, &fields)), &req, model, "openai")
+				.unwrap()
+		};
+		let alice = matched("alice", "eng", "mini");
+		let names = |groups: &[MatchedBudgets]| {
+			groups
+				.iter()
+				.map(|g| g.budgets[0].name.clone())
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(
+			names(&alice),
+			[
+				"ops/limits/global",
+				"ops/limits/team",
+				"ops/limits/alice",
+				"fin/limits/alice"
+			]
+		);
+		assert_eq!(
+			names(&matched("alice", "hr", "mini")),
+			["ops/limits/global", "ops/limits/alice"]
+		);
+		assert_eq!(
+			names(&matched("alice", "hr", "large")),
+			["ops/limits/global", "ops/limits/alice", "fin/limits/model"]
+		);
+		let bob = matched("bob", "eng", "mini");
+		let carol = matched("carol", "eng", "mini");
+		assert_eq!(
+			names(&bob),
+			["ops/limits/global", "ops/limits/team", "ops/limits/default"]
+		);
+		assert_eq!(names(&bob), names(&carol));
+		let policy = BudgetPolicy::new(true);
+		let used = |g: &MatchedBudgets| policy.counters.get(&g.id(&g.budgets[0])).unwrap().amount;
+		for g in alice.iter().chain(&bob).chain(&carol) {
+			policy.register_scope(g).unwrap();
+		}
+		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+		for tokens in [None, Some(95), Some(10)] {
+			usage.total_tokens = tokens;
+			for g in &alice {
+				assert!(policy.check(g).unwrap().is_none());
+				policy.settle(g, &usage);
+			}
+		}
+		for g in &alice {
+			assert_eq!(used(g), Decimal::from(105));
+			assert!(policy.check(g).unwrap().is_some());
+		}
+		assert_eq!(used(&bob[0]), Decimal::from(105));
+		assert_eq!(used(&carol[1]), Decimal::from(105));
+		assert_eq!(used(&bob[2]), Decimal::ZERO);
+		policy.settle(&bob[2], &usage);
+		assert_eq!(used(&bob[2]), Decimal::from(10));
+		assert_eq!(used(&carol[2]), Decimal::ZERO);
+	}
 }
