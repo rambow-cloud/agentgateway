@@ -117,6 +117,8 @@ UI 和 API 由同一服务提供。每次操作检查 TokenReview、SubjectAcces
 
 ### 界面截图
 
+[M12 菜单差异、双模式截图与复现步骤](UI-AUDIT.md)
+
 以下截图使用相同的生产构建和 Chromium 窗口。Standalone 使用临时 PostgreSQL 和配置文件，集群测试使用 kube-apiserver、etcd 与演示资源，测试程序模拟身份代理。
 
 | 页面 | Standalone | Kubernetes |

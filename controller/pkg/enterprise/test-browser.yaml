@@ -1,0 +1,39 @@
+config:
+  rbac:
+    issuer: https://identity.example.test
+    admins: [admin]
+  storage:
+    mode: hybrid
+  database:
+    url: "${DATABASE_URL}"
+  logging:
+    database:
+      enabled: true
+llm:
+  gateways: ingress
+  discovery: disabled
+  policies:
+    apiKey:
+      mode: strict
+      keys: []
+  models:
+  - name: team/fast
+    provider: openAI
+    params:
+      model: gpt-4o-mini
+  - name: team/large
+    provider: openAI
+    params:
+      model: gpt-4o
+gateways:
+  ingress:
+    bindAddress: 127.0.0.1
+    port: 17410
+backends:
+- name: chat-provider
+  host: chat-provider.invalid:443
+routes:
+- name: chat
+  gateways: ingress
+  backends:
+  - backend: chat-provider
