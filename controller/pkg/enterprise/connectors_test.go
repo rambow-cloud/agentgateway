@@ -239,10 +239,16 @@ func TestConnectorAdmin(t *testing.T) {
 			t.Fatalf("filter mismatch: %s", got.URI)
 		}
 	}
-	if !strings.Contains(call("GET", "targets", delegated, "", 403), "access_denied") {
-		t.Fatal("missing admin denial")
+	for _, body := range []string{
+		call("GET", "targets", delegated, "", 403),
+		call("POST", "revoke", delegated, `{"all":true}`, 403),
+	} {
+		var denial map[string]string
+		check(t, json.Unmarshal([]byte(body), &denial))
+		if len(denial) != 2 || denial["error"] != "access_denied" || denial["error_description"] != "not an admin" {
+			t.Fatal("unexpected admin denial")
+		}
 	}
-	call("POST", "revoke", delegated, `{"all":true}`, 403)
 	call("POST", "revoke", admin, `{"subject":{"issuer":"https://id.example","value":"alice","claim":"sub"}}`, 204)
 	for _, body := range []string{`{"audience":"solo-connector://g/k/ns/name/tool"}`, `{"subject":{"issuer":"https://id.example","value":"alice"}}`, `{"all":true}`} {
 		if !validRevocation([]byte(body)) {

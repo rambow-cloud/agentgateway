@@ -163,6 +163,7 @@ func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, `{"error":"access_denied","error_description":"not an admin"}`)
+		return
 	case res.StatusCode >= 400 && res.StatusCode < 600:
 		http.Error(w, "Connector request rejected", res.StatusCode)
 		return
