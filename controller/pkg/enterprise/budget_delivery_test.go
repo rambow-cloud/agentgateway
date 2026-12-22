@@ -1,6 +1,11 @@
 package enterprise
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,6 +36,8 @@ func TestBudgetDelivery(t *testing.T) {
 	refs := plugins.BuildReferenceIndex(nil, nil, plugins.DefaultReferenceTypes(c))
 	c.Secrets = krt.NewInformer[*core.Secret](client, c.KrtOpts.ToOptions("secrets")...)
 	c.SecretsByNamespace = krt.NewNamespaceIndex(c.Secrets)
+	c.ConfigMaps = krt.NewInformer[*core.ConfigMap](client, c.KrtOpts.ToOptions("configmaps")...)
+	c.ConfigMapsByNamespace = krt.NewNamespaceIndex(c.ConfigMaps)
 	plugin := plugins.NewBudgetPlugin(c, nil)
 	_, col := plugin.ContributesPolicies[enterpriseBudgets.GroupVersion().WithKind("EnterpriseAgentgatewayBudget").GroupKind()].Build(plugins.PolicyPluginInput{References: refs})
 	go client.RunAndWait(ctx.Done())
@@ -201,7 +208,7 @@ func TestBudgetDelivery(t *testing.T) {
 	// The CRD accepts In with no values, but Kubernetes cannot evaluate it.
 	invalidSelector := fields{"matchExpressions": []any{fields{"key": "team", "operator": "In", "values": []any{}}}}
 	p.Object["spec"].(fields)["traffic"].(fields)["entBudgetEnforcement"] = fields{"discovery": fields{"namespaces": fields{"from": "Selector", "selector": invalidSelector}}}
-	_, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
+	p, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
 	check(t, err)
 	withInvalidDiscovery := waitAuth(2, 1)
 	secret.SetLabels(map[string]string{labelKey: "other"})
@@ -214,6 +221,66 @@ func TestBudgetDelivery(t *testing.T) {
 	check(t, err)
 	remaining := waitAuth(1, 1)
 	require.Equal(t, "bob", remaining.GetTraffic().GetApiKeyAuth().ApiKeys[0].Metadata.AsMap()["id"])
+	// Issue through the same management API used by the browser. Never log the response.
+	issuer, id := testIdentity(t)
+	id.cluster = "local"
+	id.namespaces = []string{"team-a"}
+	console := API{Operator: Operator{Client: admin, Namespace: "team-a"}, Identity: id, CostManagement: true}
+	change := keyChange{Actor: "root", Namespace: "team-a", Cluster: "local", KeySet: secret.GetName(), ID: "new-key", Metadata: map[string]string{"user": "alice", "group": "platform"}}
+	write := func(method, version string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(change)
+		check(t, err)
+		req := httptest.NewRequest(method, "/api/config/virtual-keys", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+issuer.sign(fields{"preferred_username": "root", "Groups": []string{"admins"}}))
+		if version != "" {
+			req.Header.Set("If-Match", version)
+		}
+		w := httptest.NewRecorder()
+		console.ServeHTTP(w, req)
+		require.Equal(t, status, w.Code)
+		return w
+	}
+	issue := func() string {
+		t.Helper()
+		var issued struct{ Key string }
+		check(t, json.Unmarshal(write("POST", "", 200).Body.Bytes(), &issued))
+		return issued.Key
+	}
+	alice := issue()
+	change.ID = "second"
+	change.Metadata = map[string]string{"user": "carol", "group": "finance"}
+	carol := issue()
+	added := waitAuth(3, 1)
+	users := map[string]any{}
+	for _, key := range added.GetTraffic().GetApiKeyAuth().ApiKeys {
+		meta := key.Metadata.AsMap()
+		users[meta["id"].(string)] = meta["user"]
+		if meta["id"] == "second" {
+			require.Equal(t, "finance", meta["group"])
+		}
+	}
+	require.Equal(t, map[string]any{"new-key": "alice", "second": "carol", "bob": "bob"}, users)
+	change.ID = "new-key"
+	current, err := keys.Get(ctx, secret.GetName(), metav1.GetOptions{})
+	check(t, err)
+	write("DELETE", current.GetResourceVersion(), 204)
+	deleted := waitAuth(2, 1)
+
+	// A digest can move to a label-selected ConfigMap. A raw entry cannot.
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("test-virtual-key")))
+	encoded, err := json.Marshal(fields{"keyHash": digest, "metadata": fields{"id": "alice", "user": "alice"}})
+	check(t, err)
+	legacy := &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": "legacy", "labels": fields{labelKey: "hashed"}}, "data": fields{"alice": string(encoded), "invalid": `{"key":"test-raw-rejected"}`}}}
+	_, err = admin.Resource(configMaps).Namespace("team-a").Create(ctx, legacy, metav1.CreateOptions{})
+	check(t, err)
+	p.Object["spec"].(fields)["traffic"] = fields{"apiKeyAuthentication": fields{"mode": "Strict", "configMapSelector": fields{"matchLabels": fields{labelKey: "hashed"}}}, "entBudgetEnforcement": fields{}}
+	_, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	migrated := waitAuth(1, 2)
+	hash := migrated.GetTraffic().GetApiKeyAuth().ApiKeys[0]
+	require.Empty(t, hash.Key)
+	require.Equal(t, digest, hash.KeyHash)
 	t.Setenv("BUDGET_BACKEND", "postgres")
 	exerciseProxy(t, []*api.Policy{auth, before}, []*api.Policy{auth, after}, true)
 	runProxy(t, []*api.Policy{auth}, nil, false, func(p proxyProbe) {
@@ -226,6 +293,17 @@ func TestBudgetDelivery(t *testing.T) {
 		require.Equal(t, 200, p.post("test-virtual-key-b"))
 		p.install([]*api.Policy{revoked})
 		require.Equal(t, 401, p.post("test-virtual-key-b"))
-		require.Equal(t, int32(3), p.calls.Load())
+		p.install([]*api.Policy{added})
+		require.Equal(t, 200, p.post(alice))
+		require.Equal(t, 200, p.post(carol))
+		p.install([]*api.Policy{deleted})
+		require.Equal(t, 200, p.post(carol))
+		require.Equal(t, 401, p.post(alice))
+		require.Equal(t, 200, p.post("test-virtual-key-b"))
+		p.install([]*api.Policy{migrated})
+		require.Equal(t, 200, p.post("test-virtual-key"))
+		require.Equal(t, 401, p.post("test-raw-rejected"))
+		require.Equal(t, 401, p.post("test-virtual-key-b"))
+		require.Equal(t, int32(8), p.calls.Load())
 	})
 }
