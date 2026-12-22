@@ -6,8 +6,10 @@ import {
 	budgetLimit,
 	budgetPeriod,
 	budgetState,
+	decimalAmount,
 	entries,
 	filterBudgets,
+	stillEditable,
 	validateBudgetRows
 } from '#budgetRows.ts';
 
@@ -70,4 +72,38 @@ test('invalid edits do not reach table renderers', () => {
 			validateBudgetRows([{ ...base, value: { ...entry, ...change } } as unknown as BudgetRow])
 		);
 	}
+});
+
+test('polling retains drafts across version conflicts but removes them on revocation or recreation', () => {
+	const original: BudgetRow = {
+		kind: 'llm.budget',
+		source: 'managed',
+		uid: 'one',
+		id: 'global',
+		namespace: 'a',
+		resourceVersion: '1',
+		editable: true,
+		value: { budgets: [] }
+	};
+	assert.ok(stillEditable(original, [{ ...original, resourceVersion: '2' }]));
+	for (const patch of [
+		{ editable: false },
+		{ uid: 'two' },
+		{ partial: true },
+		{ namespace: 'b' },
+		{ resourceVersion: undefined }
+	])
+		assert.ok(!stillEditable(original, [{ ...original, ...patch }]));
+	assert.ok(!stillEditable(original, []));
+});
+test('wire decimals retain exact nanodollars and integral token amounts', () => {
+	for (const [input, expected] of [
+		['25.0', '25'],
+		['1e-9', '0.000000001'],
+		['1.200E+2', '120'],
+		['0.0001', '0.0001'],
+		['9.007199254740993e15', '9007199254740993'],
+		['0.00', '0']
+	])
+		assert.equal(decimalAmount(input), expected);
 });
