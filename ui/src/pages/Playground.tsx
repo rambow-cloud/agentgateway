@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button, Checkbox, Input, Space, Tag } from 'antd';
 import {
 	Bot,
@@ -61,7 +61,7 @@ import {
 } from '@/modelResolution';
 import { formatUsd } from '@/pages/analytics/formatUsd';
 import { ManagedMcpPlayground } from '@/pages/McpPlayground';
-import { mcpRouteId } from '@/pages/TrafficInventory';
+import { chatRouteId, mcpRouteId } from '@/pages/TrafficInventory';
 import type { CorsPolicy, LlmModel, LlmProvider, ProviderName } from '@/types';
 
 type ChatMessage = {
@@ -131,6 +131,15 @@ const legacySecretStorageKeys = [
 
 export function PlaygroundPage() {
 	const runtime = useRuntimeInfo();
+	const endpoint =
+		runtime.data && JSON.stringify([llmGatewayOrigin(runtime.data), mcpGatewayUrl(runtime.data)]);
+	const prior = useRef(endpoint);
+	const navigate = useNavigate({ from: '/llm/playground' });
+	useEffect(() => {
+		if (!endpoint) return;
+		if (prior.current && endpoint !== prior.current) void navigate({ search: {}, replace: true });
+		prior.current = endpoint;
+	}, [endpoint, navigate]);
 	if (runtime.data?.ui.features?.playground === false)
 		return (
 			<div className="page-stack">
@@ -141,10 +150,7 @@ export function PlaygroundPage() {
 			</div>
 		);
 	return (
-		<PlaygroundRoutes
-			key={JSON.stringify([llmGatewayOrigin(runtime.data), mcpGatewayUrl(runtime.data)])}
-			enabled={!!runtime.data?.ui.features?.playgroundRoutes}
-		/>
+		<PlaygroundRoutes key={endpoint} enabled={!!runtime.data?.ui.features?.playgroundRoutes} />
 	);
 }
 
@@ -154,6 +160,7 @@ type RouteChoice = {
 	path: string;
 	query: string;
 	mcp?: string;
+	chat?: string;
 	backend?: string;
 	gateway?: string;
 	port?: number;
@@ -166,9 +173,10 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 		view: 'destinations'
 	});
 	const gateways = useConfigResourcesByKind('traffic.gateway', { enabled, watch: true });
-	const [selection, setSelection] = useState(
-		() => new URLSearchParams(window.location.search).get('mcp') ?? ''
-	);
+	const { mcp, chat, model, specificModel } = useSearch({ from: '/app/llm/playground' });
+	const navigate = useNavigate({ from: '/llm/playground' });
+	const switchRoute = () => void navigate({ search: { model, specificModel } });
+	const selection = mcp || chat;
 	if (!enabled) return <PlaygroundContent />;
 	const choices: RouteChoice[] = [];
 	let loading = query.isLoading;
@@ -226,19 +234,17 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 			} else
 				for (const path of row.playgroundPaths ?? [])
 					choices.push({
+						chat: chatRouteId(row, path),
 						name,
 						namespace,
 						path,
 						query: new URLSearchParams({ ...target, path }).toString()
 					});
 		}
-	const route = choices.find(r => (r.mcp ?? r.query) === selection);
+	const route = selection ? choices.find(r => r.mcp === mcp && r.chat === chat) : undefined;
 	if (route?.mcp)
-		return (
-			<ManagedMcpPlayground key={selection} route={route} switchRoute={() => setSelection('')} />
-		);
-	if (route)
-		return <PlaygroundContent key={selection} route={route} switchRoute={() => setSelection('')} />;
+		return <ManagedMcpPlayground key={selection} route={route} switchRoute={switchRoute} />;
+	if (route) return <PlaygroundContent key={selection} route={route} switchRoute={switchRoute} />;
 	return (
 		<div className="page-stack">
 			<PageHeader title="LLM Playground" />
@@ -263,7 +269,9 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 				<Button
 					key={choice.query}
 					size="large"
-					onClick={() => setSelection(choice.mcp ?? choice.query)}
+					onClick={() =>
+						void navigate({ search: { mcp: choice.mcp, chat: choice.chat, model, specificModel } })
+					}
 				>
 					<strong>{choice.name}</strong>
 					{choice.mcp && <Tag>MCP</Tag>}

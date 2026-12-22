@@ -1,13 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import { Button, Descriptions, Input, Modal, Space, Table, Tabs, Tag } from 'antd';
-import { ArrowLeft, Search } from 'lucide-react';
+import { ArrowLeft, Gamepad2, Search } from 'lucide-react';
 import { useState } from 'react';
 
 import type { ConfigResource } from '@/api/configResourcesApi';
-import { JsonBlock, Panel } from '@/components/Primitives';
+import { ButtonLink, JsonBlock, Panel } from '@/components/Primitives';
 import type { Range } from '@/components/TracePeriod';
 import type { LocalAttachedRoute, LocalGateway } from '@/gateway-config';
-import { useConfigResourcesByKind } from '@/hooks';
+import { useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import { RouteMetrics, routeKey, useRouteStats } from '@/pages/RouteMetrics';
 import { localGateways, localListeners, refersToBackend, resourceKey } from '@/trafficInventory';
 
@@ -288,6 +288,12 @@ export function RelatedRoutes({
 	);
 }
 
+export function chatRouteId(row: ConfigResource, path: string) {
+	return row.uid && row.resourceVersion
+		? [row.uid, row.resourceVersion, path].join(':')
+		: undefined;
+}
+
 export function mcpRouteId(route: ConfigResource, backend: ConfigResource) {
 	if (
 		!route.mcpPath ||
@@ -354,6 +360,20 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 	const peers = (related.data?.resources ?? []).filter(peer =>
 		gateway ? attached(peer, row) : attached(row, peer)
 	);
+	const features = useRuntimeInfo().data?.ui.features;
+	const canTest =
+		!gateway &&
+		features?.playgroundRoutes &&
+		features.playground &&
+		(!row.mcpPath || (backends.isSuccess && !backends.forbidden && !backends.data.partial));
+	const mcp =
+		canTest && row.mcpPath
+			? backends.data?.resources.map(b => mcpRouteId(row, b)).find(Boolean)
+			: undefined;
+	const chat =
+		canTest && !mcp && row.playgroundPaths?.length === 1
+			? chatRouteId(row, row.playgroundPaths[0])
+			: undefined;
 	const entries = gateway ? [] : rules(row);
 	const destinations = (backends.data?.resources ?? []).filter(
 		r => destinationRoutes(r, [row]).length
@@ -407,7 +427,14 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 					{row.namespace && <Tag>{row.namespace}</Tag>}
 					{row.cluster && <Tag>{row.cluster}</Tag>}
 				</Space>
-				<InventoryJSON row={row} />
+				<Space>
+					<InventoryJSON row={row} />
+					{(mcp || chat) && (
+						<ButtonLink icon={<Gamepad2 size={16} />} to="/llm/playground" search={{ mcp, chat }}>
+							Playground
+						</ButtonLink>
+					)}
+				</Space>
 			</div>
 			<RouteMetrics query={query} range={range} setRange={setRange} />
 			<Panel>

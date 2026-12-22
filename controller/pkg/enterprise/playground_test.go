@@ -109,10 +109,13 @@ func TestPlaygroundStream(t *testing.T) {
 	id.fine = false
 	// An accepted route is relevant even when RBAC hides it from the viewer.
 	id.namespaces = append(id.namespaces, "team-a")
-	for _, path := range []string{"/openai", "/openai/v1/chat/completions"} {
+	// Keep a same-name, disjoint route in the second namespace for the browser.
+	for _, path := range []string{"/openai", "/openai/v1/chat/completions", "/other/v1/chat/completions"} {
 		other := route.DeepCopy()
 		other.SetNamespace("team-a")
-		other.SetName("restricted")
+		if path != "/other/v1/chat/completions" {
+			other.SetName("restricted")
+		}
 		other.SetUID("")
 		other.SetResourceVersion("")
 		other.SetManagedFields(nil)
@@ -126,6 +129,10 @@ func TestPlaygroundStream(t *testing.T) {
 		other.Object["status"] = route.Object["status"]
 		_, err = otherRoutes.UpdateStatus(ctx, other, metav1.UpdateOptions{})
 		check(t, err)
+		if other.GetName() == route.GetName() {
+			probe(204)
+			continue
+		}
 		probe(409)
 		local := api
 		id.fine = true
