@@ -37,25 +37,48 @@ function date(value: unknown) {
 		: new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+function lastUsed(value: string | undefined, now: number) {
+	if (!value) return 'Never';
+	const t = timestamp(value);
+	if (t === null || t > now) return date(value);
+	const minutes = Math.floor((now - t) / 60000);
+	if (!minutes) return 'less than a minute ago';
+	const relative = new Intl.RelativeTimeFormat('en');
+	if (minutes < 60) return relative.format(-minutes, 'minute');
+	if (minutes < 1440) return relative.format(-Math.floor(minutes / 60), 'hour');
+	return date(value);
+}
+
 function limits(expiry: Grant['expiry']) {
 	return [expiry?.grant?.expires_at, expiry?.grant?.idle_deadline]
 		.map(timestamp)
 		.filter(t => t !== null);
 }
 
+function reconnectBy(expiry: Grant['expiry']) {
+	const limitsAt = limits(expiry);
+	const until = timestamp(expiry?.reauthorize_by);
+	if (until === null && !limitsAt.length) return 'Unknown';
+	const deadline = until ?? Math.min(...limitsAt);
+	const reasons = [
+		[expiry?.grant?.idle_deadline, 'idle timeout'],
+		[expiry?.grant?.expires_at, 'grant lifetime'],
+		[expiry?.refresh_token?.expires_at, 'refresh token expiry'],
+		[expiry?.access_token?.expires_at, 'access token expiry']
+	].filter(([value]) => timestamp(value) === deadline);
+	const formatted = date(new Date(deadline).toISOString());
+	const reason = reasons.length === 1 ? reasons[0][1] : null;
+	return until
+		? formatted + (reason ? `, ${reason}` : '')
+		: `Provider gave no expiry. No later than ${formatted}${reason ? ` (${reason})` : ''}`;
+}
+
 function GrantDetails({ expiry }: Pick<Grant, 'expiry'>) {
-	const deadlines = limits(expiry);
 	const refresh = expiry?.refresh_token;
 	return (
 		<>
 			<dt>Reconnect by</dt>
-			<dd>
-				{expiry?.reauthorize_by
-					? date(expiry.reauthorize_by)
-					: deadlines.length
-						? `Provider gave no expiry. No later than ${date(new Date(Math.min(...deadlines)).toISOString())}`
-						: 'Unknown'}
-			</dd>
+			<dd>{reconnectBy(expiry)}</dd>
 			<dt>Grant lifetime</dt>
 			<dd>
 				Ends {date(expiry?.grant?.expires_at)}; ends if unused by{' '}
@@ -85,7 +108,9 @@ function status(grant: Grant) {
 	switch (grant.status) {
 		case 'authorized': {
 			const until = grant.expiry?.reauthorize_by;
-			return until ? `Authorized until ${date(until)}` : 'Authorized, expiry unknown';
+			return until
+				? `Authorized until ${new Date(until).toLocaleDateString(undefined, { dateStyle: 'medium' })}`
+				: 'Authorized, expiry unknown';
 		}
 		case 'unauthorized':
 			return 'Not authorized';
@@ -224,7 +249,7 @@ export function ConnectorHints({ audiences }: { audiences: Set<string> }) {
 function ConnectorList() {
 	const query = useConnectors();
 	const audience = new URLSearchParams(window.location.search).get('audience');
-	const data = query.data;
+	const { data, dataUpdatedAt } = query;
 	return (
 		<div className="page-stack">
 			<PageHeader
@@ -272,6 +297,14 @@ function ConnectorList() {
 											Your agents can't use {row.connector.displayName} until you connect.
 										</span>
 									)}
+
+									{row.grant.status === 'authorized' && (
+										<span>
+											{row.grant.expiry?.reauthorize_by
+												? `Connected until ${new Date(row.grant.expiry.reauthorize_by).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}.`
+												: `Connected. ${row.connector.displayName} didn't say when it ends.`}
+										</span>
+									)}
 									<dl>
 										<dt>Backend</dt>
 										<dd>
@@ -307,8 +340,7 @@ function ConnectorList() {
 							},
 							{
 								title: 'Last used',
-								render: (_, row) =>
-									row.grant.last_used_at ? date(row.grant.last_used_at) : 'Never'
+								render: (_, row) => lastUsed(row.grant.last_used_at, dataUpdatedAt)
 							},
 							{
 								title: 'Status',
