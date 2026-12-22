@@ -57,7 +57,7 @@ func TestBudgetDelivery(t *testing.T) {
 	resources := admin.Resource(enterpriseBudgets).Namespace("team-b")
 	b, err = resources.Create(ctx, b, metav1.CreateOptions{FieldValidation: "Strict"})
 	check(t, err)
-	wait := func(count, policies int) *api.Policy {
+	wait := func(count int, disabled bool) *api.Policy {
 		t.Helper()
 		var result *api.Policy
 		eventually(t, func() bool {
