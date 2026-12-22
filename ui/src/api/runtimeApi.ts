@@ -34,6 +34,7 @@ export interface RuntimeInfo {
 		auditArchive?: boolean;
 		fleet?: { name: string; gateway: string };
 		directorySubject?: string;
+		mappingSubject?: string;
 		access?: {
 			subject: string | null;
 			platformAdmin: boolean;

@@ -36,6 +36,7 @@ import {
 import { ApiError } from '@/api/base';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel } from '@/components/Primitives';
+import { ResourceMappings } from '@/components/ResourceMappings';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
 const isArchive = (change: Change) =>
@@ -106,6 +107,7 @@ export function AccessPage() {
 					key={JSON.stringify(expected)}
 					expected={expected}
 					readOnly={!!ui?.configReadOnly}
+					mappingSubject={ui?.mappingSubject}
 				/>
 			) : (
 				<PageHeader title="Organizations & access" />
@@ -113,15 +115,24 @@ export function AccessPage() {
 			{!expected && !ui?.governance && (
 				<Alert type="info" message="Enable config.rbac with hybrid storage to manage access." />
 			)}
-			{(!expected || ui?.governance?.permissions.access) && <GovernancePanel kind="access" />}
+			{!expected && ui?.mappingSubject && (
+				<Panel>
+					<ResourceMappings actor={ui.mappingSubject} />
+				</Panel>
+			)}
+			{((!expected && !ui?.mappingSubject) || ui?.governance?.permissions.access) && (
+				<GovernancePanel kind="access" />
+			)}
 		</div>
 	);
 }
 
 function DirectoryPage({
+	mappingSubject,
 	expected,
 	readOnly
 }: {
+	mappingSubject?: string;
 	expected: { subject: string | null; platformAdmin?: boolean };
 	readOnly: boolean;
 }) {
@@ -290,7 +301,7 @@ function DirectoryPage({
 							onChange={e => setSearch(e.target.value)}
 						/>
 					)}
-					{tab !== 'users' && (
+					{tab !== 'users' && tab !== 'mappings' && (
 						<Select
 							aria-label="Filter organizations"
 							style={{ minWidth: 220 }}
@@ -449,6 +460,16 @@ function DirectoryPage({
 								/>
 							)
 						},
+						...(mappingSubject
+							? [
+									{
+										key: 'mappings',
+										label: 'Resource mappings',
+										children:
+											tab === 'mappings' ? <ResourceMappings actor={mappingSubject} /> : null
+									}
+								]
+							: []),
 						...(data.archived?.length
 							? [
 									{
