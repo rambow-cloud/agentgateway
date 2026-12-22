@@ -142,8 +142,9 @@ func NewControllerBuilder(ctx context.Context, cfg StartConfig) (*ControllerBuil
 		return nil, err
 	}
 
-	if cfg.AgwCollections.Settings.BudgetBackend == "postgres" {
-		status := enterprise.PostgresBudgetStatus{
+	if settings := cfg.AgwCollections.Settings; settings.BudgetBackend == "postgres" || settings.EnableRlsBudgets {
+		status := enterprise.BudgetStatusController{
+			RLS:            settings.BudgetBackend == "rls",
 			Operator:       enterprise.Operator{Client: cfg.Client.Dynamic(), Namespace: cfg.AgwCollections.SystemNamespace},
 			ControllerName: cfg.AgwControllerName,
 		}

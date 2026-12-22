@@ -72,3 +72,21 @@ class BudgetDimensions(unittest.TestCase):
                                     input=json.dumps(values), text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("budget dimension " + key, result.stderr)
+
+    def test_rls_status_when_native_apis_installed(self):
+        chart = CHART.parent / "agentgateway"
+        prefix = "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway"
+        budget = ["--api-versions", prefix+"Budget"]
+        both = budget + ["--api-versions", prefix+"Policy"]
+        for args, rls, status in [
+            ([], False, False), (budget, False, False), (both, True, True),
+            (both + ["--set", "budgets.backend=postgres,database.url.secretName=db,database.url.secretKey=url"], False, True)
+        ]:
+            docs = render(chart, *args)
+            env = [e["value"] for d in docs if d["kind"] == "Deployment"
+                   for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])
+                   if e["name"] == "AGW_ENABLE_RLS_BUDGETS"]
+            self.assertEqual(env, ["true"] if rls else [])
+            writes = [r["verbs"] for d in docs if d["kind"] == "ClusterRole"
+                      for r in d["rules"] if "enterpriseagentgatewaybudgets/status" in r.get("resources", [])]
+            self.assertEqual(writes, [["update"]] if status else [])

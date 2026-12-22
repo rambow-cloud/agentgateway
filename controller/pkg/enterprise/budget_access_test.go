@@ -213,7 +213,7 @@ func budgetBrowser(t *testing.T, live bool) {
 		created, err := api.namespaced(enterpriseBudgets).Create(t.Context(), o, metav1.CreateOptions{FieldValidation: "Strict"})
 		check(t, err)
 		accepted, enforced := budgetConditions(created, name != "unassigned", false, budgetconfig.Dimensions{"user": true})
-		check(t, api.updateBudgetStatus(t.Context(), created, accepted, enforced))
+		check(t, (BudgetStatusController{Operator: api.Operator}).updateBudgetStatus(t.Context(), created, accepted, enforced))
 	}
 	token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"admins"}})
 	restricted := *id

@@ -25,20 +25,21 @@ var gatewayClasses = inventory["traffic.gateway"].GroupVersion().WithResource("g
 // RunBudgetController has its own service account. In particular, neither UI
 // visibility nor permissions on API key Secrets affect namespace discovery.
 func (o Operator) RunBudgetController(ctx context.Context) error {
-	return (PostgresBudgetStatus{Operator: o}).watch(ctx, false)
+	return (BudgetStatusController{Operator: o}).watch(ctx, false)
 }
 
-// PostgresBudgetStatus runs on the elected control-plane leader. Namespace
+// BudgetStatusController runs on the elected control-plane leader. Namespace
 // discovery for budgets is independent of the filter applied to policy targets.
-type PostgresBudgetStatus struct {
+type BudgetStatusController struct {
 	Operator
 	ControllerName string
 	Filter         func(any) bool
+	RLS            bool
 }
 
-func (o PostgresBudgetStatus) Start(ctx context.Context) error { return o.watch(ctx, true) }
+func (o BudgetStatusController) Start(ctx context.Context) error { return o.watch(ctx, true) }
 
-func (o PostgresBudgetStatus) watch(ctx context.Context, postgres bool) error {
+func (o BudgetStatusController) watch(ctx context.Context, writeBudgetStatus bool) error {
 	f := dynamicinformer.NewDynamicSharedInformerFactory(o.Client, 0)
 	sources := []schema.GroupVersionResource{namespaceResource, gatewayClasses, inventory["traffic.gateway"], inventory["traffic.route"], enterprisePolicies, enterpriseBudgets}
 	var informers []cache.SharedIndexInformer
@@ -46,7 +47,7 @@ func (o PostgresBudgetStatus) watch(ctx context.Context, postgres bool) error {
 		informers = append(informers, f.ForResource(source).Informer())
 	}
 	var config cache.SharedIndexInformer
-	if postgres {
+	if writeBudgetStatus {
 		config = o.dimensionsInformer()
 		informers = append(informers, config)
 	}
@@ -68,7 +69,7 @@ func (o PostgresBudgetStatus) watch(ctx context.Context, postgres bool) error {
 		input := budgetInputs{controllerName: o.ControllerName, namespaces: read(namespaceResource), classes: read(gatewayClasses), gateways: read(inventory["traffic.gateway"]), routes: read(inventory["traffic.route"]), policies: read(enterprisePolicies), budgets: read(enterpriseBudgets)}
 		index := input.build()
 		var failures []error
-		if postgres {
+		if writeBudgetStatus {
 			item, _, err := config.GetStore().GetByKey(o.Namespace + "/" + dimensions.Name)
 			if err != nil {
 				return err

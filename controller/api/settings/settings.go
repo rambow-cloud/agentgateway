@@ -179,6 +179,7 @@ type Settings struct {
 	NoListenersDummyPort uint16 `split_words:"true" default:"443"`
 
 	// Budget storage is installation-wide. Only Secret references belong here.
+	EnableRlsBudgets       bool    `split_words:"true"`
 	BudgetBackend          string  `split_words:"true" default:"rls"`
 	DatabaseURLSecretName  string  `split_words:"true"`
 	DatabaseURLSecretKey   string  `split_words:"true"`

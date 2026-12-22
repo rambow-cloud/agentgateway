@@ -35,7 +35,7 @@ func TestPostgresBudgetStatus(t *testing.T) {
 	check(t, err)
 	done := make(chan error, 1)
 	go func() {
-		done <- (PostgresBudgetStatus{Operator: op, Filter: func(item any) bool { return item.(*object).GetNamespace() == systemNS }}).Start(ctx)
+		done <- (BudgetStatusController{Operator: op, Filter: func(item any) bool { return item.(*object).GetNamespace() == systemNS }}).Start(ctx)
 	}()
 	condition := func(ns, kind, reason string) *object {
 		t.Helper()
@@ -53,7 +53,7 @@ func TestPostgresBudgetStatus(t *testing.T) {
 	}
 	before := condition(systemNS, "Enforced", "NotReferenced")
 	stale := metav1.Condition{Type: "Accepted", Status: "True", Reason: "Valid", Message: "Stale"}
-	require.True(t, apierrors.IsConflict(op.updateBudgetStatus(ctx, b, stale, metav1.Condition{Type: "Enforced", Status: "False", Reason: "Stale", Message: "Stale"})))
+	require.True(t, apierrors.IsConflict((BudgetStatusController{Operator: op}).updateBudgetStatus(ctx, b, stale, metav1.Condition{Type: "Enforced", Status: "False", Reason: "Stale", Message: "Stale"})))
 	p := in.policies[0]
 	spec := p.Object["spec"].(fields)
 	spec["targetRefs"] = []any{fields{"kind": "Gateway", "name": "proxy", "group": gatewayGroup}}
@@ -133,4 +133,56 @@ func TestPostgresBudgetStatus(t *testing.T) {
 	condition("team-a", "Enforced", "NotReferenced")
 	cancel()
 	require.NoError(t, <-done)
+}
+
+func TestRLSBudgetStatus(t *testing.T) {
+	ctx := t.Context()
+	op := Operator{Client: contractCluster(t), Namespace: systemNS}
+	status := BudgetStatusController{Operator: op, RLS: true}
+	in := discoveryFixture(t)
+	resources := op.namespaced(enterpriseBudgets)
+	sample := in.budgets[0]
+	objects(sample.Object["spec"].(fields), "budgets")[0]["onUnresolvedSubject"] = "Block"
+	b, err := resources.Create(ctx, sample, metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	cm := &object{Object: fields{"data": fields{dimensions.Key: "hierarchy: [{id: virtualKey, expression: apiKey.id}]"}}}
+	verify := func(reason string) {
+		t.Helper()
+		index := in.build()
+		check(t, status.syncBudgets(ctx, []*object{b}, index, cm))
+		b, err = resources.Get(ctx, b.GetName(), metav1.GetOptions{})
+		check(t, err)
+		s, err := statusOf(b)
+		check(t, err)
+		c := meta.FindStatusCondition(s.Conditions, "Enforced")
+		require.NotNil(t, c)
+		require.Equal(t, b.GetGeneration(), c.ObservedGeneration)
+		require.Equal(t, reason, c.Reason)
+		require.Equal(t, status.RLS, c.Status == metav1.ConditionFalse)
+		deprecated := meta.FindStatusCondition(s.Conditions, "BackendDeprecated")
+		if status.RLS {
+			require.NotNil(t, deprecated)
+			require.Equal(t, "RLSBudgetBackend", deprecated.Reason)
+			require.Equal(t, b.GetGeneration(), deprecated.ObservedGeneration)
+		} else {
+			require.Nil(t, deprecated)
+		}
+	}
+	verify("UnsupportedUnresolvedSubjectAction")
+	rv := b.GetResourceVersion()
+	verify("UnsupportedUnresolvedSubjectAction")
+	require.Equal(t, rv, b.GetResourceVersion())
+	change := func(window fields) {
+		item := objects(b.Object["spec"].(fields), "budgets")[0]
+		item["onUnresolvedSubject"] = "Allow"
+		item["window"] = window
+		b, err = resources.Update(ctx, b, metav1.UpdateOptions{FieldValidation: "Strict"})
+		check(t, err)
+	}
+	change(fields{"unit": "Month", "alignment": "Calendar"})
+	verify("EnforcementUnavailable")
+	change(fields{"unit": "Day"})
+	verify("RateLimitConfigNotApplied")
+	status.RLS = false
+	verify("Enforced")
 }
