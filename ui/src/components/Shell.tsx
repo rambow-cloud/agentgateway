@@ -68,6 +68,19 @@ export function Shell() {
 	const router = useRouterState();
 
 	const runtime = useRuntimeInfo({ watchAccess: true });
+	const navigate = useNavigate({ from: '/inventory/$collection' });
+	const subject = runtime.data?.ui.access?.subject ?? runtime.data?.user?.subject;
+	const previous = useRef(subject);
+	useEffect(() => {
+		if (
+			previous.current !== undefined &&
+			previous.current !== subject &&
+			router.location.pathname.startsWith('/inventory/')
+		) {
+			void navigate({ search: {}, replace: true });
+		}
+		previous.current = subject;
+	}, [navigate, subject, router.location.pathname]);
 	const mode = useConfigDumpMode();
 	const dumpMode = mode.data?.mode === 'dump';
 	useEffect(preloadEditors, []);

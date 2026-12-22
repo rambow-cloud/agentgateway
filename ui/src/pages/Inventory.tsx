@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { Button, Descriptions, Input, Select, Space, Table, Tag } from 'antd';
 import { Bot, ChevronRight, Network, RefreshCw, Route, Search, Server } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 
 import type { ConfigResource, ConfigResourceKind } from '@/api/configResourcesApi';
 import { analyticsSummary } from '@/api/logsApi';
@@ -417,14 +417,6 @@ export function InventoryPage() {
 	const runtime = useRuntimeInfo();
 	const filters = useSearch({ from: '/app/inventory/$collection' });
 	const navigate = useNavigate({ from: '/inventory/$collection' });
-	const subject = runtime.data?.user?.subject;
-	const previous = useRef(subject);
-	useEffect(() => {
-		if (previous.current !== undefined && previous.current !== subject) {
-			void navigate({ search: {}, replace: true });
-		}
-		previous.current = subject;
-	}, [navigate, subject]);
 	const state: InventoryState = {
 		filters,
 		managed: runtime.data?.ui.gatewayMode === 'managed',

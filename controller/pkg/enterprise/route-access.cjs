@@ -79,6 +79,63 @@ async function verifyScope(page) {
 	).toBeVisible();
 	await expect(page.getByText("orders", { exact: true })).toHaveCount(0);
 	await snap("restricted");
+	// Switch accounts without navigation. Shell should discard old URL filters
+	// even though the routed component remounts for each identity.
+	await page.route("**/api/runtime", async (route) => {
+		const response = await route.fetch();
+		const json = await response.json();
+		json.user.subject = "bob";
+		json.ui.governance.user = "bob";
+		await route.fulfill({ response, json });
+	});
+	await page.evaluate(() =>
+		window.dispatchEvent(new Event("visibilitychange")),
+	);
+	await expect(page).toHaveURL(process.argv[3] + pathname, { timeout: 13000 });
+	await expect(
+		page.getByText("Resource unavailable", { exact: true }),
+	).toHaveCount(0);
+	// Exercise the same account switch with the Standalone runtime shape,
+	// including an identity without legacy directory or governance fields.
+	const standalone = await page.context().browser().newPage();
+	let caller = "alice";
+	await standalone.route("**/api/runtime", async (route) => {
+		const response = await route.fetch();
+		const json = await response.json();
+		json.user.subject = caller;
+		delete json.ui.governance;
+		json.ui.gatewayMode = "standalone";
+		await route.fulfill({ response, json });
+	});
+	await standalone.route("**/api/config/resources/traffic.route", (route) =>
+		route.fulfill({
+			json: {
+				resources: [
+					{ kind: "traffic.route", id: caller, source: "file", value: {} },
+				],
+			},
+		}),
+	);
+	await standalone.goto(
+		process.argv[2] + pathname + "?resource=file%3Aalice&q=alice",
+	);
+	await expect(
+		standalone.getByRole("heading", { name: "alice" }),
+	).toBeVisible();
+	caller = "bob";
+	await standalone.evaluate(() =>
+		window.dispatchEvent(new Event("visibilitychange")),
+	);
+	await expect(standalone).toHaveURL(process.argv[2] + pathname, {
+		timeout: 4000,
+	});
+	await expect(
+		standalone.getByRole("button", { name: "bob", exact: true }).first(),
+	).toBeVisible();
+	await expect(
+		standalone.getByRole("row").filter({ hasText: "bob" }),
+	).toHaveCount(1);
+	await expect(standalone.getByText("alice", { exact: true })).toHaveCount(0);
 }
 run().catch((err) => {
 	console.error(err);

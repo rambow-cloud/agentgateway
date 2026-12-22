@@ -95,25 +95,27 @@ export function runtimeConfigError(runtime: RuntimeInfo | undefined) {
 	);
 }
 
+function accessScope(data?: RuntimeInfo) {
+	if (!data?.ui.access && !data?.ui.governance && !data?.user?.subject) return undefined;
+	return [data.user?.subject, data.ui.access, data.ui.governance];
+}
+
 export function useRuntimeInfo(options?: { watchAccess?: boolean }) {
 	return useQuery({
 		queryKey: ['runtime'],
 		queryFn: getRuntimeInfo,
 		refetchInterval: query =>
-			options?.watchAccess && (query.state.data?.ui.access || query.state.data?.ui.governance)
-				? 10000
-				: false,
+			options?.watchAccess && accessScope(query.state.data) ? 10000 : false,
 		refetchOnWindowFocus: query =>
-			options?.watchAccess && (query.state.data?.ui.access || query.state.data?.ui.governance)
-				? 'always'
-				: false,
+			options?.watchAccess && accessScope(query.state.data) ? 'always' : false,
 		retry: false
 	});
 }
 
 export function useConfigResources(options?: { enabled?: boolean }) {
+	const { data } = useRuntimeInfo();
 	return useQuery({
-		queryKey: ['configResources'],
+		queryKey: ['configResources', accessScope(data)],
 		queryFn: listConfigResources,
 		select: data => ({
 			resources: data.resources.filter(resource => resource.source === 'database')
@@ -130,13 +132,14 @@ export function useConfigResourcesByKind<K extends ConfigResourceKind>(
 	const { data } = useRuntimeInfo();
 	const scope = data?.ui.governance;
 	// A policy can hide individual routes without changing the list permission.
-	const watchRoutes = !!scope && kind === 'traffic.route';
+	const access = accessScope(data);
+	const watchRoutes = !!access && kind === 'traffic.route';
 	const hidden = !!scope && !scope.permissions[kind]?.includes('list');
 	const query = useQuery({
-		queryKey: scope ? ['configResources', kind, scope] : ['configResources', kind],
+		queryKey: ['configResources', kind, access],
 		queryFn: () => listConfigResourcesByKind(kind),
 		enabled: !hidden && (options?.enabled ?? true),
-		gcTime: scope ? 0 : undefined,
+		gcTime: access ? 0 : undefined,
 		refetchInterval: watchRoutes ? 10000 : false,
 		refetchOnWindowFocus: watchRoutes ? 'always' : false,
 		retry: false
@@ -515,7 +518,7 @@ export function useEnableSurface() {
 			if (surface !== 'traffic' && runtime.config?.[surface]) return { hybrid };
 			const list = <K extends ConfigResourceKind>(kind: K) =>
 				queryClient.fetchQuery({
-					queryKey: ['configResources', kind],
+					queryKey: ['configResources', kind, accessScope(runtime)],
 					queryFn: () => listConfigResourcesByKind(kind)
 				});
 			const [file, gatewayList, llmSettings, mcpSettings] = await Promise.all([
