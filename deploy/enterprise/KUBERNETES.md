@@ -360,7 +360,16 @@ kubectl -n "$NS" rollout status deployment/agw-role-controller
 kubectl get enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io -o json | jq '.items[] | {name:.metadata.name, generation:.metadata.generation, conditions:.status.conditions}'
 ```
 
-每个集群只安装一份[角色控制器](role-controller.yaml)。它监听流量角色和指定的维度 ConfigMap，仅能写入流量角色的 status，无 Secret 权限。比较 Accepted 的 observedGeneration 和资源 generation。Valid 表示全部主体有效，PartiallyValid 时检查 message 中的主体下标。UnknownDimension 表示没有可用主体，请核对维度名。InvalidSubject 表示主体缺少维度或值列表。DimensionsConfigInvalid 时检查 dimensions.yaml 和 CEL 语法。修复后会自动重新检查。
+每个集群只安装一份[角色控制器](role-controller.yaml)。它跨空间监听原生策略、集群流量角色及指定的维度 ConfigMap，仅能写入两类原生资源的 status，无 Secret 权限。比较 Accepted 的 observedGeneration 和资源 generation。Valid 表示全部主体有效，PartiallyValid 时检查 message 中的主体下标。UnknownDimension 表示没有可用主体，请核对维度名。InvalidSubject 表示主体缺少维度或值列表。DimensionsConfigInvalid 时检查 dimensions.yaml 和 CEL 语法。修复后会自动重新检查。
+
+策略所有者可在本空间检查显式引用的角色。角色控制器在 status.ancestors 中维护一条 StatusSummary，保留其他控制器的记录。若 16 个位置均被占用，则不覆盖现有记录。
+
+```sh
+kubectl -n red get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -o json |
+  jq '.items[] | {name:.metadata.name, generation:.metadata.generation, roles:[.status.ancestors[]? | select(.controllerName=="agentgateway.dev/role-controller") | .conditions[] | select(.type=="AuthorizationValid")]}'
+```
+
+按[官方状态说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/security/authorization/role-based/about/#status)，Valid 表示 roles.anyOf 中每个名称都至少出现在一条绑定中。即使绑定的 Accepted 为 False，名称依旧存在。RoleNotBound 列出未绑定的角色。三种 authorization 位置均参与检查，直接调用 ent.has_role 的 CEL 不参与。此状态不公布调用方、组成员或密钥。
 
 此检查覆盖主体与维度配置的引用关系。代理授权还需验证角色下发、调用方身份和绑定的策略。卸载检查器可运行以下命令。保留的状态将停止刷新。
 

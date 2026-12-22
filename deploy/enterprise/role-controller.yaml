@@ -10,10 +10,10 @@ metadata:
   name: agw-role-controller
 rules:
 - apiGroups: ["enterpriseagentgateway.solo.io"]
-  resources: ["enterpriseagentgatewayrolebindings"]
+  resources: ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies"]
   verbs: ["list", "watch"]
 - apiGroups: ["enterpriseagentgateway.solo.io"]
-  resources: ["enterpriseagentgatewayrolebindings/status"]
+  resources: ["enterpriseagentgatewayrolebindings/status", "enterpriseagentgatewaypolicies/status"]
   verbs: ["update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
