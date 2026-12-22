@@ -25,12 +25,12 @@ type challenge struct {
 }
 
 type browserSession struct {
-	connectorToken string
+	forwardToken string
 	subject
 	expires time.Time
 }
 
-// Only opaque handles leave the single UI replica. Only connectors need the user access token.
+// Only opaque handles leave the single UI replica. Keep the access token only for configured user-scoped services.
 type browserLogin struct {
 	config     oauth2.Config
 	client     *http.Client
@@ -165,8 +165,8 @@ func (id *Identity) callback(w http.ResponseWriter, r *http.Request) {
 		expires = identity.Expiry
 	}
 	session := browserSession{subject: user, expires: expires}
-	if id.connectors != nil {
-		session.connectorToken = tokens.AccessToken
+	if id.connectors != nil || id.directory != nil {
+		session.forwardToken = tokens.AccessToken
 	}
 	b.sessions.Add(key, session)
 	setCookie(w, sessionCookie, key, 0)

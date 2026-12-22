@@ -14,7 +14,7 @@ import {
 	Typography
 } from 'antd';
 import { Plus, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import {
 	type AccessRequest,
@@ -33,7 +33,6 @@ import {
 	type Workspace
 } from '@/api/accessApi';
 import { ApiError } from '@/api/base';
-import type { RuntimeInfo } from '@/api/runtimeApi';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
@@ -95,35 +94,42 @@ function groupTree(groups: Group[]) {
 
 export function AccessPage() {
 	const ui = useRuntimeInfo().data?.ui;
+	const expected =
+		ui?.access ?? (ui?.directorySubject ? { subject: ui.directorySubject } : undefined);
 	return (
 		<div className="page-stack">
-			{ui?.access ? (
+			{expected ? (
 				<DirectoryPage
-					key={JSON.stringify(ui.access)}
-					access={ui.access}
-					readOnly={!!ui.configReadOnly}
+					key={JSON.stringify(expected)}
+					expected={expected}
+					readOnly={!!ui?.configReadOnly}
 				/>
 			) : (
 				<PageHeader title="Organizations & access" />
 			)}
-			{!ui?.access && !ui?.governance && (
+			{!expected && !ui?.governance && (
 				<Alert type="info" message="Enable config.rbac with hybrid storage to manage access." />
 			)}
-			<GovernancePanel kind="access" />
+			{(!expected || ui?.governance?.permissions.access) && <GovernancePanel kind="access" />}
 		</div>
 	);
 }
 
 function DirectoryPage({
-	access,
+	expected,
 	readOnly
 }: {
-	access: NonNullable<RuntimeInfo['ui']['access']>;
+	expected: { subject: string | null; platformAdmin?: boolean };
 	readOnly: boolean;
 }) {
 	const client = useQueryClient();
 	const [editor, setEditor] = useState<{ form: Editor; generation: number }>();
-	const [secret, setSecret] = useState<string>();
+	const [secret, setSecret] = useState<{
+		value: string;
+		generation: number;
+		scope: string;
+		name: string;
+	}>();
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	const [filter, setFilter] = useState<string>();
@@ -131,12 +137,13 @@ function DirectoryPage({
 	const [search, setSearch] = useState('');
 	const [tab, setTab] = useState('organizations');
 	const query = useQuery({
-		queryKey: ['accessDirectory', access],
+		queryKey: ['accessDirectory', expected],
 		queryFn: async () => {
 			const directory = await getDirectory();
 			if (
-				directory.principal.subject !== access.subject ||
-				directory.principal.platformAdmin !== access.platformAdmin
+				directory.principal.subject !== expected.subject ||
+				(expected.platformAdmin !== undefined &&
+					directory.principal.platformAdmin !== expected.platformAdmin)
 			) {
 				void client.invalidateQueries({ queryKey: ['runtime'] });
 				throw new Error('The signed-in account changed. Refreshing access…');
@@ -149,6 +156,21 @@ function DirectoryPage({
 		gcTime: 0
 	});
 	const data = query.data;
+	const showSecret =
+		secret &&
+		!query.isError &&
+		!readOnly &&
+		data?.generation === secret.generation &&
+		data.permissions.issueKeys.some(s => scopeId(s) === secret.scope) &&
+		data.keys.some(k => k.name === secret.name && scopeId(k.scope) === secret.scope);
+	useEffect(() => {
+		if (secret && !showSecret) {
+			setSecret(undefined);
+			setError(
+				'The directory changed or access could not be verified. Check the key before issuing another.'
+			);
+		}
+	}, [showSecret, secret]);
 	if (query.error)
 		return (
 			<Alert
@@ -158,6 +180,7 @@ function DirectoryPage({
 			/>
 		);
 	if (!data) return <Table loading columns={[]} />;
+	const access = data.principal;
 	const activeKey = data.keys.find(k => k.id === activity && k.activity);
 	const p = data.permissions;
 	const managedOrgs = new Set(p.manageWorkspaces);
@@ -208,7 +231,18 @@ function DirectoryPage({
 		try {
 			const saved = await changeDirectory(change, editor.generation, access.subject);
 			setEditor(undefined);
-			if (saved.key) setSecret(saved.key);
+			if (saved.key && change.action === 'issueKey') {
+				const fresh = await query.refetch();
+				if (fresh.isSuccess)
+					setSecret({
+						value: saved.key,
+						generation: saved.generation,
+						scope: scopeId(change.scope),
+						name: change.name
+					});
+				else
+					setError('Could not verify access after issuance. Check the key before issuing another.');
+			}
 			await invalidateConfigViews(client);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -856,7 +890,7 @@ function DirectoryPage({
 					}}
 				/>
 			)}
-			{secret && (
+			{showSecret && (
 				<Modal
 					open
 					title="Copy your personal key"
@@ -869,7 +903,7 @@ function DirectoryPage({
 				>
 					<p>This key is shown only once. Store it in a safe place.</p>
 					<Typography.Paragraph copyable code>
-						{secret}
+						{secret.value}
 					</Typography.Paragraph>
 				</Modal>
 			)}

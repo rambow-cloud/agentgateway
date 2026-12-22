@@ -37,7 +37,7 @@ func TestConnectorAPI(t *testing.T) {
 			t.Fatalf("management API: expected %d got %d", code, w.Code)
 		}
 	}
-	id.browser.sessions.Add("cookie", browserSession{connectorToken: alice, expires: time.Now().Add(time.Minute)})
+	id.browser.sessions.Add("cookie", browserSession{forwardToken: alice, expires: time.Now().Add(time.Minute)})
 	calls := 0
 	revoked := false
 	id.connectors.transport = rateTransport(func(r *http.Request) (*http.Response, error) {

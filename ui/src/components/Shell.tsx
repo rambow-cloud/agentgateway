@@ -117,7 +117,8 @@ export function Shell() {
 						runtime.data.user?.subject,
 						runtime.data.ui.governance,
 						runtime.data.ui.features?.keyAccess,
-						runtime.data.ui.features?.logAccess
+						runtime.data.ui.features?.logAccess,
+						runtime.data.ui.directorySubject
 					])}
 				/>
 			)}
@@ -359,7 +360,7 @@ function navigationGroups(
 	);
 	group(
 		'Access',
-		...(access || grants?.access ? [directory] : []),
+		...(access || ui?.directorySubject || grants?.access ? [directory] : []),
 		{ to: '/access/client-setup', label: 'Client Setup', icon: Cable },
 		dumpMode
 			? { to: '/cel', label: 'CEL Playground', icon: Braces }

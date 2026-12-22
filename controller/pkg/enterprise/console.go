@@ -86,6 +86,9 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 			"playground":       a.Playground != "" && permissions["llm.model"] != nil,
 		},
 	}
+	if a.Identity != nil && a.Identity.directory != nil {
+		ui["directorySubject"] = a.caller.actor.sub
+	}
 	if a.Playground != "" {
 		ui["clientSetup"] = fields{"llm": fields{"baseUrl": a.Playground}}
 	}

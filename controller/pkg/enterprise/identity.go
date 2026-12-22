@@ -34,6 +34,7 @@ type subject struct {
 }
 
 type Identity struct {
+	directory              *directoryGateway
 	connectors             *connectorService
 	controllerNamespace    string
 	namespaces             []string
@@ -80,6 +81,10 @@ func LoadIdentity(ctx context.Context, kube kubernetes.Interface, namespace stri
 func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, secretFile string, client *http.Client) (*Identity, error) {
 	issuer := os.Getenv("KAGENT_ENTERPRISE_UI_OIDC_ISSUER")
 	enabled := os.Getenv("PRODUCT_AGENTGATEWAY_FEATURES_CONNECTORS_ENABLED") == "true"
+	origin := os.Getenv("AGW_DIRECTORY_ORIGIN")
+	if origin != "" && (issuer == "" || os.Getenv("AGW_DIRECTORY_URL") != "") {
+		return nil, errors.New("directory gateway requires OIDC and cannot be combined with AGW_DIRECTORY_URL")
+	}
 	if issuer == "" {
 		if enabled {
 			return nil, errors.New("connectors require OIDC")
@@ -128,6 +133,12 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 	}
 	if enabled {
 		id.connectors, err = connectors(id.controllerNamespace)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if origin != "" {
+		id.directory, err = newDirectoryGateway(origin)
 		if err != nil {
 			return nil, err
 		}

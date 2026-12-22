@@ -159,7 +159,12 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	timeout := 12 * time.Second
+	// A committed key can be returned after the 30s configuration reload wait.
+	if a.Identity != nil && a.Identity.directory != nil && r.Method == "PUT" && r.URL.Path == "/api/config/access" {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var user string
@@ -172,6 +177,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user, allowed = session.user, a.managementAccess(ctx, session.subject)
+		raw = session.forwardToken
 		a.browserSession = true
 	}
 	if allowed == nil {
@@ -192,6 +198,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if name, found := strings.CutPrefix(r.URL.Path, "/api/config/resources/llm.budget/"); found {
 		a.writeBudget(ctx, w, r, name)
+		return
+	}
+	if a.Identity != nil && a.Identity.directory != nil && (r.URL.Path == "/api/config/access" || strings.HasPrefix(r.URL.Path, "/api/config/access/")) {
+		a.Identity.directory.serve(ctx, w, r, raw, a.caller.actor.sub)
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/api/config/access/directory" {

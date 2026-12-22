@@ -97,3 +97,31 @@ SELECT agw_directory_profile(current_schema(), :'profile'::jsonb, :'preview'::js
 - 预览不写入资料。确认会重新核对输入和目录版本，任一变化必须重新预览。一次只更新一个用户。外部标识不符时中止并人工排查，不通过重命名或解除停用来解决冲突。
 - 资料表记录最后确认的数据库会话用户、时间、版本和关联的源目录版本。更新资料不会修改配置源、登录、角色、账本或密钥归属。它也不会将目录显示名改成 IdP 登录名。
 - 回滚时撤下函数，保留资料和历史供审计。按个人信息保留策略限制表及备份的访问。新目录不会按旧目录的资料重新授予访问权。
+
+## 在 K8s 的 Users & roles 页面管理共享目录
+
+这是项目自选扩展。需要部署一个使用 PostgreSQL 的目录写入端。K8s 的 UI 服务将本人令牌转给同一个受保护的管理入口，沿用其授权、目录校验、审计和并发控制。K8s UI 不持有数据库写入凭据。管理平台的 global.Admin 与目录的 platform admin 分别配置。
+
+1. 按 [Standalone 人员目录](../../../examples/standalone-rbac/README.md)配置文件、混合存储、不可变的 `config.rbac.issuer` 和 `config.rbac.admins`。这是项目员工目录，与官方顶层管理权限 `rbac` 分开。按上文完成当前目录的 PostgreSQL 迁移。保护文件、数据库及备份。
+2. 将入口通过 TLS 暴露到受信内网，例如 `https://directory.example.com`。必须指向已启用 `ui.policies.jwtAuth` 的管理网关，禁止指向不鉴权的私有 admin listener。校验证书、主机名、签发方、受众、过期时间和签名。允许 UI Pod 访问，限制其他来源。先确认直接请求 `/api/config/access` 匿名失败，凭本人令牌返回的 `principal.subject` 与 JWT 的 sub 一致。代理不得改写此令牌。
+3. 配置 [K8s 外部 OIDC](../KUBERNETES.md)，使用同一签发方。浏览器访问令牌须同时满足 K8s 管理端和目录网关的受众要求。只允许可信管理员更改转发目标、证书和 DNS。合并以下 values，移除上文只读分页使用的 `AGW_DIRECTORY_URL`。两种接入方式互斥。
+
+```yaml
+ui:
+  backend:
+    extraEnvs:
+      AGW_DIRECTORY_ORIGIN:
+        value: https://directory.example.com
+```
+
+4. 访问 `/ui/access/directory`。通过组织行中的 Add workspace 创建空间，在 Workspaces 编辑名称，再从另一个部署核对同一 ID 和版本。若返回 412，刷新后核对最新资料并重新编辑。写入超时可能已经提交，先检查版本和审计，再决定是否重试。单次写入限 1 MiB，响应限 8 MiB。个人密钥和用量仍属于这个共享目录的网关，K8s 原生 Virtual Keys 单独按集群权限管理。
+5. 启用后，单副本 UI 在有界会话缓存中保留已验证的访问令牌，仅在有效期内使用。只向固定服务转发目录接口、分页和密钥活动请求，不转发 UI Cookie。移除环境变量并重启 UI 即可断开写入端，不会删除用户或授权。使用专门的信任库和短时令牌，禁止记录请求头及响应正文。
+
+在仓库根目录执行跨模式测试。需要带 UI 的网关二进制、前端构建产物、Playwright Chromium 和独立的**空测试库**。测试创建临时签发方和 TLS 入口，在本地运行 K8s UI 后端和真实网关，不访问生产 Kubernetes。库中写入测试组织和空间，重复运行需换空库。不要使用生产数据。
+
+```sh
+export AGW_UI_DIST="$PWD/ui/dist" AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway"
+export AGW_TEST_BROWSER=1 AGW_SCREENSHOTS="$(mktemp -d)"
+export AGW_TEST_DIRECTORY_WRITE_URL="${TEST_DATABASE_URL:?use an empty disposable PostgreSQL database}"
+go test -count=1 ./controller/pkg/enterprise -run '^Test(DirectoryGateway|SharedDirectoryBrowser)$'
+```
