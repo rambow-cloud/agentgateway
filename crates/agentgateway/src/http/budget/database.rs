@@ -157,7 +157,8 @@ impl BudgetPolicy {
 		let _flush = self.flush_lock.lock().await;
 		// Wildcard scopes are created lazily. An idle replica must still see
 		// usage written by other replicas before its first matching request.
-		if self.attributes.load().is_empty()
+		if !self.xds_postgres
+			&& self.attributes.load().is_empty()
 			&& !self
 				.counters
 				.iter()
@@ -435,18 +436,14 @@ impl BudgetCounter {
 		self.refresh(now);
 		let row = row.filter(|row| {
 			row.window_end > now
-				&& (row.window_end - row.window_start)
-					.to_std()
-					.is_ok_and(|rolling| rolling == self.rolling)
+				&& row.window_start == self.window_start
+				&& row.window_end == self.window_end
 				&& row.unit == self.unit
 		});
 		let Some(row) = row else {
 			self.amount = self.pending;
 			return;
 		};
-		if self.window_start != row.window_start || self.window_end != row.window_end {
-			self.pending = Decimal::ZERO;
-		}
 		self.amount = match row.unit {
 			Some(BudgetLimitUnit::Usd) => Decimal::new(row.used_amount, 9),
 			Some(BudgetLimitUnit::Tokens) => Decimal::from(row.used_amount),

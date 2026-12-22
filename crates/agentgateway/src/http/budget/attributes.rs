@@ -176,6 +176,7 @@ impl AttributeBudgets {
 			}
 			// Sorted keys plus JSON escaping make the id unambiguous even for arbitrary CEL strings.
 			matched.push(MatchedBudgets {
+				kubernetes_window: None,
 				attribute: true,
 				api_key: String::new(),
 				api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
@@ -195,6 +196,7 @@ impl BudgetPolicy {
 				continue;
 			}
 			self.register_scope(&MatchedBudgets {
+				kubernetes_window: None,
 				attribute: true,
 				api_key: String::new(),
 				api_key_id: serde_json::to_string(&(&entry.name, &entry.subject))?,
@@ -224,11 +226,12 @@ impl BudgetPolicy {
 		Self::snapshot(&counter, Utc::now())
 	}
 
-	fn register_scope(&self, group: &MatchedBudgets) -> anyhow::Result<()> {
+	pub(super) fn register_scope(&self, group: &MatchedBudgets) -> anyhow::Result<()> {
 		let budget = &group.budgets[0];
 		self.configure_counter(
 			&group.id(budget),
 			&BudgetDefinition {
+				kubernetes_window: group.kubernetes_window.clone(),
 				api_key_id: group.api_key_id.clone(),
 				api_key: String::new(),
 				budget: budget.clone(),

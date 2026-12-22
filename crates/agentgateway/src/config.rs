@@ -591,6 +591,9 @@ pub fn parse_config(
 		None
 	};
 	let hbone_defaults = agent_hbone::Config::default();
+	let budget_policy = Arc::new(crate::http::budget::BudgetPolicy::new(
+		xds.budget_database.is_some(),
+	));
 	Ok(crate::Config {
 		audit_archive,metering,rbac: raw.rbac, fleet,
 		ipv6_enabled,
@@ -611,7 +614,7 @@ pub fn parse_config(
 		backend: raw.backend,
 		callouts: raw.callouts,
 		admin_runtime_handle: None,
-		budget_policy: Arc::new(crate::http::budget::BudgetPolicy::default()),
+		budget_policy,
 		config_reload_status: Arc::new(crate::ConfigReloadStatus::default()),
 		termination_max_deadline,
 		tracing: raw

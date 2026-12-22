@@ -334,6 +334,7 @@ async fn initialization_prunes_expired_rows_and_preloads_live_ones() {
 		"preloaded".to_string(),
 		BudgetCounter::configured(
 			&BudgetDefinition {
+				kubernetes_window: None,
 				api_key_id: "key".to_string(),
 				api_key: "key".to_string(),
 				budget,
@@ -452,5 +453,68 @@ async fn legacy_key_hash_usage_is_moved_once_across_proxies() {
 			policy.counters.get(&current_id).unwrap().amount,
 			Decimal::from(8)
 		);
+	}
+}
+
+#[tokio::test]
+async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
+	let Some(postgres) = TestPostgres::from_env() else {
+		return;
+	};
+	let database = postgres.create_database("calendar").await;
+	let start = async || {
+		let policy = Arc::new(BudgetPolicy::new(true));
+		policy
+			.initialize(DatabasePool::Postgres(postgres.pool(&database, 1).await))
+			.await
+			.unwrap();
+		policy
+	};
+	let group = |namespace: &str, zone: &str| {
+		let name = format!("{namespace}/team/monthly");
+		MatchedBudgets {
+			kubernetes_window: Some(KubernetesWindow::new("Month", "Calendar", Some(zone)).unwrap()),
+			attribute: true,
+			api_key: String::new(),
+			api_key_id: serde_json::to_string(&(&name, [("user", "alice")])).unwrap(),
+			budgets: vec![Budget {
+				name,
+				limit: BudgetLimit {
+					unit: BudgetLimitUnit::Tokens,
+					amount: BudgetAmount(Decimal::from(5)),
+				},
+				window: None,
+				on_budget_exceeded: BudgetExceededAction::Block,
+			}],
+		}
+	};
+	let a = start().await;
+	let b = start().await;
+	let scoped = group("red", "America/Los_Angeles");
+	a.register_scope(&scoped).unwrap();
+
+	let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+	usage.total_tokens = Some(6);
+	a.settle(&scoped, &usage);
+
+	a.flush().await.unwrap();
+	b.flush().await.unwrap();
+	// The second proxy did not have a matching request before syncing.
+	b.register_scope(&scoped).unwrap();
+	assert!(b.status(None).unwrap().budgets.is_empty());
+	a.flush().await.unwrap();
+	for proxy in [&a, &b] {
+		assert!(proxy.check(&scoped).unwrap().is_some());
+	}
+	drop((a, b));
+	let restarted = start().await;
+	restarted.register_scope(&scoped).unwrap();
+	assert!(restarted.check(&scoped).unwrap().is_some());
+	for independent in [
+		group("blue", "America/Los_Angeles"),
+		group("red", "America/Vancouver"),
+	] {
+		restarted.register_scope(&independent).unwrap();
+		assert!(restarted.check(&independent).unwrap().is_none());
 	}
 }

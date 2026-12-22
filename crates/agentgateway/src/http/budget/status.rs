@@ -89,7 +89,7 @@ impl BudgetPolicy {
 			.iter()
 			.filter_map(|counter| {
 				let definition = counter.definition.as_ref()?;
-				if counter.key().starts_with("attribute:") || !include(definition) {
+				if !counter.key().starts_with("api-key:") || !include(definition) {
 					return None;
 				}
 				Self::snapshot(&counter, observed_at)
