@@ -37,11 +37,11 @@ function date(value: unknown) {
 		: new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-function lastUsed(value?: string) {
+function lastUsed(value: string | undefined, now: number) {
 	if (!value) return 'Never';
 	const t = timestamp(value);
-	if (t === null || t > Date.now()) return date(value);
-	const minutes = Math.floor((Date.now() - t) / 60000);
+	if (t === null || t > now) return date(value);
+	const minutes = Math.floor((now - t) / 60000);
 	if (!minutes) return 'less than a minute ago';
 	const relative = new Intl.RelativeTimeFormat('en');
 	if (minutes < 60) return relative.format(-minutes, 'minute');
@@ -249,7 +249,7 @@ export function ConnectorHints({ audiences }: { audiences: Set<string> }) {
 function ConnectorList() {
 	const query = useConnectors();
 	const audience = new URLSearchParams(window.location.search).get('audience');
-	const data = query.data;
+	const { data, dataUpdatedAt } = query;
 	return (
 		<div className="page-stack">
 			<PageHeader
@@ -340,7 +340,7 @@ function ConnectorList() {
 							},
 							{
 								title: 'Last used',
-								render: (_, row) => lastUsed(row.grant.last_used_at)
+								render: (_, row) => lastUsed(row.grant.last_used_at, dataUpdatedAt)
 							},
 							{
 								title: 'Status',

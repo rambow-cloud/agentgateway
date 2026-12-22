@@ -171,7 +171,7 @@ run().catch((e) => {
 
 // Fixed UTC clock and separate grants for the two targets in the virtual MCP guide.
 async function virtualMcp(page, url, targets, grants, snap) {
-	await page.clock.setFixedTime(new Date("2026-11-13T13:41:20Z"));
+	await page.clock.install({ time: new Date("2026-11-13T13:41:20Z") });
 	const rows = ["everything", "fetcher"].map((section, i) => ({
 		audience: "solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/ai-platform/team-tools/" + section,
 		connector: { displayName: i ? "Website fetcher" : "Everything" },
@@ -199,6 +199,9 @@ async function virtualMcp(page, url, targets, grants, snap) {
 	await expect(page.getByText("Connected until Nov 14.")).toHaveCount(2);
 	await expect(page.getByText(/1:41 PM, refresh token expiry/)).toHaveCount(2);
 	await snap("vmcp-detail");
+	// Identical responses must still advance Last used on the next poll.
+	await page.clock.fastForward(61000);
+	await expect(page.getByText("1 minute ago", { exact: true })).toHaveCount(2);
 	data[1].expiry.reauthorize_by = "2026-11-13T13:40:00Z";
 	await page.reload();
 	await expect(page.getByRole("row", { name: /Website fetcher/ })).toContainText("Expired");
