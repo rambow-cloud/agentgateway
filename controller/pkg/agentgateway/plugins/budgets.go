@@ -92,7 +92,11 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 			if !snapshot.Disabled {
 				if c.BudgetRLS != nil {
 					snapshot.Rls = c.BudgetRLS.service
-				} else {
+					// Keep signing for the outgoing replicas until the operator
+					// removes the old backend after all Gateways have restarted.
+					snapshot.Rollout = c.Settings.DatabaseURLSecretName != ""
+				}
+				if snapshot.Rls == nil || snapshot.Rollout {
 					snapshot.BlockUnmatched = cfg["onNoMatchingBudget"] == "Block"
 				}
 				var all []*core.Namespace
@@ -105,7 +109,7 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 				}
 				for _, ns := range sets.List(namespaces) {
 					for _, b := range index.Fetch(ctx, ns) {
-						snapshot.Entries = append(snapshot.Entries, budgetEntries(b, keys, c.BudgetRLS != nil)...)
+						snapshot.Entries = append(snapshot.Entries, budgetEntries(b, keys, snapshot)...)
 					}
 				}
 				slices.SortFunc(snapshot.Entries, func(a, b *api.BudgetEnforcement_Entry) int { return cmp.Compare(a.Name, b.Name) })
@@ -130,7 +134,7 @@ func budgetKeys(cm *core.ConfigMap) budgets.Dimensions {
 	return budgets.Keys(cm.Data[dimensions.Key])
 }
 
-func budgetEntries(b *nativeObject, keys budgets.Dimensions, legacy bool) []*api.BudgetEnforcement_Entry {
+func budgetEntries(b *nativeObject, keys budgets.Dimensions, snapshot *api.BudgetEnforcement) []*api.BudgetEnforcement_Entry {
 	if b.GetDeletionTimestamp() != nil {
 		return nil
 	}
@@ -152,12 +156,16 @@ func budgetEntries(b *nativeObject, keys budgets.Dimensions, legacy bool) []*api
 		if tz := str("window", "timeZone"); tz != "" {
 			entry.TimeZone = &tz
 		}
-		if legacy {
-			if entry.Alignment != "Fixed" || entry.OnExceeded == "Degrade" || b.GetUID() == "" {
-				continue
+		if snapshot.Rls != nil {
+			if entry.Alignment == "Fixed" && entry.OnExceeded != "Degrade" {
+				entry.RlsDomain = string(b.GetUID())
 			}
-			entry.BlockUnresolved = false
-			entry.RlsDomain = string(b.GetUID())
+			if !snapshot.Rollout {
+				if entry.RlsDomain == "" {
+					continue
+				}
+				entry.BlockUnresolved = false
+			}
 		}
 		out = append(out, entry)
 	}

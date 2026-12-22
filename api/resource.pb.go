@@ -10618,8 +10618,10 @@ type BudgetEnforcement struct {
 	BlockUnmatched bool                       `protobuf:"varint,2,opt,name=block_unmatched,json=blockUnmatched,proto3" json:"block_unmatched,omitempty"`
 	// A more-specific enterprise traffic policy can opt out of inherited limits.
 	Disabled bool `protobuf:"varint,3,opt,name=disabled,proto3" json:"disabled,omitempty"`
-	// Absent on the Postgres backend.
-	Rls           *BudgetEnforcement_RateLimitService `protobuf:"bytes,4,opt,name=rls,proto3" json:"rls,omitempty"`
+	// Present during RLS enforcement and backend rollouts.
+	Rls *BudgetEnforcement_RateLimitService `protobuf:"bytes,4,opt,name=rls,proto3" json:"rls,omitempty"`
+	// Old and new pods select from this snapshot using their startup backend.
+	Rollout       bool `protobuf:"varint,5,opt,name=rollout,proto3" json:"rollout,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10680,6 +10682,13 @@ func (x *BudgetEnforcement) GetRls() *BudgetEnforcement_RateLimitService {
 		return x.Rls
 	}
 	return nil
+}
+
+func (x *BudgetEnforcement) GetRollout() bool {
+	if x != nil {
+		return x.Rollout
+	}
+	return false
 }
 
 // AWS Bedrock Guardrails (ApplyGuardrail API)
@@ -22608,12 +22617,13 @@ const file_resource_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12K\n" +
 	"\x05value\x18\x02 \x01(\v25.agentgateway.dev.resource.TrafficRoleBindings.ValuesR\x05value:\x028\x01\x1a \n" +
 	"\x06Values\x12\x16\n" +
-	"\x06values\x18\x01 \x03(\tR\x06values\"\x84\x06\n" +
+	"\x06values\x18\x01 \x03(\tR\x06values\"\x9e\x06\n" +
 	"\x11BudgetEnforcement\x12L\n" +
 	"\aentries\x18\x01 \x03(\v22.agentgateway.dev.resource.BudgetEnforcement.EntryR\aentries\x12'\n" +
 	"\x0fblock_unmatched\x18\x02 \x01(\bR\x0eblockUnmatched\x12\x1a\n" +
 	"\bdisabled\x18\x03 \x01(\bR\bdisabled\x12O\n" +
-	"\x03rls\x18\x04 \x01(\v2=.agentgateway.dev.resource.BudgetEnforcement.RateLimitServiceR\x03rls\x1a\xc3\x03\n" +
+	"\x03rls\x18\x04 \x01(\v2=.agentgateway.dev.resource.BudgetEnforcement.RateLimitServiceR\x03rls\x12\x18\n" +
+	"\arollout\x18\x05 \x01(\bR\arollout\x1a\xc3\x03\n" +
 	"\x05Entry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12Y\n" +
 	"\asubject\x18\x02 \x03(\v2?.agentgateway.dev.resource.BudgetEnforcement.Entry.SubjectEntryR\asubject\x12)\n" +

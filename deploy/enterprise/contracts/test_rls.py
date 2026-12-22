@@ -59,11 +59,17 @@ class RLS(unittest.TestCase):
                     for kind in ("Budget", "Policy")), [])
         all_apis = apis + ["--api-versions", "ratelimit.solo.io/v1alpha1/RateLimitConfig"]
         pg = ["--set", "budgets.backend=postgres,database.url.secretName=db,database.url.secretKey=url"]
-        for args, active in [(apis, False), (all_apis, True), (all_apis + pg, False)]:
+        for args, active in [(apis, False), (all_apis, True), (all_apis + pg, True)]:
             docs = render(CHART, *LOCAL, *args)
             pod = next(d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment"
                        and d["spec"]["template"]["spec"]["containers"][0]["name"] == "controller")
             self.assertEqual(env(pod["containers"][0]).get("AGW_RLS_PORT"), "8083" if active else None)
+            if args == all_apis + pg:
+                self.assertNotIn("AGW_RATE_LIMIT_API", env(pod["containers"][0]))
+                self.assertNotIn("AGW_ENABLE_RLS_BUDGETS", env(pod["containers"][0]))
+                self.assertFalse(any("ratelimitconfigs" in rule.get("resources", [])
+                                     for d in docs if d["kind"] == "ClusterRole" and "rate-limiter" not in d["metadata"]["name"]
+                                     for rule in d.get("rules", [])))
             keys = [item["key"] for v in pod.get("volumes", []) if v["name"] == "budget-rls"
                     for item in v["secret"]["items"]]
             self.assertEqual(keys, ["ca.crt", "signing-key"] if active else [])

@@ -117,6 +117,7 @@ pub struct Store {
 	binds: HashMap<BindKey, Arc<Bind>>,
 	resources: HashMap<Strng, ResourceKind>,
 
+	pub(super) postgres_budgets: bool,
 	pub(crate) policy_revision: u64,
 	policies_by_key: HashMap<PolicyKey, Arc<TargetedPolicy>>,
 	policies_by_target: hashbrown::HashMap<PolicyTarget, BTreeSet<PolicyKey>>,
@@ -746,6 +747,7 @@ impl Store {
 			},
 			binds: Default::default(),
 			resources: Default::default(),
+			postgres_budgets: false,
 			policy_revision: 0,
 			policies_by_key: Default::default(),
 			policies_by_target: Default::default(),
@@ -2230,9 +2232,16 @@ impl Store {
 	}
 	fn insert_xds_policy(
 		&mut self,
-		raw: XdsPolicy,
+		mut raw: XdsPolicy,
 		diagnostics: &mut Diagnostics,
 	) -> anyhow::Result<()> {
+		use crate::types::proto::agent::{policy, traffic_policy_spec};
+		if let Some(policy::Kind::Traffic(traffic)) = &mut raw.kind
+			&& let Some(traffic_policy_spec::Kind::BudgetEnforcement(snapshot)) = &mut traffic.kind
+			&& snapshot.rollout
+		{
+			http::budget::KubernetesBudgets::select_backend(snapshot, self.postgres_budgets)?;
+		}
 		let policy = crate::types::agent_xds::targeted_policy_from_proto(
 			&raw,
 			self.oidc_cookie_encoder.as_ref(),

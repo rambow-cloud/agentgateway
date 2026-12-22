@@ -69,6 +69,32 @@ pub struct KubernetesBudgets {
 }
 
 impl KubernetesBudgets {
+	// During a rolling restart, old and new pods see the same policies.
+	// Each pod keeps using only the backend selected at startup.
+	pub(crate) fn select_backend(
+		spec: &mut crate::types::proto::agent::BudgetEnforcement,
+		postgres: bool,
+	) -> anyhow::Result<()> {
+		ensure!(
+			spec.rls.is_some(),
+			"missing RLS endpoint during budget rollout"
+		);
+		spec.rollout = false;
+		if postgres {
+			spec.rls = None;
+			for entry in &mut spec.entries {
+				entry.rls_domain.clear();
+			}
+		} else {
+			spec.block_unmatched = false;
+			spec.entries.retain_mut(|entry| {
+				entry.block_unresolved = false;
+				!entry.rls_domain.is_empty()
+			});
+		}
+		Ok(())
+	}
+
 	pub(crate) fn compile(
 		snapshot: &crate::types::proto::agent::BudgetEnforcement,
 	) -> anyhow::Result<Self> {

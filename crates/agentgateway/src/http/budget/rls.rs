@@ -428,6 +428,31 @@ mod tests {
 	}
 
 	#[test]
+	fn rollout_selects_only_the_startup_backend() {
+		let mut both = snapshot("uid.first", "primary");
+		both.rollout = true;
+		both.block_unmatched = true;
+		both.entries[0].block_unresolved = true;
+		let mut calendar = both.entries[0].clone();
+		calendar.name = "team/limits/monthly".into();
+		calendar.alignment = "Calendar".into();
+		calendar.window_unit = "Month".into();
+		calendar.rls_domain.clear();
+		both.entries.push(calendar);
+		let mut pg = both.clone();
+		KubernetesBudgets::select_backend(&mut pg, true).unwrap();
+		let current = KubernetesBudgets::compile(&pg).unwrap();
+		assert!(!current.using_rls() && current.block_unmatched);
+		assert_eq!(current.attributes.entries.len(), 2);
+		assert!(pg.entries[0].block_unresolved);
+
+		KubernetesBudgets::select_backend(&mut both, false).unwrap();
+		let previous = KubernetesBudgets::compile(&both).unwrap();
+		assert!(previous.using_rls() && !previous.block_unmatched);
+		assert_eq!(previous.attributes.entries.len(), 1);
+		assert!(!both.entries[0].block_unresolved);
+	}
+	#[test]
 	fn only_rls_groups_missing_wildcard_values() {
 		let mut spec = snapshot("uid.first", "primary");
 		let item = &mut spec.entries[0];
