@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 db=$(docker run -d --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine)
 trap 'docker stop "$db" >/dev/null' EXIT
 for _ in {1..60}; do
-    docker exec "$db" pg_isready -q -U postgres && break
+    docker exec "$db" pg_isready -h 127.0.0.1 -q -U postgres && break
     sleep 1
 done
 sql() { docker exec -i "$db" psql -XqAt -U postgres -v ON_ERROR_STOP=1 -v VERBOSITY=terse; }
