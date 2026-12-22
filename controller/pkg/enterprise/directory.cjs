@@ -147,6 +147,51 @@ async function run() {
 			).toBeVisible();
 			await expect(page.getByText("fixture-only")).toHaveCount(0);
 		}
+		await page.unroute("**/api/config/access**");
+		const archive = async (name) => {
+			await row(name)
+				.getByRole("button", { name: "Archive", exact: true })
+				.click();
+			await dialog
+				.getByRole("button", { name: "Archive", exact: true })
+				.click();
+		};
+		await open(kubernetes);
+		await archive("Engineering");
+		await expect(dialog).toContainText("Remove workspaces");
+		await snap("kubernetes-blocked");
+		await dialog.getByRole("button", { name: "Cancel" }).click();
+		await tab.click();
+		await archive("Product Design");
+		await expect(dialog).toHaveCount(0);
+		await expect(row("Product Design")).toHaveCount(0);
+		await open(standalone);
+		await archive("Engineering");
+		await expect(dialog).toHaveCount(0);
+		await expect(row("Engineering")).toHaveCount(0);
+		for (const [label, origin] of [
+			["kubernetes", kubernetes],
+			["standalone", standalone],
+		]) {
+			await open(origin);
+			await page.getByRole("tab", { name: "Archived", exact: true }).click();
+			await expect(row("Product Design")).toBeVisible();
+			await expect(
+				page.getByText("Engineering", { exact: true }),
+			).toBeVisible();
+			await snap(label + "-archived");
+			await page
+				.getByRole("tab", { name: "Organizations", exact: true })
+				.click();
+			await button("Add organization").click();
+			await dialog.getByLabel("ID", { exact: true }).fill("engineering");
+			await dialog.getByLabel("Name", { exact: true }).fill("New");
+			await dialog.getByRole("button", { name: "Save", exact: true }).click();
+			await expect(dialog).toContainText(
+				"Archived organization IDs cannot be reused",
+			);
+			await snap(label + "-reserved");
+		}
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();

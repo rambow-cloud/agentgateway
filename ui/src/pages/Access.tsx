@@ -18,6 +18,7 @@ import { useEffect, useState } from 'react';
 
 import {
 	type AccessRequest,
+	type ArchivedScope,
 	type Binding,
 	type Change,
 	changeDirectory,
@@ -37,6 +38,8 @@ import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
+const isArchive = (change: Change) =>
+	change.action === 'removeOrganization' || change.action === 'removeWorkspace';
 const lifecycle = { suspendUser: 'Suspend', resumeUser: 'Resume', offboardUser: 'Offboard' };
 type Editor =
 	| { kind: 'proposal'; place?: Place }
@@ -208,7 +211,7 @@ function DirectoryPage({
 	};
 	const remove = (label: string, change: Change) => (
 		<Button type="link" danger onClick={() => open({ kind: 'confirm', label, change })}>
-			{change.action === 'revokeKey' ? 'Revoke' : 'Remove'}
+			{isArchive(change) ? 'Archive' : change.action === 'revokeKey' ? 'Revoke' : 'Remove'}
 		</Button>
 	);
 	const confirm = (title: string, label: string, change: Change) => (
@@ -446,6 +449,30 @@ function DirectoryPage({
 								/>
 							)
 						},
+						...(data.archived?.length
+							? [
+									{
+										key: 'archive',
+										label: 'Archived',
+										children: (
+											<Table<ArchivedScope>
+												rowKey={r => JSON.stringify([r.organization, r.workspace])}
+												scroll={{ x: true }}
+												dataSource={data.archived.filter(r => matches(r.organization))}
+												columns={[
+													{ title: 'Name', dataIndex: 'name' },
+													{ title: 'Organization ID', dataIndex: 'organization' },
+													{ title: 'Workspace ID', render: (_, r) => r.workspace ?? '—' },
+													{
+														title: 'Archived',
+														render: (_, r) => new Date(r.archivedAt * 1000).toLocaleString()
+													}
+												]}
+											/>
+										)
+									}
+								]
+							: []),
 						{
 							key: 'users',
 							label: 'Users',
@@ -1007,7 +1034,12 @@ function AccessEditor({
 					: e.kind === 'lifecycle'
 						? `${lifecycle[e.action]} user`
 						: e.kind === 'confirm'
-							? (e.title ?? (e.change.action === 'revokeKey' ? 'Revoke key' : 'Remove'))
+							? (e.title ??
+								(isArchive(e.change)
+									? 'Archive'
+									: e.change.action === 'revokeKey'
+										? 'Revoke key'
+										: 'Remove'))
 							: e.kind === 'key'
 								? 'Issue key'
 								: (existing ? 'Edit ' : 'Add ') + e.kind;
@@ -1264,6 +1296,8 @@ function AccessEditor({
 				{e.kind === 'confirm' && (
 					<p>
 						{title} <strong>{e.label}</strong>?
+						{isArchive(e.change) &&
+							' This removes the item from active use. Its ID stays reserved for historical records. This cannot be undone.'}
 					</p>
 				)}
 				{e.kind === 'key' && <p>{scopeName(e.scope)}</p>}

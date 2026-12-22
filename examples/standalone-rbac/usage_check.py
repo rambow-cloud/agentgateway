@@ -278,9 +278,9 @@ ui:
             Authorization=f"Bearer {credential or key}",
         )
 
-    def csv(month):
+    def csv(month, organization="a"):
         with urlopen(
-            f"http://127.0.0.1:{w.admin}/api/accounting/export?organization=a&period={month}"
+            f"http://127.0.0.1:{w.admin}/api/accounting/export?organization={organization}&period={month}"
         ) as resp:
             return resp.read()
 
@@ -639,6 +639,30 @@ ui:
             assert b'"alice"' in csv(period) and b'"bob"' not in csv(period)
             print(
                 "Cross-key reservations, two replicas, tenant and user attribution verified"
+            )
+            # The directory may retire a scope, but a completed charge must never
+            # depend on looking up a live workspace, account or virtual key.
+            original = csv(period, "b")
+            assert b'"bob"' in original
+            directory = request(w.admin, "/api/config/access")
+            for credential in directory["keys"]:
+                if credential["scope"]["organization"] == "b":
+                    write("revokeKey", id=credential["id"])
+            for binding in directory["bindings"]:
+                if binding["scope"]["organization"] == "b":
+                    write("removeBinding", scope=binding["scope"])
+            write("removeWorkspace", organization="b", id="eng")
+            org = next(o for o in directory["organizations"] if o["id"] == "b")
+            write("saveOrganization", value=dict(org, members=[]))
+            write("removeOrganization", id="b")
+            assert original == csv(period, "b")
+            archived = request(
+                w.admin, endpoint.replace("organization=a", "organization=b")
+            )
+            assert archived["statement"] == report["statement"]
+            assert "b" in archived["organizations"]
+            print(
+                "Statement and CSV preserved after organization and workspace archival"
             )
     finally:
         db.close()
