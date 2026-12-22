@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -33,6 +35,18 @@ func main() {
 			return nil
 		},
 	}
+	cmd.AddCommand(&cobra.Command{
+		Use: "rate-limiter", Short: "Serve Redis-backed budgets", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			err := setup.RunRateLimiter(ctx)
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		},
+	})
 	cmd.Flags().BoolVarP(&agentgatewayVersion, "version", "v", false, "Print the version of agentgateway")
 
 	if flag.Lookup("kubeconfig") == nil {
