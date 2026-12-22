@@ -595,7 +595,7 @@ pub(crate) const OUTPUT_TOKENS_PER_SECOND_BOUNDS: &[i64] = &[
 /// The `AnalyticsTotals` select list, valid in both SQLite and Postgres. Aliases must match the
 /// struct's field names.
 pub(crate) const ANALYTICS_TOTALS_SELECT: &str = "\
-	COUNT(*) AS requests, \
+	COUNT(*) AS requests, COUNT(*) - COUNT(cost) AS unpriced_requests, \
 	CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens, \
 	CAST(COALESCE(SUM(cost), 0) AS DOUBLE PRECISION) AS cost, \
 	CAST(COALESCE(SUM(input_tokens), 0) AS BIGINT) AS input_tokens, \
@@ -678,6 +678,8 @@ pub struct TailEvent {
 pub struct AnalyticsTotals {
 	/// Number of requests.
 	pub requests: i64,
+	/// Number of requests without an observed price, distinct from a known zero cost.
+	pub unpriced_requests: i64,
 	/// Sum of total tokens.
 	pub total_tokens: i64,
 	/// Sum of request costs in USD.
@@ -718,6 +720,7 @@ impl AnalyticsTotals {
 		// Destructure so a new field fails to compile until it is merged here.
 		let AnalyticsTotals {
 			requests,
+			unpriced_requests,
 			total_tokens,
 			cost,
 			input_tokens,
@@ -735,6 +738,7 @@ impl AnalyticsTotals {
 			distributions,
 		} = other;
 		self.requests += requests;
+		self.unpriced_requests += unpriced_requests;
 		self.total_tokens += total_tokens;
 		self.cost += cost;
 		self.input_tokens += input_tokens;

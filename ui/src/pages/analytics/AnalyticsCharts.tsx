@@ -14,7 +14,7 @@ import { formatNumber } from '@/components/Primitives';
 import { formatUsd, formatUsdTick, usdAxisTicks } from '@/pages/analytics/formatUsd';
 import type { AnalyticsGroup, AnalyticsTimeBucket, LogFilters, TimeRange } from '@/types';
 
-export type AnalyticsDimension = 'model' | 'user' | 'group' | 'provider' | 'userAgent';
+export type AnalyticsDimension = 'model' | 'user' | 'group' | 'provider' | 'userAgent' | 'apiKey';
 export type AnalyticsMeasure = 'tokens' | 'cost' | 'requests';
 
 export const ANALYTICS_DIMENSIONS: Array<{
@@ -26,6 +26,7 @@ export const ANALYTICS_DIMENSIONS: Array<{
 	{ value: 'user', label: 'User', filterLabel: 'Users' },
 	{ value: 'group', label: 'Group', filterLabel: 'Groups' },
 	{ value: 'provider', label: 'Provider', filterLabel: 'Providers' },
+	{ value: 'apiKey', label: 'Virtual key', filterLabel: 'Virtual keys' },
 	{ value: 'userAgent', label: 'User agent', filterLabel: 'User agents' }
 ];
 
@@ -196,7 +197,7 @@ function AnalyticsTimelineTooltip(props: {
 		.map(item => {
 			const key = String(item.dataKey ?? '');
 			const series = props.series.find(candidate => candidate.key === key);
-			return series && item.value ? { ...series, value: item.value } : null;
+			return series && item.value != null ? { ...series, value: item.value } : null;
 		})
 		.filter((item): item is { key: string; label: string; color: string; value: number } =>
 			Boolean(item)
@@ -250,6 +251,7 @@ export function isAnalyticsDimension(value: string): value is AnalyticsDimension
 		value === 'user' ||
 		value === 'group' ||
 		value === 'provider' ||
+		value === 'apiKey' ||
 		value === 'userAgent'
 	);
 }
@@ -258,6 +260,7 @@ export function analyticsGroupBy(dimension: AnalyticsDimension) {
 	if (dimension === 'model') return { field: 'requestModel' as const };
 	if (dimension === 'provider') return { field: 'provider' as const };
 	if (dimension === 'group') return { field: 'attributes' as const, key: 'agentgateway.group' };
+	if (dimension === 'apiKey') return { field: 'attributes' as const, key: 'agw.api_key.name' };
 	if (dimension === 'userAgent') return { field: 'attributes' as const, key: 'user_agent.name' };
 	return { field: 'attributes' as const, key: 'agentgateway.user' };
 }
@@ -269,13 +272,14 @@ export function analyticsLogFilters(filters: Record<AnalyticsDimension, string[]
 	const attributes: Record<string, string[]> = {};
 	if (filters.user.length) attributes['agentgateway.user'] = filters.user;
 	if (filters.group.length) attributes['agentgateway.group'] = filters.group;
+	if (filters.apiKey.length) attributes['agw.api_key.name'] = filters.apiKey;
 	if (filters.userAgent.length) attributes['user_agent.name'] = filters.userAgent;
 	if (Object.keys(attributes).length) next.attributes = attributes;
 	return next;
 }
 
 export function analyticsFilterOptions(
-	usage: AnalyticsGroup[],
+	usage: Pick<AnalyticsGroup, 'group'>[],
 	dimensions: AnalyticsDimension[] = ANALYTICS_DIMENSIONS.map(item => item.value)
 ): Record<AnalyticsDimension, string[]> {
 	return {
@@ -297,6 +301,11 @@ export function analyticsFilterOptions(
 		group: dimensions.includes('group')
 			? sortedUnique(
 					usage.map(item => analyticsGroupValue(item.group, 'group')).filter(isNonEmptyString)
+				)
+			: [],
+		apiKey: dimensions.includes('apiKey')
+			? sortedUnique(
+					usage.map(item => analyticsGroupValue(item.group, 'apiKey')).filter(isNonEmptyString)
 				)
 			: [],
 		userAgent: dimensions.includes('userAgent')
@@ -329,6 +338,7 @@ export function analyticsFilterOptionsFromResponse(
 					options['agentgateway.group'] ?? options.group ?? options['attributes.group'] ?? []
 				)
 			: [],
+		apiKey: dimensions.includes('apiKey') ? sortedUnique(options['agw.api_key.name'] ?? []) : [],
 		userAgent: dimensions.includes('userAgent')
 			? sortedUnique(
 					options['user_agent.name'] ?? options.userAgent ?? options['attributes.userAgent'] ?? []
@@ -343,12 +353,13 @@ export function analyticsFiltersKey(filters: Record<AnalyticsDimension, string[]
 		provider: filters.provider,
 		user: filters.user,
 		group: filters.group,
+		apiKey: filters.apiKey,
 		userAgent: filters.userAgent
 	});
 }
 
 export function emptyAnalyticsFilterOptions(): Record<AnalyticsDimension, string[]> {
-	return { model: [], provider: [], user: [], group: [], userAgent: [] };
+	return { model: [], provider: [], user: [], group: [], apiKey: [], userAgent: [] };
 }
 
 export function mergeAnalyticsFilterOptions(
@@ -452,16 +463,11 @@ export function analyticsTimelineData(
 	});
 	const totals = new Map<
 		string,
-		{
-			label: string;
-			requests: number;
-			tokens: number;
-			cost: number;
-			value: number;
-		}
+		{ key: string; label: string; requests: number; tokens: number; cost: number; value: number }
 	>();
 
 	for (const bucket of buckets) {
+		if (measure === 'cost' && bucket.unpricedRequests === bucket.requests) continue;
 		const bucketStart = new Date(bucket.start).getTime();
 		if (!Number.isFinite(bucketStart) || bucketStart < safeStart || bucketStart > safeEnd) continue;
 		const index = Math.min(
@@ -473,7 +479,8 @@ export function analyticsTimelineData(
 		);
 		if (dimensions.length > 0 && !Object.values(values).some(Boolean)) continue;
 		const label = analyticsDisplayName(values);
-		const key = `series_${stableSeriesKey(label)}`;
+		const identity = JSON.stringify(values);
+		const key = totals.get(identity)?.key ?? `series_${totals.size}`;
 		const tokens = bucket.totalTokens;
 		const requests = bucket.requests;
 		const cost = analyticsBucketCost(bucket);
@@ -482,7 +489,8 @@ export function analyticsTimelineData(
 		rows[index].tokens += tokens;
 		rows[index].cost += cost;
 		rows[index][key] = Number(rows[index][key] ?? 0) + value;
-		const existing = totals.get(key) ?? {
+		const existing = totals.get(identity) ?? {
+			key,
 			label,
 			requests: 0,
 			tokens: 0,
@@ -493,7 +501,7 @@ export function analyticsTimelineData(
 		existing.tokens += tokens;
 		existing.cost += cost;
 		existing.value += value;
-		totals.set(key, existing);
+		totals.set(identity, existing);
 	}
 
 	const series = [...totals.entries()]
@@ -502,8 +510,8 @@ export function analyticsTimelineData(
 				b[1].value - a[1].value || b[1].tokens - a[1].tokens || b[1].requests - a[1].requests
 		)
 		.slice(0, ANALYTICS_CHART_COLORS.length)
-		.map(([key, value], index) => ({
-			key,
+		.map(([, value], index) => ({
+			key: value.key,
 			label: value.label,
 			color: analyticsGroupColor(value.label, dimensions, index)
 		}));
@@ -527,24 +535,21 @@ export function analyticsBreakdownData(
 ): AnalyticsBreakdownRow[] {
 	const merged = new Map<
 		string,
-		{ name: string; tokens: number; requests: number; cost: number }
+		{ id: string; name: string; tokens: number; requests: number; cost: number }
 	>();
 	for (const item of usage) {
+		if (measure === 'cost' && item.unpricedRequests === item.requests) continue;
 		const values = Object.fromEntries(
 			dimensions.map(dimension => [dimension, analyticsGroupValue(item.group, dimension)])
 		);
 		if (dimensions.length > 0 && !Object.values(values).some(Boolean)) continue;
 		const name = analyticsDisplayName(values);
-		const current = merged.get(name) ?? {
-			name,
-			tokens: 0,
-			requests: 0,
-			cost: 0
-		};
+		const id = JSON.stringify(values);
+		const current = merged.get(id) ?? { id, name, tokens: 0, requests: 0, cost: 0 };
 		current.tokens += item.totalTokens;
 		current.requests += item.requests;
 		current.cost += analyticsUsageCost(item);
-		merged.set(name, current);
+		merged.set(id, current);
 	}
 	return [...merged.values()]
 		.map(item => ({ ...item, value: analyticsMeasureValue(item, measure) }))
@@ -552,7 +557,7 @@ export function analyticsBreakdownData(
 		.sort((a, b) => b.value - a.value || b.tokens - a.tokens || b.requests - a.requests)
 		.map((item, index) => ({
 			...item,
-			id: `breakdown_${stableSeriesKey(item.name)}`,
+
 			color: analyticsGroupColor(item.name, dimensions, index)
 		}))
 		.slice(0, 30);
@@ -575,6 +580,7 @@ function formatTimelineAxisTick(value: number, data: AnalyticsTimelineRow[]) {
 function analyticsGroupValue(group: Record<string, unknown>, dimension: AnalyticsDimension) {
 	if (dimension === 'model') return stringFromUnknown(group.requestModel ?? group.model);
 	if (dimension === 'provider') return stringFromUnknown(group.provider ?? group.providerName);
+	if (dimension === 'apiKey') return stringFromUnknown(group['agw.api_key.name']);
 	if (dimension === 'userAgent') {
 		return stringFromUnknown(
 			group['user_agent.name'] ??
@@ -611,7 +617,7 @@ function analyticsDisplayName(values: Partial<Record<AnalyticsDimension, string>
 	const group = values.group || '';
 	const userAgent = values.userAgent || '';
 	const base = model && provider ? `${provider}/${model}` : model || provider;
-	const suffix = [group, user, userAgent].filter(Boolean).join(' · ');
+	const suffix = [group, user, values.apiKey, userAgent].filter(Boolean).join(' · ');
 	if (base && suffix) return `${base} · ${suffix}`;
 	return base || suffix || 'unknown';
 }
@@ -692,14 +698,6 @@ function numberFromRecord(value: unknown, keys: string[]) {
 		if (Number.isFinite(number)) return number;
 	}
 	return 0;
-}
-
-function stableSeriesKey(value: string) {
-	let hash = 0;
-	for (let index = 0; index < value.length; index += 1) {
-		hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
-	}
-	return hash.toString(36);
 }
 
 function nestedAttribute(record: Record<string, unknown>, key: string) {

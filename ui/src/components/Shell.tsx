@@ -115,7 +115,8 @@ export function Shell() {
 					key={JSON.stringify([
 						runtime.data.user?.subject,
 						runtime.data.ui.governance,
-						runtime.data.ui.features?.keyAccess
+						runtime.data.ui.features?.keyAccess,
+						runtime.data.ui.features?.logAccess
 					])}
 				/>
 			)}
@@ -310,7 +311,19 @@ function navigationGroups(
 		'',
 		{ to: '/', label: 'Dashboard', icon: Home },
 		!dumpMode && { to: '/llm/playground', label: 'Playground', icon: Play },
-		!dumpMode && { to: '/llm/logs', label: 'Tracing', icon: ScrollText },
+		!dumpMode &&
+			features?.logAccess?.logs === false &&
+			features.logAccess.analytics && {
+				to: '/llm/analytics',
+				label: 'Analytics',
+				icon: ScrollText
+			},
+		!dumpMode &&
+			features?.logAccess?.logs !== false && {
+				to: '/llm/logs',
+				label: 'Tracing',
+				icon: ScrollText
+			},
 		!dumpMode &&
 			features?.costManagement !== false &&
 			(!grants || !!grants.budgets || !!grants['llm.budget']) && {

@@ -202,6 +202,7 @@ export interface TailEvent {
 }
 
 export interface AnalyticsTotals {
+	unpricedRequests?: number;
 	requests: number;
 	totalTokens: number;
 	cost?: number | null;

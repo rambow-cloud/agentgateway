@@ -155,7 +155,7 @@ const logsRoute = createRoute({
 const analyticsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/analytics',
-	component: configurationPage(AnalyticsPage)
+	component: AnalyticsPage
 });
 
 const policiesRoute = createRoute({

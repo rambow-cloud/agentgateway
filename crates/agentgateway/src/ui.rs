@@ -629,7 +629,18 @@ struct RuntimeKeyAccess {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RuntimeLogAccess {
+	logs: bool,
+	analytics: bool,
+	settings: bool,
+	own_logs: bool,
+	own_analytics: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RuntimeFeatures {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	log_access: Option<RuntimeLogAccess>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	key_access: Option<RuntimeKeyAccess>,
 	budget_database: bool,
@@ -852,6 +863,13 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			},
 			ui: RuntimeUiInfo {
 				features: RuntimeFeatures {
+					log_access: permissions.map(|p| RuntimeLogAccess {
+						logs: p.permits_route("/api/logs/search", true),
+						analytics: p.permits_route("/api/logs/analytics/summary", true),
+						settings: p.permits_route("/api/config/raw", false) && app.resource_writes(),
+						own_logs: !p.allows("logs", management::Access::View, None, None),
+						own_analytics: !p.allows("analytics", management::Access::View, None, None),
+					}),
 					key_access: permissions.map(|p| {
 						let writable = app.resource_writes();
 						RuntimeKeyAccess {
@@ -868,7 +886,12 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 						&& permissions
 							.is_none_or(|p| p.permits_route("/api/config/resources/llm.budget", false)),
 					dimensions: !restricted && app.state.xds.local_config.is_some(),
-					telemetry: !restricted && crate::telemetry::log_store::enabled(),
+					telemetry: crate::telemetry::log_store::enabled()
+						&& (!restricted
+							|| permissions.is_some_and(|p| {
+								p.permits_route("/api/logs/search", true)
+									|| p.permits_route("/api/logs/analytics/summary", true)
+							})),
 				},
 				audit_archive: !restricted && app.state.audit_archive.is_some(),
 				metering: !restricted && app.state.metering.is_some(),

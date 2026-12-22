@@ -69,3 +69,20 @@ python3 examples/standalone-rbac/verify.py --owners
 - 使用 PostgreSQL 或 SQLite。其他副本尚未写回的用量可能随后出现。新版在用量写回时将 Standalone 属性预算的名称和范围保存在数据库的 `budget_attribute_scopes` 中。其他副本在同步后可查看和重置这些范围。旧版只有摘要的历史行需要再次匹配并写回才能补齐标签。升级时为数据库用户授予表结构迁移权限，限制账本及备份的读取权限。不要将凭据或敏感信息用作自定义维度值。K8s 沿用 Budget 条目授权和遥测视图，无此 Standalone 重置操作。
 
 依据[官方属性预算文档](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/budget-limits/attribute-budgets/#manage-budgets-in-the-ui)。按上文准备独立空测试库和浏览器，执行 `python3 examples/standalone-rbac/verify.py --budgets`。测试使用本地模拟模型，标准属性中的固定测试身份只用于构造样例流量。
+
+## 按个人查询用量
+
+在使用 PostgreSQL 的配置中合并以下字段。确保密钥所有者由服务端维护，JWT 已校验签发方和受众，且两种认证使用相同的稳定用户 ID。不要从客户端请求头读取归属。
+
+```yaml
+config:
+  standardAttributes:
+    user: 'coalesce(apiKey["agentgateway.dev/owner"], jwt.sub, null)'
+  logging:
+    database:
+      enabled: true
+```
+
+以 `self-service` 登录，在 Analytics 选择时间段、模型、Virtual key 和统计指标。CSV 导出当前查询的分组数据。Tracing 和 Analytics 分别检查 `logs` 和 `analytics` 权限。历史查询使用请求发生时的用户和密钥名称，撤销密钥不会删除日志，同名密钥可合并显示。限制日志库和导出文件的访问，按数据敏感性设置保留期。
+
+图表按已记录请求估算费用。缺失单价时检查 CSV 的 `unpriced_requests`，部分已知的费用仅包含可估价的请求。未采集日志无法推断用量，实际额度以 Budgets 账本为准。K8s 的预算遥测不自动提供个人请求日志。使用前文的 `--owners` 测试验证同组两人的筛选、详情和导出范围。

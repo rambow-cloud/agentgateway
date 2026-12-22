@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { Dropdown as AntDropdown, Button, Checkbox, Table, type TableColumnsType, Tag } from 'antd';
 import DOMPurify from 'dompurify';
 import {
@@ -105,10 +105,16 @@ import type {
 	TimeRange
 } from '@/types';
 export function LogsPage() {
-	const runtime = useRuntimeInfo();
+	const features = useRuntimeInfo().data?.ui.features;
+	if (features?.logAccess?.logs === false)
+		return (
+			<StatusBanner state="info" title="Access unavailable">
+				You do not have permission to view request logs.
+			</StatusBanner>
+		);
 	if (
-		runtime.data?.ui.features?.telemetry === false &&
-		runtime.data.ui.features.configuration === false
+		features?.telemetry === false &&
+		(features.configuration === false || features.logAccess?.settings === false)
 	)
 		return (
 			<div className="page-stack">
@@ -121,6 +127,9 @@ export function LogsPage() {
 	return <TrafficLogs />;
 }
 function TrafficLogs() {
+	const features = useRuntimeInfo().data?.ui.features;
+	const access = features?.logAccess;
+	const settingsAllowed = access?.settings !== false;
 	const navigate = useNavigate({ from: '/llm/logs' });
 	const modelQuery = useConfigResourcesByKind('llm.model');
 	const virtualModelQuery = useConfigResourcesByKind('llm.virtualModel');
@@ -145,7 +154,7 @@ function TrafficLogs() {
 			| undefined
 	);
 	const [settings, setSettings] = useStickyQueryParam('settings');
-	const rawConfig = useRawGatewayConfig({ enabled: settings === 'logs' });
+	const rawConfig = useRawGatewayConfig({ enabled: settingsAllowed && settings === 'logs' });
 	const configDataError =
 		configQueries.find(query => query.error)?.error ?? rawConfig.error ?? null;
 	const [linkedLogId, setLinkedLogId] = useState(() => queryParam('log'));
@@ -195,6 +204,9 @@ function TrafficLogs() {
 			setResponse(logs);
 		} catch (err) {
 			if (loadSeq !== loadSeqRef.current) return;
+			setResponse({ logs: [] });
+			setExpanded(null);
+			setFilterOptionMap(emptyAnalyticsFilterOptions());
 			setError(err instanceof Error ? err.message : 'Failed to load logs');
 		} finally {
 			if (loadSeq === loadSeqRef.current) setLoading(false);
@@ -206,6 +218,7 @@ function TrafficLogs() {
 	}, [load]);
 
 	useEffect(() => {
+		if (access?.analytics === false) return;
 		const loadSeq = filterOptionsSeqRef.current + 1;
 		filterOptionsSeqRef.current = loadSeq;
 		void (async () => {
@@ -236,7 +249,20 @@ function TrafficLogs() {
 				);
 			}
 		})();
-	}, [logFilters, models]);
+	}, [logFilters, models, access?.analytics]);
+	useEffect(() => {
+		if (access?.analytics !== false) return;
+		const discovered = analyticsFilterOptions(
+			response.logs.map(r => ({
+				group: {
+					...(typeof r.attributes === 'object' ? r.attributes : {}),
+					provider: r.genAi.providerName,
+					requestModel: r.genAi.requestModel
+				}
+			}))
+		);
+		setFilterOptionMap(current => mergeAnalyticsFilterOptions(current, discovered, logFilters));
+	}, [access?.analytics, response.logs, logFilters]);
 
 	useEffect(() => {
 		abortRef.current?.abort();
@@ -329,12 +355,21 @@ function TrafficLogs() {
 		<div className="page-stack">
 			<PageHeader
 				title="Logs"
-				description="Inspect recent LLM calls and request/response payloads."
+				description={
+					access?.ownLogs
+						? 'Inspect your recent LLM requests and responses.'
+						: 'Inspect recent LLM calls and request/response payloads.'
+				}
 				actions={
 					<div className="button-row">
-						<Button icon={<Settings size={16} />} onClick={() => setSettings('logs')}>
-							Settings
-						</Button>
+						{features?.configuration !== false &&
+							features?.telemetry &&
+							access?.analytics !== false && <Link to="/llm/analytics">Analytics</Link>}
+						{settingsAllowed && (
+							<Button icon={<Settings size={16} />} onClick={() => setSettings('logs')}>
+								Settings
+							</Button>
+						)}
 						<Button
 							icon={<RefreshCw size={16} className={loading ? 'spin' : undefined} />}
 							disabled={loading}
@@ -470,7 +505,7 @@ function TrafficLogs() {
 											entry={expanded ?? entry}
 											payloadState={payloadState}
 											promptLoggingEnabled={promptLoggingEnabled}
-											onOpenSettings={() => setSettings('logs')}
+											onOpenSettings={settingsAllowed ? () => setSettings('logs') : undefined}
 										/>
 									</div>
 								)
@@ -482,7 +517,7 @@ function TrafficLogs() {
 				)}
 			</Panel>
 
-			{settings === 'logs' && rawConfig.data ? (
+			{settingsAllowed && settings === 'logs' && rawConfig.data ? (
 				<LogsSettingsDrawer
 					config={rawConfig.data}
 					enabled={promptLoggingEnabled}
@@ -652,6 +687,7 @@ function readAnalyticsUrlState(): AnalyticsUrlState {
 			user: readRepeatedParam(params, 'user'),
 			group: readRepeatedParam(params, 'group'),
 			provider: readRepeatedParam(params, 'provider'),
+			apiKey: readRepeatedParam(params, 'apiKey'),
 			userAgent: readRepeatedParam(params, 'userAgent')
 		},
 		metric: readAnalyticsMetric(params)
@@ -728,6 +764,30 @@ function uniqueAnalyticsDimensions(values: AnalyticsDimension[]) {
 }
 
 export function AnalyticsPage() {
+	const ui = useRuntimeInfo().data?.ui;
+	const features = ui?.features;
+	const grants = ui?.governance?.permissions;
+	if (features?.logAccess?.analytics === false)
+		return (
+			<StatusBanner state="info" title="Access unavailable">
+				You do not have permission to view analytics.
+			</StatusBanner>
+		);
+	if (features?.telemetry === false)
+		return (
+			<StatusBanner state="info" title="Request logs are not configured">
+				Usage charts require stored request logs.{' '}
+				{features.costManagement !== false &&
+					(!grants || grants.budgets || grants['llm.budget']) && (
+						<Link to="/llm/costs">View budgets</Link>
+					)}
+			</StatusBanner>
+		);
+	return <AnalyticsView />;
+}
+
+function AnalyticsView() {
+	const access = useRuntimeInfo().data?.ui.features?.logAccess;
 	const initialUrlState = useMemo(readAnalyticsUrlState, []);
 	const [timeRange, setTimeRange] = useState<LogTimeRange>(initialUrlState.timeRange);
 	const [groupBy, setGroupBy] = useState<AnalyticsDimension[]>(initialUrlState.groupBy);
@@ -806,6 +866,9 @@ export function AnalyticsPage() {
 			);
 		} catch (err) {
 			if (loadSeq !== loadSeqRef.current) return;
+			setUsage([]);
+			setBuckets([]);
+			setFilterOptionMap(emptyAnalyticsFilterOptions());
 			setError(err instanceof Error ? err.message : 'Failed to load analytics');
 		} finally {
 			if (loadSeq === loadSeqRef.current) setLoading(false);
@@ -846,15 +909,21 @@ export function AnalyticsPage() {
 	);
 	const totalTokens = usage.reduce((sum, item) => sum + item.totalTokens, 0);
 	const totalRequests = usage.reduce((sum, item) => sum + item.requests, 0);
+	const unknown = usage.reduce((sum, u) => sum + (u.unpricedRequests ?? 0), 0);
 	const totalCost = usage.reduce((sum, item) => sum + analyticsRecordCost(item), 0);
 
 	return (
 		<div className="page-stack">
 			<PageHeader
 				title="Analytics"
-				description="Analyze LLM traffic by model, user, and provider."
+				description={
+					access?.ownAnalytics
+						? 'Your LLM usage from stored request logs.'
+						: 'LLM usage from stored request logs.'
+				}
 				actions={
 					<div className="button-row">
+						{access?.logs !== false && <Link to="/llm/logs">View logs</Link>}
 						<AnalyticsExportDropdown
 							buckets={buckets}
 							groupBy={selectedGroupBy}
@@ -920,33 +989,56 @@ export function AnalyticsPage() {
 					</div>
 				</div>
 			</Panel>
-			<Panel className="monitoring-activity-card">
-				<div className="monitoring-card-header">
-					<div>
-						<h3>Traffic over time</h3>
-						<p>
-							{loading
-								? 'Loading analytics...'
-								: `${formatUsd(totalCost)} / ${formatNumber(totalTokens)} tokens / ${formatNumber(totalRequests)} calls`}
-						</p>
-					</div>
-					<span className="muted-copy">{logTimeRangeLabel(timeRange)}</span>
-				</div>
-				<AnalyticsTimelineChart data={timeline.data} measure={metric} series={timeline.series} />
-			</Panel>
-			<Panel className="monitoring-activity-card">
-				<div className="monitoring-card-header">
-					<div>
-						<h3>Breakdown</h3>
-						<p>
-							{selectedGroupBy.length
-								? `${analyticsMetricLabel(metric)} by ${selectedGroupBy.map(dimension => ANALYTICS_DIMENSIONS.find(item => item.value === dimension)?.label.toLowerCase()).join(', ')}`
-								: `${analyticsMetricLabel(metric)} total`}
-						</p>
-					</div>
-				</div>
-				<AnalyticsBreakdownChart data={chartData} measure={metric} />
-			</Panel>
+			{!error && !loading && !totalRequests && (
+				<StatusBanner state="info" title="No recorded requests">
+					No requests match this time range and filters.
+				</StatusBanner>
+			)}
+			{!loading && totalRequests > 0 && (
+				<>
+					{unknown > 0 && (
+						<StatusBanner state="info" title="Incomplete cost data">
+							{unknown} of {totalRequests} requests have no recorded price. Costs include priced
+							requests only.
+						</StatusBanner>
+					)}
+					{(metric !== 'cost' || unknown < totalRequests) && (
+						<>
+							<Panel className="monitoring-activity-card">
+								<div className="monitoring-card-header">
+									<div>
+										<h3>Traffic over time</h3>
+										<p>
+											{loading
+												? 'Loading analytics...'
+												: `${unknown === totalRequests ? 'Cost unavailable' : formatUsd(totalCost)} / ${formatNumber(totalTokens)} tokens / ${formatNumber(totalRequests)} calls`}
+										</p>
+									</div>
+									<span className="muted-copy">{logTimeRangeLabel(timeRange)}</span>
+								</div>
+								<AnalyticsTimelineChart
+									data={timeline.data}
+									measure={metric}
+									series={timeline.series}
+								/>
+							</Panel>
+							<Panel className="monitoring-activity-card">
+								<div className="monitoring-card-header">
+									<div>
+										<h3>Breakdown</h3>
+										<p>
+											{selectedGroupBy.length
+												? `${analyticsMetricLabel(metric)} by ${selectedGroupBy.map(dimension => ANALYTICS_DIMENSIONS.find(item => item.value === dimension)?.label.toLowerCase()).join(', ')}`
+												: `${analyticsMetricLabel(metric)} total`}
+										</p>
+									</div>
+								</div>
+								<AnalyticsBreakdownChart data={chartData} measure={metric} />
+							</Panel>
+						</>
+					)}
+				</>
+			)}
 		</div>
 	);
 }
@@ -988,14 +1080,16 @@ function downloadAnalyticsCsv(buckets: AnalyticsTimeBucket[], groupBy: Analytics
 		...groupBy.map(dimension => dimension),
 		'requests',
 		'total_tokens',
-		'cost'
+		'cost',
+		'unpriced_requests'
 	];
 	const rows = buckets.map(bucket => [
 		bucket.start,
 		...groupBy.map(dimension => analyticsCsvGroupValue(bucket.group, dimension)),
 		bucket.requests,
 		bucket.totalTokens,
-		bucket.cost ?? ''
+		bucket.unpricedRequests === bucket.requests ? '' : (bucket.cost ?? ''),
+		bucket.unpricedRequests ?? 0
 	]);
 	const csv = [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\n');
 	const blob = new Blob([`${csv}\n`], { type: 'text/csv;charset=utf-8' });
@@ -1011,12 +1105,14 @@ function analyticsCsvGroupValue(group: Record<string, unknown>, dimension: Analy
 	if (dimension === 'model') return group.requestModel ?? group.model ?? '';
 	if (dimension === 'provider') return group.provider ?? group.providerName ?? '';
 	if (dimension === 'group') return group['agentgateway.group'] ?? group.group ?? '';
+	if (dimension === 'apiKey') return group['agw.api_key.name'] ?? '';
 	if (dimension === 'userAgent') return group['user_agent.name'] ?? group.userAgent ?? '';
 	return group['agentgateway.user'] ?? group.user ?? '';
 }
 
 function csvCell(value: unknown) {
-	const text = value == null ? '' : String(value);
+	const raw = value == null ? '' : String(value);
+	const text = typeof value === 'string' && /^\s*[=+@-]/.test(raw) ? `'${raw}` : raw;
 	return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
