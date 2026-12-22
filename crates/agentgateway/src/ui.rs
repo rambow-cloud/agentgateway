@@ -2451,6 +2451,119 @@ false,
 		}
 	}
 
+	#[tokio::test]
+	async fn budget_resources_round_trip_in_file_and_hybrid() {
+		const COLLECTION: &str = "/api/config/resources/llm.budget";
+		const ITEM: &str = "/api/config/resources/llm.budget/team";
+		for mode in [ConfigStoreMode::File, ConfigStoreMode::Hybrid] {
+			let dir = tempfile::tempdir().unwrap();
+			let path = dir.path().join("config.yaml");
+			let db = crate::database::DatabaseConfig {
+				url: format!("sqlite://{}", dir.path().join("config.db").display()),
+				max_connections: None,
+			};
+			let config = serde_json::json!({
+			 "config":{"database":{"url":db.url}},
+			 "llm":{"models":[{"name":"mini","provider":"openAI","params":{"model":"mini","apiKey":"fixture"}}],
+				"budgets":[{"name":"baseline","limit":{"unit":"Tokens","amount":42},"onBudgetExceeded":"Audit"}]}
+			});
+			let base = yaml::to_string(&config).unwrap();
+			fs_err::write(&path, &base).unwrap();
+			let mut app = test_app(false);
+			if mode == ConfigStoreMode::Hybrid {
+				app.config_resource_store = Some(crate::config_store::setup(&db).await.unwrap());
+			}
+			let state = Arc::get_mut(&mut app.state).unwrap();
+			state.storage.mode = mode;
+			state.database = Some(db);
+			state.xds.local_config = Some(ConfigSource::File(path.clone()));
+			let router = router(
+				app.state,
+				app.model_catalog,
+				app.config_resource_store,
+				app.resource_manager,
+				&EMPTY_ASSETS_DIR,
+			);
+			let send = async |method: &str, uri: &str, version: Option<&str>, body: Value| {
+				let mut req = axum::extract::Request::builder()
+					.method(method)
+					.uri(uri)
+					.header("content-type", "application/json");
+				if let Some(v) = version {
+					req = req.header(
+						if v == "*" {
+							"if-none-match"
+						} else {
+							"if-match"
+						},
+						v,
+					);
+				}
+				let response = router
+					.clone()
+					.oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap())
+					.await
+					.unwrap();
+				let status = response.status();
+				let data = axum::body::to_bytes(response.into_body(), usize::MAX)
+					.await
+					.unwrap();
+				(
+					status,
+					serde_json::from_slice::<Value>(&data)
+						.unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&data).into_owned())),
+				)
+			};
+			let mut entry = serde_json::json!({"name":"team","subject":{"model":"*"},"limit":{"unit":"USD","amount":0.123456789},"onBudgetExceeded":"Block","onUnresolvedSubject":"Block"});
+			let create = serde_json::json!({"resources":[{"value":entry}]});
+			let (status, result) = send("PUT", COLLECTION, Some("*"), create.clone()).await;
+			assert_eq!(status, StatusCode::OK, "{result}");
+			assert_eq!(
+				send("PUT", COLLECTION, Some("*"), create).await.0,
+				StatusCode::CONFLICT
+			);
+			let list = async || {
+				let (status, result) = send("GET", COLLECTION, None, Value::Null).await;
+				assert_eq!(status, StatusCode::OK, "{result}");
+				result["resources"].as_array().unwrap().clone()
+			};
+			let rows = list().await;
+			assert_eq!(rows.len(), 2);
+			assert_eq!(
+				rows.iter().find(|r| r["id"] == "team").unwrap()["value"],
+				entry
+			);
+			entry["limit"]["amount"] = 1.into();
+			let (status, result) = send("PUT", ITEM, Some("1"), serde_json::json!({"value":entry})).await;
+			assert_eq!(status, StatusCode::OK, "{result}");
+			if mode == ConfigStoreMode::Hybrid {
+				assert_eq!(
+					send("DELETE", ITEM, Some("1"), Value::Null).await.0,
+					StatusCode::PRECONDITION_FAILED
+				);
+				assert_eq!(fs_err::read_to_string(&path).unwrap(), base);
+			}
+			entry["subject"] = serde_json::json!({"unknown":"*"});
+			assert!(
+				!send("PUT", ITEM, Some("2"), serde_json::json!({"value":entry}))
+					.await
+					.0
+					.is_success()
+			);
+			assert_eq!(
+				list().await.iter().find(|r| r["id"] == "team").unwrap()["value"]["limit"]["amount"],
+				1
+			);
+			assert_eq!(
+				send("DELETE", ITEM, Some("2"), Value::Null).await.0,
+				StatusCode::OK
+			);
+			let rows = list().await;
+			assert_eq!(rows.len(), 1);
+			assert_eq!(rows[0]["id"], "baseline");
+		}
+	}
+
 	// Two admins open the same resource; the second save must not silently overwrite the first.
 	#[tokio::test]
 	async fn if_match_rejects_stale_item_writes() {

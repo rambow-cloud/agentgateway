@@ -106,6 +106,8 @@ pub enum ConfigResourceKind {
 	LlmProvider,
 	#[serde(rename = "llm.model")]
 	LlmModel,
+	#[serde(rename = "llm.budget")]
+	LlmBudget,
 	#[serde(rename = "llm.virtualModel")]
 	LlmVirtualModel,
 	#[serde(rename = "llm.apiKey")]
@@ -141,10 +143,11 @@ pub enum ConfigResourceKind {
 }
 
 impl ConfigResourceKind {
-	pub const ALL: [Self; 17] = [
+	pub const ALL: [Self; 18] = [
 		Self::ModelCatalog,
 		Self::LlmProvider,
 		Self::LlmModel,
+		Self::LlmBudget,
 		Self::LlmVirtualModel,
 		Self::LlmApiKey,
 		Self::LlmPolicy,
@@ -175,6 +178,7 @@ impl ConfigResourceKind {
 			Self::ModelCatalog => "modelCatalog",
 			Self::LlmProvider => "llm.provider",
 			Self::LlmModel => "llm.model",
+			Self::LlmBudget => "llm.budget",
 			Self::LlmVirtualModel => "llm.virtualModel",
 			Self::LlmApiKey => "llm.apiKey",
 			Self::LlmPolicy => "llm.policy",
@@ -209,6 +213,7 @@ impl FromStr for ConfigResourceKind {
 			"modelCatalog" => Ok(Self::ModelCatalog),
 			"llm.provider" => Ok(Self::LlmProvider),
 			"llm.model" => Ok(Self::LlmModel),
+			"llm.budget" => Ok(Self::LlmBudget),
 			"llm.virtualModel" => Ok(Self::LlmVirtualModel),
 			"llm.apiKey" => Ok(Self::LlmApiKey),
 			"llm.policy" => Ok(Self::LlmPolicy),
@@ -665,6 +670,7 @@ fn file_resource_collection(kind: ConfigResourceKind) -> Option<FileResourceColl
 	match kind {
 		ConfigResourceKind::LlmProvider => Some(FileResourceCollection::List(&["llm", "providers"])),
 		ConfigResourceKind::LlmModel => Some(FileResourceCollection::List(&["llm", "models"])),
+		ConfigResourceKind::LlmBudget => Some(FileResourceCollection::List(&["llm", "budgets"])),
 		ConfigResourceKind::LlmVirtualModel => {
 			Some(FileResourceCollection::List(&["llm", "virtualModels"]))
 		},
@@ -1086,6 +1092,7 @@ pub(crate) fn upsert_file_config_resource(
 		},
 		ConfigResourceKind::LlmProvider
 		| ConfigResourceKind::LlmModel
+		| ConfigResourceKind::LlmBudget
 		| ConfigResourceKind::LlmVirtualModel
 		| ConfigResourceKind::LlmPolicy
 		| ConfigResourceKind::TrafficGateway
@@ -1123,6 +1130,7 @@ pub(crate) fn delete_file_config_resource(
 		},
 		ConfigResourceKind::LlmProvider
 		| ConfigResourceKind::LlmModel
+		| ConfigResourceKind::LlmBudget
 		| ConfigResourceKind::LlmVirtualModel
 		| ConfigResourceKind::LlmPolicy
 		| ConfigResourceKind::TrafficGateway
@@ -1737,6 +1745,7 @@ fn overlay_config_resources(
 			ConfigResourceKind::LlmSettings
 				| ConfigResourceKind::LlmProvider
 				| ConfigResourceKind::LlmModel
+				| ConfigResourceKind::LlmBudget
 				| ConfigResourceKind::LlmVirtualModel
 				| ConfigResourceKind::LlmApiKey
 				| ConfigResourceKind::LlmPolicy
@@ -1828,6 +1837,7 @@ fn overlay_config_resources(
 			ConfigResourceKind::LlmPolicy,
 			"llm.policies",
 		)?;
+		append_llm_kind(llm, resources, ConfigResourceKind::LlmBudget, "budgets")?;
 		append_llm_kind(llm, resources, ConfigResourceKind::LlmProvider, "providers")?;
 		append_llm_kind(llm, resources, ConfigResourceKind::LlmModel, "models")?;
 		append_llm_kind(
@@ -2314,6 +2324,7 @@ fn resource_id(kind: ConfigResourceKind, value: &Value) -> anyhow::Result<String
 			}
 		},
 		ConfigResourceKind::LlmProvider
+		| ConfigResourceKind::LlmBudget
 		| ConfigResourceKind::LlmVirtualModel
 		| ConfigResourceKind::TrafficGateway
 		| ConfigResourceKind::TrafficRoute

@@ -108,7 +108,6 @@ fn resources() -> impl Iterator<Item = &'static str> {
 		"config",
 		"logs",
 		"analytics",
-		"llm.budget",
 		"identity.settings",
 		"session.key",
 	]
@@ -475,6 +474,7 @@ policies:
 		use crate::config_store::{ConfigResourceKind::*, PreparedResource};
 		for (resource, kind, id) in [
 			("llm.model", LlmModel, "different"),
+			("llm.budget", LlmBudget, "different"),
 			("mcp.target", McpTarget, "/endpoint:public"),
 			("mcp.policy", McpPolicy, "/endpoint:public"),
 		] {
