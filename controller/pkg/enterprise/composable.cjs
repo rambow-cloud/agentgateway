@@ -355,5 +355,13 @@ async function checkConnectorHints(page, origin, button, snap) {
 	await button("Connection Settings").click();
 	await expect(hints).toHaveCount(0);
 	page.off("request", collect);
+	for (const reply of [{ status: 503 }, { json: { partial: true, resources: [] } }]) {
+		await page.route(backends, (r) => r.fulfill(reply));
+		await page.reload();
+		await expect(page.getByText("Backend inventory incomplete")).toBeVisible();
+		await expect(page.getByRole("button", { name: /petstore-route/ })).toHaveCount(0);
+		await snap(reply.status ? "connector-unavailable" : "connector-partial");
+		await page.unroute(backends);
+	}
 	expect(versions).toEqual([undefined, "2025-11-25", "2025-11-25", "2025-11-25"]);
 }

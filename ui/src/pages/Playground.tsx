@@ -172,20 +172,23 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 	if (!enabled) return <PlaygroundContent />;
 	const choices: RouteChoice[] = [];
 	let loading = query.isLoading;
+	let incomplete = false;
+	const targets =
+		backends.isSuccess && !backends.forbidden && !backends.data.partial
+			? backends.data.resources
+			: undefined;
 	if (query.isSuccess && !query.forbidden && !query.data.partial)
 		for (const row of query.data.resources) {
 			const name = row.id,
 				namespace = row.namespace ?? '';
 			const target = { namespace, name, uid: row.uid ?? '', revision: row.resourceVersion ?? '' };
 			// Prefix matches can also look like chat routes until the backend is known.
-			if (row.mcpPath && backends.isLoading) {
-				loading = true;
+			if (row.mcpPath && !targets) {
+				if (backends.isLoading) loading = true;
+				else incomplete = true;
 				continue;
 			}
-			const backend =
-				backends.isSuccess && !backends.forbidden && !backends.data.partial
-					? backends.data.resources.find(b => mcpRouteId(row, b))
-					: undefined;
+			const backend = targets?.find(b => mcpRouteId(row, b));
 			if (backend && row.mcpPath) {
 				const path = row.mcpPath;
 				const parent = (
@@ -247,6 +250,10 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 			)}
 			{loading ? (
 				<StatusBanner state="loading" title="Loading routes" />
+			) : incomplete ? (
+				<StatusBanner state="warn" title="Backend inventory incomplete">
+					Routes with unverified backend types are hidden.
+				</StatusBanner>
 			) : !choices.length ? (
 				<StatusBanner state="info" title="No available routes">
 					An accessible, accepted HTTPRoute with a compatible POST path is required.
