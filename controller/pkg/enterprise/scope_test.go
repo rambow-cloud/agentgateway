@@ -1,7 +1,9 @@
 package enterprise
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 func TestScopeFailures(t *testing.T) {
@@ -26,6 +32,7 @@ func TestScopeFailures(t *testing.T) {
 	policy.SetNamespace("team-00")
 	policy.SetGeneration(1)
 	policy.Object["status"] = fields{"observedGeneration": 1, "conditions": []any{fields{"type": "Accepted", "status": "True", "observedGeneration": 1}}}
+	var empty atomic.Bool
 	var failed atomic.Value
 	failed.Store("")
 	var reads atomic.Int32
@@ -46,6 +53,10 @@ func TestScopeFailures(t *testing.T) {
 			respond(w, fields{"kind": "EnterpriseAgentgatewayRBACPolicyList", "apiVersion": "enterpriseagentgateway.solo.io/v1alpha1", "items": items})
 			return
 		}
+		if empty.Load() {
+			respond(w, fields{"kind": "HTTPRouteList", "apiVersion": "gateway.networking.k8s.io/v1", "items": []any{}})
+			return
+		}
 		respond(w, fields{"kind": "HTTPRouteList", "apiVersion": "gateway.networking.k8s.io/v1", "items": []any{fields{"kind": "HTTPRoute", "apiVersion": "gateway.networking.k8s.io/v1", "metadata": fields{"namespace": ns, "name": "orders", "uid": ns}}}})
 	}))
 	defer server.Close()
@@ -64,7 +75,15 @@ func TestScopeFailures(t *testing.T) {
 		}
 		return w
 	}
-	get("/api/runtime", 200)
+	original := get("/api/runtime", 200).Body.String()
+	if strings.Contains(original, "team-35") {
+		t.Fatal("runtime leaked namespace list")
+	}
+	id.namespaces = id.namespaces[:35]
+	if get("/api/runtime", 200).Body.String() == original {
+		t.Fatal("runtime did not invalidate inventory")
+	}
+	id.namespaces = id.namespaces[:36]
 	if reads.Load() != 0 {
 		t.Fatal("runtime enumerated policies")
 	}
@@ -76,6 +95,13 @@ func TestScopeFailures(t *testing.T) {
 		failed.Store(tc.ns)
 		start := time.Now()
 		resp := get(path, 200)
+		if tc.ns == "team-00" {
+			empty.Store(true)
+			if get(path, 200).Body.String() != resp.Body.String() {
+				t.Fatal("policy failure disclosed hidden rows")
+			}
+			empty.Store(false)
+		}
 		var data struct {
 			Resources []fields
 			Partial   bool
@@ -93,4 +119,34 @@ func TestScopeFailures(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
+}
+
+func TestWatchRecovery(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	id := &Identity{fine: true, namespaces: []string{"red", "blue"}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{managementPolicies: "EnterpriseAgentgatewayRBACPolicyList"})
+	var recovered atomic.Bool
+	client.PrependReactor("list", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if !recovered.Load() && action.GetNamespace() == "red" {
+			return true, nil, errors.New("offline")
+		}
+		return false, nil, nil
+	})
+	op := Operator{Client: client}
+	if (&Identity{fine: true, namespaces: []string{"red"}}).StartPolicyWatches(ctx, op) == nil {
+		t.Fatal("started without a readable policy namespace")
+	}
+	check(t, id.StartPolicyWatches(ctx, op))
+	watched := func(ns string) bool {
+		for _, a := range client.Actions() {
+			if a.GetVerb() == "watch" && a.GetNamespace() == ns {
+				return true
+			}
+		}
+		return false
+	}
+	eventually(t, func() bool { return watched("blue") })
+	recovered.Store(true)
+	eventually(t, func() bool { return watched("red") })
 }

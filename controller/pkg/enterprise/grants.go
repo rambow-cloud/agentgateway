@@ -158,12 +158,13 @@ func (id *Identity) StartPolicyWatches(ctx context.Context, o Operator) error {
 	if id == nil || !id.fine {
 		return nil
 	}
+	lists, _ := o.scopedLists(ctx, managementPolicies, id.namespaces, metav1.ListOptions{Limit: 1})
+	if len(lists) == 0 {
+		return errors.New("no readable policy namespace")
+	}
 	for _, ns := range id.namespaces {
 		scope := o
 		scope.Namespace = ns
-		if _, err := scope.namespaced(managementPolicies).List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
-			return err
-		}
 		go scope.watch(ctx, scope.reconcileGrants, managementPolicies)
 	}
 	return nil
@@ -227,7 +228,7 @@ func (a *API) grantsFor(ctx context.Context, s subject) (grants, error) {
 	facts := map[string][]string{"user": {s.user}, "groups": s.groups}
 	var matched grants
 	// Policies can only grant. Unreachable namespaces contribute nothing.
-	lists, partial := a.scopedLists(ctx, managementPolicies, a.Identity.namespaces)
+	lists, partial := a.scopedLists(ctx, managementPolicies, a.Identity.namespaces, metav1.ListOptions{})
 	a.partialGrants = partial
 	if len(lists) == 0 || ctx.Err() != nil {
 		return nil, errors.New("policy list unavailable")
@@ -273,11 +274,8 @@ func (a *API) managementAccess(ctx context.Context, s subject) permissionCheck {
 	}
 	// The API is copied per request. Only a resource requiring grants
 	// should issue policy reads, and all rows share one decision snapshot.
-	load := sync.OnceValue(func() grants {
-		gs, err := a.grantsFor(ctx, s)
-		a.grantError = err
-		return gs
-	})
+	load := sync.OnceValues(func() (grants, error) { return a.grantsFor(ctx, s) })
+	a.routeGrants = load
 	return func(kind, verb, name string) bool {
 		switch kind {
 		case "traffic.route":
@@ -285,7 +283,8 @@ func (a *API) managementAccess(ctx context.Context, s subject) permissionCheck {
 				return true
 			} // object checks follow before projection
 			ns, route, ok := strings.Cut(name, "/")
-			return ok && verb == "get" && load().permits(httpRoutes, "view", map[string][]string{
+			gs, err := load()
+			return err == nil && ok && verb == "get" && gs.permits(httpRoutes, "view", map[string][]string{
 				"cluster": {a.Identity.cluster}, "namespace": {ns}, "name": {route},
 			})
 		case "budgets", "roles":

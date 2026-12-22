@@ -2,7 +2,9 @@ package enterprise
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -54,9 +56,15 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 		http.Error(w, "No management access", http.StatusForbidden)
 		return
 	}
+	governance := fields{"namespace": a.Namespace, "user": user, "permissions": permissions}
+	if a.Identity != nil {
+		// Invalidate all managed queries after a change of cluster or watch scope.
+		key, _ := json.Marshal([]any{a.Identity.cluster, a.Identity.namespaces, a.Identity.fine})
+		governance["inventoryRevision"] = fmt.Sprintf("%x", sha256.Sum256(key))
+	}
 	ui := fields{
 		"gatewayMode": "managed", "configStoreMode": "readOnly",
-		"governance": fields{"namespace": a.Namespace, "user": user, "permissions": permissions},
+		"governance": governance,
 		"features": fields{
 			"telemetry": false, "costManagement": a.CostManagement,
 			"costManagementWrites": a.CostManagement && !a.DisableCostWrites,
@@ -160,8 +168,15 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 		}
 		scope = []string{namespace}
 	}
+	// Report policy failures identically for empty and hidden inventories.
+	if kind == "traffic.route" && a.routeGrants != nil {
+		if _, err := a.routeGrants(); err != nil {
+			http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	rows := []fields{}
-	lists, partial := a.scopedLists(ctx, gvr, scope)
+	lists, partial := a.scopedLists(ctx, gvr, scope, metav1.ListOptions{})
 	if len(lists) == 0 || ctx.Err() != nil {
 		http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
 		return
@@ -182,10 +197,6 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 			row["uid"] = string(obj.GetUID())
 			rows = append(rows, row)
 		}
-	}
-	if a.grantError != nil {
-		http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
-		return
 	}
 	respond(w, fields{"resources": rows, "partial": partial || (kind == "traffic.route" && a.partialGrants)})
 }

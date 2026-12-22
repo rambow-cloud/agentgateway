@@ -29,7 +29,7 @@ type API struct {
 	Identity          *Identity
 	browserSession    bool
 	partialGrants     bool
-	grantError        error
+	routeGrants       func() (grants, error)
 	Reviews           kubernetes.Interface
 	Audience          string
 	CostManagement    bool

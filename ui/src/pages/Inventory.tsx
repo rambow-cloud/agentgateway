@@ -333,7 +333,7 @@ function Resources({
 	return (
 		<Panel>
 			{warning}
-			<div className="key-toolbar">
+			<div className="key-toolbar" style={warning ? { marginTop: 12 } : undefined}>
 				<Space>
 					<strong>{title}</strong>
 					<Tag>{rows.length}</Tag>
