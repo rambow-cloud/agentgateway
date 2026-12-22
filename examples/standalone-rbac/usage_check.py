@@ -599,7 +599,7 @@ ui:
 
             write(
                 "onboard",
-                users=[dict(id=u, name=u) for u in ("bob", "carol")],
+                users=[dict(id=u, name="Team member") for u in ("bob", "carol")],
                 organization="b",
                 workspace="eng",
                 role="developer",
@@ -644,6 +644,15 @@ ui:
             # depend on looking up a live workspace, account or virtual key.
             original = csv(period, "b")
             assert b'"bob"' in original
+            write("suspendUser", id="bob")
+            eventually(lambda: w.generation() == r.generation())
+            for node in (w, r):
+                assert node.models(key) == node.models(second) == []
+                assert node.models(independent) == ["team/fast"]
+            assert original == csv(period, "b")
+            write("resumeUser", id="bob")
+            eventually(lambda: w.generation() == r.generation())
+            assert w.models(key) == r.models(second) == ["team/fast"]
             directory = request(w.admin, "/api/config/access")
             for credential in directory["keys"]:
                 if credential["scope"]["organization"] == "b":

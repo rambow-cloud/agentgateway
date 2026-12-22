@@ -1,14 +1,17 @@
 -- Both UI backends pass the verified issuer and subject separately from filters.
 -- Never expose this function directly to end users.
-CREATE OR REPLACE FUNCTION agw_directory_page(
+CREATE OR REPLACE FUNCTION agw_directory_session_page(
     store name, issuer_id text, actor text, collection text, org text,
-    item text, search text, page_size integer, start_at integer
+    item text, search text, page_size integer, start_at integer, token_iat bigint
 ) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $$
 WITH RECURSIVE active AS (
     SELECT h.document FROM agw_directory_current c
     JOIN agw_directory_history h USING (uid,revision)
     JOIN agw_directory_users u ON u.id=actor AND NOT u.suspended
     WHERE c.issuer=issuer_id AND store=current_schema()
+      AND (NOT COALESCE((h.document->'revokedThrough') ? actor,false)
+           OR token_iat BETWEEN (h.document->'revokedThrough'->>actor)::bigint + 1
+                            AND floor(extract(epoch FROM statement_timestamp()))::bigint)
 ), mine AS (
     SELECT m.organization, m.admin FROM agw_directory_members m, active WHERE m.subject=actor
       AND (org='' OR m.organization=org)
@@ -54,5 +57,14 @@ SELECT CASE WHEN EXISTS (SELECT FROM active) THEN jsonb_build_object(
     'total',(SELECT count(*) FROM matched),
     'items',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name,'organization',organization)
         || details ORDER BY lower(name),organization,id) FROM page),'[]'::jsonb)) END;
+$$;
+REVOKE EXECUTE ON FUNCTION agw_directory_session_page FROM PUBLIC;
+
+-- Readers that cannot pass a verified iat fail closed after a suspension.
+CREATE OR REPLACE FUNCTION agw_directory_page(
+    store name, issuer_id text, actor text, collection text, org text,
+    item text, search text, page_size integer, start_at integer
+) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path FROM CURRENT AS $$
+SELECT agw_directory_session_page($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL);
 $$;
 REVOKE EXECUTE ON FUNCTION agw_directory_page FROM PUBLIC;

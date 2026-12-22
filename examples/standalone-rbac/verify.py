@@ -43,6 +43,7 @@ def token(user):
                 "sub": user,
                 "aud": "ui",
                 "groups": ["other", "auditors"] if user == "auditor" else [],
+                "iat": int(time.time()),
                 "exp": int(time.time() + 1200),
             }
         )
@@ -391,6 +392,7 @@ ui:
         assert request(port, user_url, "PATCH", rename, **service)["active"]
         request(port, endpoint, status=403, **auth("scim-dev"))
         resumed = write("resumeUser", id="scim-dev")
+        time.sleep(1.05)  # Issue a new JWT after the inclusive, second-resolution cutoff.
         eventually(lambda: r.generation() == resumed["generation"])
         assert r.models(key["key"]) == ["team/fast"]
         remove = dict(Operations=[dict(op="remove", path=f'members[value eq "{uid}"]')])
@@ -759,8 +761,11 @@ ui:
         assert len({e["requestId"] for e in enrolled}) == 1
         write("suspendUser", id="joiner", user="owner", status=403)
         write("suspendUser", id="platform-admin", status=403)
-        write("suspendUser", id="joiner")
-        request(port, endpoint, status=403, **auth("joiner"))
+        old_session = auth("joiner")
+        assert len(request(port, endpoint, **old_session)["bindings"]) == 2
+        disabled = write("suspendUser", id="joiner")
+        assert write("suspendUser", id="joiner")["generation"] == disabled["generation"]
+        request(port, endpoint, status=403, **old_session)
         write("issueKey", scope=scope("joiner"), name="fail", status=403)
         eventually(lambda: r.generation() == w.generation())
         assert w.models(first) == r.models(second) == []
@@ -792,7 +797,11 @@ ui:
             **{"If-Match": str(existing["revision"])},
         )
         assert get()["generation"] == suspended
-        write("resumeUser", id="joiner")
+        resumed = write("resumeUser", id="joiner")
+        time.sleep(1.05)  # Issue a new JWT after the inclusive, second-resolution cutoff.
+        assert write("resumeUser", id="joiner")["generation"] == resumed["generation"]
+        request(port, endpoint, status=403, **old_session)
+        assert len(get("joiner")["bindings"]) == 2
         assert w.models(first) == w.models(second) == ["team/fast"]
         write("offboardUser", id="joiner", user="joiner", status=403)
         write("offboardUser", id="joiner", stale=True, status=412)
@@ -868,6 +877,7 @@ ui:
                 write("suspendUser", id="dev")
                 assert w.models("local-test-only") == w.models(issued["key"]) == []
                 write("resumeUser", id="dev")
+                time.sleep(1.05)  # Issue a new JWT after the inclusive, second-resolution cutoff.
                 assert w.models("local-test-only") == ["team/fast"]
                 write("revokeKey", id=get("dev")["keys"][0]["id"])
                 print(

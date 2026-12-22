@@ -1242,8 +1242,8 @@ function AccessEditor({
 								e.action === 'offboardUser'
 									? 'Suspend management access, remove all organization assignments and workspace roles, and permanently revoke database keys. File keys must be removed first. The identity provider account is unchanged.'
 									: e.action === 'resumeUser'
-										? 'Restore management access and any retained roles and keys. Revoked keys remain revoked.'
-										: 'Block management access and model use across organizations. Roles and keys are retained until offboarding.'
+										? 'Require a new sign-in. Only current memberships and retained keys will work. Revoked keys remain revoked.'
+										: 'Block directory sessions and scoped model access in all organizations. Memberships and keys are retained.'
 							}
 						/>
 						<p>
@@ -1254,6 +1254,17 @@ function AccessEditor({
 							organizations · {data.bindings.filter(b => b.scope.user === e.id).length} memberships
 							· {data.keys.filter(k => k.scope.user === e.id).length} database keys
 						</p>
+						{data.bindings
+							.filter(b => b.scope.user === e.id)
+							.map(b => (
+								<div key={scopeId(b.scope)}>
+									{placeLabel(b.scope.organization, b.scope.workspace)} · {roles[b.role]}
+								</div>
+							))}
+						<Typography.Paragraph type="secondary">
+							Review IdP sessions, Kubernetes permissions and externally managed credentials
+							separately. Directory changes do not revoke them.
+						</Typography.Paragraph>
 						{e.action === 'offboardUser' && (
 							<Form.Item
 								name="confirm"

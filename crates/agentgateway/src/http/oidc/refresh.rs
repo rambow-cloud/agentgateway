@@ -16,7 +16,7 @@ use super::{
 use crate::http::{Request, jwt};
 use crate::proxy::httpproxy::PolicyClient;
 
-type RefreshCacheInner = Cache<[u8; 32], Shared<BoxFuture<'static, CachedRefresh>>>;
+type RefreshCacheInner = Cache<([u8; 32], Option<i64>), Shared<BoxFuture<'static, CachedRefresh>>>;
 
 /// Coalesces concurrent refreshes of the same refresh token.
 #[derive(Clone, Debug)]
@@ -82,8 +82,11 @@ impl OidcPolicy {
 		}
 
 		let subject = browser_session.subject.clone();
-		let key =
-			crate::crypto::digest::sha256(refresh_session.refresh_token.expose_secret().as_bytes());
+		// The cached response includes a session cookie with the original login time.
+		let key = (
+			crate::crypto::digest::sha256(refresh_session.refresh_token.expose_secret().as_bytes()),
+			browser_session.login_iat,
+		);
 		let refresh = match self
 			.refresh_cache
 			.0

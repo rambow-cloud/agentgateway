@@ -2,6 +2,7 @@
 BEGIN;
 CREATE ROLE directory_reader;
 GRANT EXECUTE ON FUNCTION agw_directory_page TO directory_reader;
+GRANT EXECUTE ON FUNCTION agw_directory_session_page TO directory_reader;
 SET LOCAL ROLE directory_reader;
 DO $$
 DECLARE
@@ -31,5 +32,15 @@ UPDATE agw_config_resources SET revision=revision+1, value_json=jsonb_set(value_
 DO $$
 BEGIN
     ASSERT agw_directory_page(current_schema(),'https://idp.example','v','workspaces','','','',25,0)->>'total'='0';
+END $$;
+UPDATE agw_config_resources SET revision=revision+1,
+    value_json=jsonb_set(value_json,'{revokedThrough}','{"u":123}');
+SET LOCAL ROLE directory_reader;
+DO $$
+BEGIN
+    ASSERT agw_directory_page(current_schema(),'https://idp.example','u','members','a','','',25,0) IS NULL;
+    ASSERT agw_directory_session_page(current_schema(),'https://idp.example','u','members','a','','',25,0,123) IS NULL;
+    ASSERT agw_directory_session_page(current_schema(),'https://idp.example','u','members','a','','',25,0,9999999999) IS NULL;
+    ASSERT agw_directory_session_page(current_schema(),'https://idp.example','u','members','a','','',25,0,124)->>'total'='2';
 END $$;
 ROLLBACK;

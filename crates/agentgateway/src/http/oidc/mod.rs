@@ -136,6 +136,7 @@ pub struct Authenticated;
 /// Capabilities of the validated browser session attached to this request.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedSession {
+	pub login_iat: Option<i64>,
 	pub can_logout: bool,
 }
 
@@ -313,6 +314,7 @@ impl OidcPolicy {
 		if let Some(cookie) = crate::http::read_request_cookie(req, &self.session.cookie_name) {
 			match self.session.decode_browser_session_for_refresh(&cookie) {
 				Ok(browser_session) => {
+					let login_iat = browser_session.login_iat;
 					if browser_session.policy_id != self.policy_id {
 						debug!("oidc browser session rejected due to policy mismatch");
 					} else if !browser_session.is_expired()
@@ -337,6 +339,7 @@ impl OidcPolicy {
 							);
 						}
 						req.extensions_mut().insert(AuthenticatedSession {
+							login_iat,
 							can_logout: self.logout.is_some(),
 						});
 						req.extensions_mut().insert(claims);
@@ -362,6 +365,7 @@ impl OidcPolicy {
 									)?));
 								}
 								req.extensions_mut().insert(AuthenticatedSession {
+									login_iat,
 									can_logout: self.logout.is_some(),
 								});
 								req.extensions_mut().insert(claims);

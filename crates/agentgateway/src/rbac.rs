@@ -150,6 +150,9 @@ pub(crate) struct Directory {
 	// Separate from editable profile data: renaming a person cannot re-enable access.
 	#[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
 	pub suspended: std::collections::BTreeSet<String>,
+	// Keep revocation even if the user is subsequently deleted and recreated.
+	#[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+	pub revoked_through: std::collections::BTreeMap<String, i64>,
 	pub bindings: Vec<Binding>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub groups: Vec<Group>,

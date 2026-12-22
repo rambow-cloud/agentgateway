@@ -1003,7 +1003,10 @@ pub(super) mod tests {
 		req.extensions_mut().insert(crate::ui::AdminListener);
 		req
 			.extensions_mut()
-			.insert(crate::http::oidc::AuthenticatedSession { can_logout: true });
+			.insert(crate::http::oidc::AuthenticatedSession {
+				login_iat: None,
+				can_logout: true,
+			});
 		req
 			.headers_mut()
 			.insert("x-user", "spoofed".parse().unwrap());
