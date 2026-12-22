@@ -49,6 +49,7 @@ func TestEnterpriseContracts(t *testing.T) {
 	}
 	for _, tc := range []struct{ file, valid, invalid string }{
 		{"budget", "unit: Day", "unit: Day\n      alignment: Calendar"},
+		{"parameters", "enabled: true", "enabled: invalid"},
 		{"role", "group: [platform]", "group: []"},
 		{"policy", "entBudgetEnforcement: {}", "entBudgetEnforcement: {onNoMatchingBudget: Deny}"},
 		{"rbac", "accessLevel: view", "accessLevel: write"},
