@@ -13,10 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"github.com/stretchr/testify/require"
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -106,12 +108,14 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	if db == "" {
 		t.Fatal("use an empty disposable PostgreSQL database")
 	}
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		if r.Method == http.MethodGet && r.URL.Path == "/probe" {
 			_, _ = io.WriteString(w, "origin ready")
 			return
 		}
+		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"chatcmpl-test","object":"chat.completion","created":1,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":90,"completion_tokens":20,"total_tokens":110}}`)
 	}))
@@ -147,8 +151,17 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		check(t, protojson.Unmarshal([]byte(js), r))
 		resources = append(resources, encode(name, "1", r))
 	}
-	var charges = make(chan string, 16)
-	if checkBudget {
+	charges := make(chan string, 16)
+	misses := make(chan string, 16)
+	// Legacy virtual keys also check 429, but only native policies emit
+	// entry telemetry and expose a Kubernetes budget status.
+	var native, missing *api.Policy
+	for _, p := range before {
+		if p.GetTraffic().GetBudgetEnforcement() != nil {
+			native = p
+		}
+	}
+	if native != nil {
 		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			data, err := io.ReadAll(r.Body)
 			var logs logspb.ExportLogsServiceRequest
@@ -161,12 +174,19 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 				for _, scope := range resource.ScopeLogs {
 					for _, record := range scope.LogRecords {
 						for _, attr := range record.Attributes {
-							if attr.Key == "agw.ai.budgets.charges" {
-								select {
-								case charges <- attr.Value.GetStringValue():
-								default:
-									t.Error("unexpected extra charge")
-								}
+							var destination chan string
+							switch attr.Key {
+							case "agw.ai.budgets.no_match_action":
+								destination = misses
+							case "agw.ai.budgets.charges":
+								destination = charges
+							default:
+								continue
+							}
+							select {
+							case destination <- attr.Value.GetStringValue():
+							default:
+								t.Errorf("unexpected extra %s", attr.Key)
 							}
 						}
 					}
@@ -220,7 +240,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 			t.Log(s[:min(len(s), 3000)] + s[max(0, len(s)-960):])
 		}
 	}()
-	post := func(token string) int {
+	send := func(token string) (int, []byte) {
 		select {
 		case err := <-ads.errors:
 			t.Fatal(err)
@@ -232,11 +252,16 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		req.Header.Set("Authorization", "Bearer "+token)
 		result, err := http.DefaultClient.Do(req)
 		if err != nil {
-			return 0
+			return 0, nil
 		}
 		defer result.Body.Close()
-		_, _ = io.Copy(io.Discard, result.Body)
-		return result.StatusCode
+		body, err := io.ReadAll(result.Body)
+		check(t, err)
+		return result.StatusCode, body
+	}
+	post := func(token string) int {
+		code, _ := send(token)
+		return code
 	}
 	acked := func(version string) {
 		t.Helper()
@@ -287,6 +312,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	for _, p := range before {
 		other := proto.Clone(p).(*api.Policy)
 		if auth := other.GetTraffic().GetApiKeyAuth(); auth != nil {
+			missing = other
 			auth.ApiKeys[0].Metadata, err = structpb.NewStruct(map[string]any{"role": "developer"})
 			check(t, err)
 		}
@@ -307,6 +333,8 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		if code := post("test-virtual-key"); code != 429 {
 			t.Fatalf("budget: HTTP %d", code)
 		}
+	}
+	if native != nil {
 		rows := budgetStatus("")
 		if len(rows) != 1 || value(rows[0], "name") != "team-b/team-budgets/team" || value(rows[0], "usage", "used") != "110" || value(rows[0], "usage", "remaining") != "0" {
 			t.Fatalf("incorrect native usage: %v", rows)
@@ -332,10 +360,19 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		}
 		t.Logf("observed 110/100 tokens on admin listener in [%v, %v)", start, end)
 	}
-	ads.updates <- policies(after, "4")
-	acked("4")
+	version := 3
+	install := func(list []*api.Policy) {
+		version++
+		ads.updates <- policies(list, fmt.Sprint(version))
+		acked(fmt.Sprint(version))
+	}
+	if native != nil {
+		require.NotNil(t, missing)
+		assertAdmission(t, native, missing, after, install, func() (int, []byte) { return send("test-virtual-key") }, &calls, misses)
+	}
+	install(after)
 	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
-	if checkBudget && len(budgetStatus("")) != 0 {
+	if native != nil && len(budgetStatus("")) != 0 {
 		t.Fatal("withdrawn budget still visible on admin listener")
 	}
 	t.Log("live proxy: HTTP 401, 403, 200, then denied after revocation")
@@ -352,4 +389,64 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		t.Fatal("extra OTLP charge after denial")
 	}
 	t.Logf("ADS stopped for %s: 5 origin probes succeeded, 5 revoked calls denied", time.Since(started))
+}
+
+// Use the same translated snapshots and authenticated request for all cases.
+// Only the key metadata and admission settings change. The provider counts
+// actual requests so a local 403 cannot hide accidental upstream traffic.
+func assertAdmission(t *testing.T, budget, missing *api.Policy, empty []*api.Policy, install func([]*api.Policy), send func() (int, []byte), calls *atomic.Int32, misses <-chan string) {
+	t.Helper()
+	expectMiss := func(action string) {
+		t.Helper()
+		select {
+		case got := <-misses:
+			require.Equal(t, action, got)
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing OTLP no-match action")
+		}
+	}
+	attempt := func(list []*api.Policy, errorCode, action string) {
+		t.Helper()
+		install(list)
+		count := calls.Load()
+		status, body := send()
+		if errorCode == "" {
+			require.Equal(t, 200, status)
+			require.Equal(t, count+1, calls.Load())
+		} else {
+			require.Equal(t, 403, status)
+			var data fields
+			check(t, json.Unmarshal(body, &data))
+			require.Equal(t, errorCode, value(data, "error", "code"))
+			require.Equal(t, "permission_error", value(data, "error", "type"))
+			require.Equal(t, count, calls.Load())
+		}
+		if action != "" {
+			expectMiss(action)
+		}
+		t.Logf("admission: HTTP %d code=%s no_match_action=%s", status, errorCode, action)
+	}
+	// First drain the no-match rejection of the earlier substituted credential.
+	expectMiss("BLOCK")
+	policy := proto.Clone(budget).(*api.Policy)
+	spec := policy.GetTraffic().GetBudgetEnforcement()
+	require.Len(t, spec.Entries, 1)
+	team := spec.Entries[0]
+	global := proto.Clone(team).(*api.BudgetEnforcement_Entry)
+	global.Subject = nil
+	global.Name = "team-b/team-budgets/global"
+	spec.Entries = append(spec.Entries, global)
+	team.BlockUnresolved = true
+	changed := []*api.Policy{missing, policy}
+	attempt(changed, "unresolved_budget_subject", "")
+	team.Subject["model"] = "other"
+	spec.Entries = spec.Entries[:1]
+	attempt(changed, "no_matching_budget", "BLOCK")
+	delete(team.Subject, "model")
+	team.BlockUnresolved = false
+	attempt(changed, "no_matching_budget", "BLOCK")
+	spec.Entries = nil
+	spec.BlockUnmatched = false
+	attempt(changed, "", "ALLOW")
+	attempt(empty, "no_matching_budget", "BLOCK")
 }

@@ -2584,6 +2584,22 @@ async fn detect_budget_checks_require_parsed_inference() {
 			true,
 		),
 		("/v1/custom", "application/json", "{}", false),
+		("/v1/models", "application/json", "{}", false),
+		("/v1/realtime", "application/json", "{}", false),
+		("/v1/files", "application/octet-stream", "opaque", false),
+		("/v1/files/file-1/content", "application/json", "{}", false),
+		(
+			"/v1/batches",
+			"application/json",
+			r#"{"input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#,
+			false,
+		),
+		(
+			"/v1/batches/batch-1/cancel",
+			"application/json",
+			"{}",
+			false,
+		),
 	] {
 		let req = ::http::Request::builder()
 			.uri(path)
