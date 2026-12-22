@@ -133,6 +133,7 @@ type Plan struct {
 	Objects []common.KubeObject
 	// The controller creates independent credentials for each class.
 	Identity, Password string
+	RedisAuth          []corev1.SecretKeySelector
 }
 
 // Keep normal class names recognizable. Long names and dotted names need
@@ -207,14 +208,20 @@ func (t *Templates) Render(class *unstructured.Unstructured, params *unstructure
 			obj := base.DeepCopyObject().(common.KubeObject)
 			obj.SetName(obj.GetName() + "-" + id)
 			obj.SetOwnerReferences([]metav1.OwnerReference{*owner})
-			obj.SetLabels(map[string]string{ClassLabel: id, ManagedLabel: "true"})
+			obj.SetLabels(map[string]string{"app": base.GetName(), ClassLabel: id, ManagedLabel: "true"})
 			switch res := obj.(type) {
 			case *corev1.Service:
 				res.Spec.Selector[ClassLabel] = id
+				res.Spec.Selector["app"] = res.Name
 			case *network.NetworkPolicy:
 				res.Spec.PodSelector.MatchLabels[ClassLabel] = id
+				res.Spec.PodSelector.MatchLabels["app"] = res.Name
+				res.Spec.Ingress[0].From[0].PodSelector.MatchLabels["app"] = "rate-limiter-" + id
 				res.Spec.Ingress[0].From[0].PodSelector.MatchLabels[ClassLabel] = id
 			case *appsv1.Deployment:
+				// Manual services select app=<base>. Never join those pools during cutover.
+				res.Spec.Selector.MatchLabels["app"] = res.Name
+				res.Spec.Template.Labels["app"] = res.Name
 				res.Spec.Selector.MatchLabels[ClassLabel] = id
 				res.Spec.Template.Labels[ClassLabel] = id
 				pod := &res.Spec.Template.Spec
@@ -283,6 +290,7 @@ func (p *Plan) redis(container *corev1.Container, id string, cfg selection) erro
 		if len(validation.IsDNS1123Subdomain(auth.SecretName)) != 0 {
 			return errors.New("invalid Redis Secret name")
 		}
+		p.RedisAuth = nil
 		for _, item := range []struct{ name, key string }{{"REDIS_PASSWORD", cmp.Or(auth.PasswordKey, "password")}, {"REDIS_USER", auth.UsernameKey}} {
 			if item.key == "" {
 				continue
@@ -290,9 +298,9 @@ func (p *Plan) redis(container *corev1.Container, id string, cfg selection) erro
 			if len(validation.IsConfigMapKey(item.key)) != 0 {
 				return errors.New("invalid Redis credential key")
 			}
-			env = append(env, corev1.EnvVar{Name: item.name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: auth.SecretName}, Key: item.key,
-			}}})
+			ref := corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: auth.SecretName}, Key: item.key}
+			p.RedisAuth = append(p.RedisAuth, ref)
+			env = append(env, corev1.EnvVar{Name: item.name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &ref}})
 		}
 	}
 	container.Env = env

@@ -30,6 +30,13 @@ class RLS(unittest.TestCase):
                     for kind in ("Budget", "Policy", "Parameters")), [])
         apis.extend(["--api-versions", "ratelimit.solo.io/v1alpha1/RateLimitConfig"])
         docs = render(CHART, *apis)
+        controller = next(d for d in docs if d["kind"] == "Deployment")
+        auto = env(controller["spec"]["template"]["spec"]["containers"][0])
+        self.assertIn("AGW_CLASS_RLS_PORT", auto)
+        self.assertNotIn("AGW_RLS_PORT", auto)
+        local = next(d for d in docs if d["kind"] == "Role" and d["metadata"]["name"].endswith("-local"))
+        self.assertEqual(next(r["verbs"] for r in local["rules"] if r["resources"] == ["networkpolicies"]),
+                         ["get", "create", "patch", "delete"])
         config = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-budget-extensions"))
         self.assertEqual(set(config["data"]), {"cache.yaml", "limiter.yaml"})
         manual = render(CHART, *apis, *LOCAL)

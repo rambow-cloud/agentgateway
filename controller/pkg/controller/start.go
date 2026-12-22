@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"strings"
 
 	"istio.io/istio/pkg/kube/krt"
@@ -21,6 +22,7 @@ import (
 	agwplugins "github.com/agentgateway/agentgateway/controller/pkg/agentgateway/plugins"
 	"github.com/agentgateway/agentgateway/controller/pkg/agentgateway/remotehttp"
 	"github.com/agentgateway/agentgateway/controller/pkg/apiclient"
+	"github.com/agentgateway/agentgateway/controller/pkg/budgets/extensions"
 	"github.com/agentgateway/agentgateway/controller/pkg/common"
 	"github.com/agentgateway/agentgateway/controller/pkg/deployer"
 	"github.com/agentgateway/agentgateway/controller/pkg/enterprise"
@@ -152,6 +154,17 @@ func NewControllerBuilder(ctx context.Context, cfg StartConfig) (*ControllerBuil
 		}
 		if filter := cfg.Client.ObjectFilter(); filter != nil {
 			status.Filter = filter.Filter
+		}
+		if settings.ClassRlsPort != 0 {
+			templates, err := extensions.Load(os.DirFS("/etc/budget-extensions"), status.Namespace)
+			if err != nil {
+				return nil, err
+			}
+			if err := cfg.Manager.Add(enterprise.ExtensionController{
+				Operator: status.Operator, ControllerName: status.ControllerName, Filter: status.Filter, Templates: templates,
+			}); err != nil {
+				return nil, err
+			}
 		}
 		if err := cfg.Manager.Add(status); err != nil {
 			return nil, err
