@@ -525,3 +525,21 @@ kubectl -n agw-system create secret generic agw-budget-postgres --from-file=url=
 xDS 代理在启动时尝试连接 PostgreSQL 并加载已有用量。配置格式错误会阻止启动。连接或初始化失败时，日志会报告故障，代理使用从零开始的本地计数，并在每次失败后等待 5 秒再重试。数据库恢复时，代理将持久化用量与当前窗口内尚未写入的增量相加。运行期间断库则保留上次同步的用量，继续在本地扣减。详见[官方预算行为](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/#enforcement-details)。
 
 初始化和单次同步的整体超时各为 12 秒。正常情况下每个副本每 5 秒同步一次。请求完成后才计费，并发请求、流式响应、同步延迟和断库都可能导致超额。以 50 个 Token 的额度为例，两副本在同步前各完成两个 32 Token 请求，合计可达 128。断库期间没有跨副本的严格上限。代理在提交同一批增量时同步记录批次，收到提交确认前会用原批次号重试。确认前的增量保存在内存中，进程退出时尚未提交的部分会丢失。恢复前避免滚动重启。旧窗口已经结束的增量不会计入新窗口。
+
+### 连接器个人授权查询与撤销
+
+适用于已部署[官方 Identity Service](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/identity-service/setup/) 和外部 OIDC 的集群。此 UI 适配器不部署 Identity Service。先参考[资源校验](contracts/README.md#校验可选的-identity-service-资源)和[上游连接器配置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/configure/)，再把下面的值合并进现有 UI values。
+
+```yaml
+ui:
+  features:
+    connectors: true
+  controller:
+    namespace: agentgateway-system
+    serviceName: enterprise-agentgateway
+```
+
+- 默认关闭。namespace 默认使用 UI release 所在空间，serviceName 填控制器 Service 名，后端追加 `-identity`。启用前必须按[官方 NetworkPolicy](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/identity-service/setup/#network-policy)限制集群内明文 HTTP 7778 只允许受信代理和 UI Pod 访问。按实际标签调整策略并验证隔离，跨节点传输使用加密网络。禁止向公网开放该端口，避免上游凭据暴露。
+- 确保 Identity Service 的 `trust.issuers` 接受 UI 的发行方和访问令牌受众。连接器 Bearer 请求由 Identity Service 按其独立信任配置验证。不要将连接器专用受众加入管理 API 的白名单。浏览器登录仍校验 UI 受众，配置 IdP 使前端访问令牌同时包含 UI 和连接器受众。开启此功能后，UI 单副本进程在有界会话缓存中额外保留已验证的用户访问令牌，仅在会话有效时用于向 Identity Service 发起查询。注销会移除缓存条目，过期条目在下次访问或被淘汰时释放。关闭时不会缓存此令牌。
+- 按[个人授权 API](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/#revoke)使用本人短时 Bearer 令牌。访问 `GET /api/connectors/v1/me` 核对主体，`GET /api/connectors/v1/targets` 查看目标，`GET /api/connectors/v1/grants` 取得本人记录，`GET /api/connectors/v1/status?audience=...` 中 audience 使用 URL 编码。确认 ID 和目标后用 Bearer 调用 `DELETE /api/connectors/v1/grants/<id>`，预期返回 204。仅凭浏览器会话不能撤销。刷新后重查，新会话访问上游可能受最多五分钟的代理缓存影响。不要记录 Authorization、Cookie、授权码或带凭据的请求。
+- 此处仅接入上述五种请求。上游 OAuth 发起、回调和管理端批量操作未在本节开放。身份服务不可用时查询失败，不能根据错误响应推断已授权。
