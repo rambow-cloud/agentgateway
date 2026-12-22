@@ -59,7 +59,7 @@ func checkDegrade(t *testing.T, auto bool, first, second string) {
 		}
 		budget.Entries = append(budget.Entries, entry)
 	}
-	policy := &api.Policy{Key: "auto", Kind: &api.Policy_Traffic{Traffic: &api.TrafficPolicySpec{Kind: &api.TrafficPolicySpec_BudgetEnforcement{BudgetEnforcement: budget}}}}
+	policy := &api.Policy{Key: "budget-auto", Kind: &api.Policy_Traffic{Traffic: &api.TrafficPolicySpec{Kind: &api.TrafficPolicySpec_BudgetEnforcement{BudgetEnforcement: budget}}}}
 	runProxy(t, []*api.Policy{auth, policy}, nil, false, func(post func(string) int, _ *atomic.Int32, _, _ func([]*api.Policy)) {
 		for _, expected := range []string{first, second} {
 			require.Equal(t, http.StatusOK, post("test-virtual-key"))
