@@ -34,6 +34,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/rivo/tview v0.42.0
 	github.com/shopspring/decimal v1.6.0
 	github.com/soheilhy/cmux v0.1.5
