@@ -129,6 +129,7 @@ def build(root, cache):
     standalone = charts[CHART + "-standalone"]
     cases = {
         "kubernetes": render(charts[CHART], *external),
+        "kubernetes-autoauth": render(charts[CHART], *external, "--set", "ui.enabled=true"),
         "kubernetes-rls": render(charts[CHART], *external, "-f", str(HERE / "rls.yaml")),
         "kubernetes-oidc": render(charts[CHART], *external, "-f", str(HERE / "oidc.yaml"),
                                   "-f", str(HERE / "postgres.yaml"), "--set", "ui.features.costManagement=true"),

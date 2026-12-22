@@ -141,11 +141,16 @@ func (p *testIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func testIdentity(t *testing.T) (*testIssuer, *Identity) {
 	t.Helper()
+	return testIdentityWithClaim(t, "preferred_username")
+}
+
+func testIdentityWithClaim(t *testing.T, claim string) (*testIssuer, *Identity) {
+	t.Helper()
 	p := &testIssuer{user: "alice"}
 	p.rotate(t)
 	p.Server = httptest.NewTLSServer(p)
 	t.Cleanup(p.Close)
-	for k, v := range map[string]string{"KAGENT_ENTERPRISE_UI_OIDC_ISSUER": p.URL, "KAGENT_ENTERPRISE_UI_OIDC_CLIENT_ID": "backend", "KAGENT_ENTERPRISE_UI_OIDC_UI_CLIENT_ID": "browser", "KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE": "api", "MANAGEMENT_RBAC_USER_CLAIM": "preferred_username", "MANAGEMENT_RBAC_GROUPS_CLAIM": "Groups", "MANAGEMENT_RBAC_MODE": "coarse", "RBAC_CONFIG_MAP_NAME": "roles", "ADDITIONAL_OIDC_SCOPES": "groups"} {
+	for k, v := range map[string]string{"KAGENT_ENTERPRISE_UI_OIDC_ISSUER": p.URL, "KAGENT_ENTERPRISE_UI_OIDC_CLIENT_ID": "backend", "KAGENT_ENTERPRISE_UI_OIDC_UI_CLIENT_ID": "browser", "KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE": "api", "MANAGEMENT_RBAC_USER_CLAIM": claim, "MANAGEMENT_RBAC_GROUPS_CLAIM": "Groups", "MANAGEMENT_RBAC_MODE": "coarse", "RBAC_CONFIG_MAP_NAME": "roles", "ADDITIONAL_OIDC_SCOPES": "groups"} {
 		t.Setenv(k, v)
 	}
 	cfg, _ := json.Marshal(roleMapping{RoleMapper: groupMapper, RoleMappings: map[string]string{"readers": "global.Reader", "writers": "global.Writer", "admins": "global.Admin"}})
@@ -162,6 +167,19 @@ func testIdentity(t *testing.T) (*testIssuer, *Identity) {
 		t.Fatal(err)
 	}
 	return p, id
+}
+
+func TestSubjectClaim(t *testing.T) {
+	p, id := testIdentityWithClaim(t, "sub")
+	for _, name := range []string{"alice", "admin", ""} {
+		token, err := id.accessToken(t.Context(), p.sign(fields{"preferred_username": name}))
+		check(t, err)
+		s, err := id.subjectFor(token)
+		check(t, err)
+		if s.user != "subject" || s.actor.sub != s.user || !slices.Equal(s.roles, []string{"global.Reader"}) {
+			t.Fatal(s)
+		}
+	}
 }
 
 func TestBearer(t *testing.T) {
