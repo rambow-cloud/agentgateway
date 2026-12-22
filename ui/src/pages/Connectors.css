@@ -27,7 +27,14 @@
 	margin: 0;
 	color: var(--muted);
 }
+.connector-detail dt {
+	font-weight: 600;
+}
 .connector-detail code {
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	padding: 0 4px;
+	color: var(--text);
 	font-size: 12px;
 }
 .connectors .ant-table {
@@ -35,7 +42,8 @@
 	border-radius: 14px;
 	overflow: hidden;
 }
-.connectors .ant-table-thead > tr > th {
+.connectors.ant-table-wrapper .ant-table-thead > tr > th {
+	font-size: 12px;
 	text-transform: none;
 	letter-spacing: normal;
 	font-weight: 500;
@@ -45,6 +53,7 @@
 	padding-block: 10px;
 }
 .connectors .ant-tag {
+	font-size: 12px;
 	border-radius: 20px;
 }
 .connectors .connector-action:disabled {

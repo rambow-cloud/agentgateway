@@ -9,6 +9,8 @@ async function run() {
 	try {
 		const page = await browser.newPage({
 			viewport: { width: 1440, height: 900 },
+			locale: "en-US",
+			timezoneId: "UTC",
 		});
 		await page.addInitScript(() => localStorage.setItem("theme", "dark"));
 		const errors = [];
@@ -107,6 +109,8 @@ async function run() {
 		await expect(page.getByText("Present, expiry unknown")).toBeVisible();
 		await expect(page.getByText("Grant lifetime")).toBeVisible();
 		await expect(page.locator("body")).not.toContainText("never-display-this");
+		await expect(page.getByText("Connected. GitHub didn't say when it ends.")).toBeVisible();
+		await expect(page.getByText(/Provider gave no expiry/)).toContainText("(idle timeout)");
 		await snap("authorized");
 		await page.route(grants, (route) =>
 			route.fulfill({
@@ -152,6 +156,9 @@ async function run() {
 		await page.reload();
 		await expect(page.getByText("No connectors yet")).toBeVisible();
 		await snap("empty");
+		await page.unroute(targets);
+		await page.unroute(grants);
+		await virtualMcp(page, url, targets, grants, snap);
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();
@@ -161,3 +168,40 @@ run().catch((e) => {
 	console.error(e);
 	process.exitCode = 1;
 });
+
+// Fixed UTC clock and separate grants for the two targets in the virtual MCP guide.
+async function virtualMcp(page, url, targets, grants, snap) {
+	await page.clock.setFixedTime(new Date("2026-11-13T13:41:20Z"));
+	const rows = ["everything", "fetcher"].map((section, i) => ({
+		audience: "solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/ai-platform/team-tools/" + section,
+		connector: { displayName: i ? "Website fetcher" : "Everything" },
+		target: { namespace: "ai-platform", name: "team-tools", kind: "EnterpriseAgentgatewayBackend", section },
+		grant: { status: "authorized" },
+	}));
+	const until = "2026-11-14T13:41:00Z";
+	const data = rows.map(({ audience, target }) => ({
+		audience, target, status: "authorized", last_used_at: "2026-11-13T13:41:00Z",
+		expiry: {
+			reauthorize_by: until,
+			grant: { expires_at: "2026-12-13T13:41:00Z", idle_deadline: "2026-11-18T13:41:00Z" },
+			access_token: { expires_at: "2026-11-13T13:46:00Z" },
+			refresh_token: { present: true, expires_at: until },
+		},
+	}));
+	await page.route(targets, (r) => r.fulfill({ json: rows }));
+	await page.route(grants, (r) => r.fulfill({ json: data }));
+	await page.goto(url);
+	await expect(page.getByText("less than a minute ago")).toHaveCount(2);
+	await expect(page.getByText("Authorized until Nov 14, 2026", { exact: true })).toHaveCount(2);
+	await snap("vmcp");
+	for (const row of rows)
+		await page.getByRole("button", { name: "Expand " + row.connector.displayName }).click();
+	await expect(page.getByText("Connected until Nov 14.")).toHaveCount(2);
+	await expect(page.getByText(/1:41 PM, refresh token expiry/)).toHaveCount(2);
+	await snap("vmcp-detail");
+	data[1].expiry.reauthorize_by = "2026-11-13T13:40:00Z";
+	await page.reload();
+	await expect(page.getByRole("row", { name: /Website fetcher/ })).toContainText("Expired");
+	await expect(page.getByRole("row", { name: /Everything/ })).toContainText("Authorized until Nov 14");
+	await snap("vmcp-expired");
+}
