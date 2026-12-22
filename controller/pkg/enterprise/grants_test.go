@@ -1,6 +1,7 @@
 package enterprise
 
 import (
+	"bufio"
 	"context"
 	"net/http/httptest"
 	"os"
@@ -166,6 +167,7 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	if visible(ctx, "team-a", caller) {
 		t.Fatal("cluster constraint")
 	}
+	var browser *exec.Cmd
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
 		issuer, id := testIdentity(t)
 		id.fine, id.policyNamespace, id.cluster = true, op.Namespace, "mgmt-cluster"
@@ -173,13 +175,16 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 		obj := &object{Object: fields{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": fields{"name": "private", "namespace": "team-a"}, "spec": fields{}}}
 		_, err = client.Resource(inventory["traffic.route"]).Namespace("team-a").Create(ctx, obj, metav1.CreateOptions{})
 		check(t, err)
-		var origins []string
-		for _, group := range []string{"team-a", "team-b"} {
-			token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{group, "admins"}})
-			origins = append(origins, bearerUI(t, api, token))
-		}
-		if out, err := exec.CommandContext(ctx, "node", append([]string{"route-access.cjs"}, origins...)...).CombinedOutput(); err != nil {
-			t.Fatalf("%v: %s", err, out)
+		token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"team-a", "admins"}})
+		browser = exec.CommandContext(ctx, "node", "route-access.cjs", bearerUI(t, api, token))
+		browser.Stderr = os.Stderr
+		ready, err := browser.StdoutPipe()
+		check(t, err)
+		check(t, browser.Start())
+		// Wait for the browser to render the authorized row before revoking it.
+		line, err := bufio.NewReader(ready).ReadString('\n')
+		if err != nil || line != "revoke\n" {
+			t.Fatalf("browser failed before revocation: %v", browser.Wait())
 		}
 	}
 	grants[0].(fields)["accessLevel"] = "manage"
@@ -188,6 +193,9 @@ func TestPolicyStatusAndRevocation(t *testing.T) {
 	check(t, err)
 	check(t, op.reconcileGrants(ctx))
 	current("team-a-routes", metav1.ConditionFalse)
+	if browser != nil {
+		check(t, browser.Wait())
+	}
 	check(t, policies.Delete(ctx, "finops", metav1.DeleteOptions{}))
 	gs, err = api.grantsFor(ctx, caller)
 	check(t, err)

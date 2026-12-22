@@ -10,14 +10,15 @@ async function run() {
 		const page = await browser.newPage({
 			viewport: { width: 1360, height: 1000 },
 		});
-		for (const [i, origin] of process.argv.slice(2).entries()) {
-			await page.goto(origin + "/ui/inventory/routes");
+		for (const i of [0, 1]) {
+			if (!i) await page.goto(process.argv[2] + "/ui/inventory/routes");
+			else console.log("revoke");
 			await expect(page.getByRole("heading", { name: "Routes" })).toBeVisible();
 			await expect(
 				i
 					? page.getByRole("img", { name: "No data" })
 					: page.getByText("orders", { exact: true }),
-			).toBeVisible();
+			).toBeVisible({ timeout: 15000 });
 			await expect(page.getByText("private", { exact: true })).toHaveCount(0);
 			await expect(page.getByText("orders", { exact: true })).toHaveCount(
 				i ? 0 : 1,
