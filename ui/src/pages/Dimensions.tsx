@@ -80,7 +80,13 @@ function References({ removed }: { removed: string[] }) {
 	return (
 		<StatusBanner
 			state="warn"
-			title={refs.length ? 'Referenced by visible budgets' : 'No visible budget references'}
+			title={
+				budgets.data.partial
+					? 'Budget reference check incomplete'
+					: refs.length
+						? 'Referenced by visible budgets'
+						: 'No visible budget references'
+			}
 		>
 			{refs.length > 0 && (
 				<ul>
