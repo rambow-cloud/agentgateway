@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS agw_directory_profiles (
     directory_revision bigint NOT NULL,
     confirmed_by text NOT NULL DEFAULT session_user,
     confirmed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (directory_uid, issuer, subject),
+    PRIMARY KEY (issuer, subject),
     UNIQUE (issuer, external_id),
     FOREIGN KEY (directory_uid, directory_revision) REFERENCES agw_directory_history
 );
@@ -43,27 +43,29 @@ BEGIN
         RAISE EXCEPTION 'No existing directory user with this issuer and subject';
     END IF;
     SELECT * INTO prior FROM agw_directory_profiles
-        WHERE (directory_uid,issuer,subject)=(directory.uid,directory.issuer,person.id);
+        WHERE (issuer,subject)=(directory.issuer,person.id);
     IF prior.external_id<>identity_data->>'externalId' OR EXISTS (
         SELECT FROM agw_directory_profiles
         WHERE issuer=directory.issuer AND external_id=identity_data->>'externalId'
-          AND (directory_uid,subject)<>(directory.uid,person.id)
+          AND subject<>person.id
     ) THEN
         RAISE EXCEPTION 'External identity conflict';
     END IF;
 
     preview := jsonb_build_object('directory',directory.uid,'revision',directory.revision,
         'name',person.name,'suspended',person.suspended,'proposed',identity_data,
-        'previous',CASE WHEN prior.version IS NOT NULL THEN jsonb_build_object(
+        'rebindFrom',CASE WHEN prior.directory_uid<>directory.uid THEN
+            jsonb_build_object('directory',prior.directory_uid,'version',prior.version) END,
+        'previous',CASE WHEN prior.directory_uid=directory.uid THEN jsonb_build_object(
             'version',prior.version,'userName',prior.username,'email',prior.email) END);
     IF confirmed IS NULL THEN RETURN preview; END IF;
     IF confirmed<>preview THEN RAISE EXCEPTION 'Stale profile preview'; END IF;
-    IF (prior.username,prior.email) IS DISTINCT FROM (identity_data->>'userName',identity_data->>'email') THEN
+    IF prior.directory_uid<>directory.uid OR (prior.username,prior.email) IS DISTINCT FROM (identity_data->>'userName',identity_data->>'email') THEN
         INSERT INTO agw_directory_profiles
             (directory_uid,issuer,subject,external_id,username,email,directory_revision)
         VALUES (directory.uid,directory.issuer,person.id,identity_data->>'externalId',
                 identity_data->>'userName',identity_data->>'email',directory.revision)
-        ON CONFLICT (directory_uid,issuer,subject) DO UPDATE SET
+        ON CONFLICT (issuer,subject) DO UPDATE SET directory_uid=excluded.directory_uid,
             username=excluded.username, email=excluded.email, version=prior.version+1,
             directory_revision=excluded.directory_revision, confirmed_by=session_user, confirmed_at=clock_timestamp();
     END IF;

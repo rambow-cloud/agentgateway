@@ -86,7 +86,7 @@ SELECT agw_directory_profile(current_schema(), :'profile'::jsonb) AS preview \gs
 SELECT jsonb_pretty(:'preview'::jsonb);
 ```
 
-对照目录实例、版本、停用标志、原资料和新资料。邮箱可选，省略会清除已有邮箱。保持自动提交，人工核对无误后在同一会话单独确认。
+对照目录实例、版本、停用标志、原资料和新资料。邮箱可选，省略会清除已有邮箱。重建目录后，若显示 `rebindFrom`，需另外核实旧目录实例和该身份的连续性。旧确认失效，原 externalId 不可更换，旧邮箱不会自动沿用。保持自动提交，人工核对无误后在同一会话单独确认。
 
 ```sql
 SELECT agw_directory_profile(current_schema(), :'profile'::jsonb, :'preview'::jsonb);

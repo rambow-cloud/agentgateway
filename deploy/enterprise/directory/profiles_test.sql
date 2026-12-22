@@ -54,4 +54,29 @@ BEGIN
     ASSERT (SELECT suspended FROM agw_directory_users WHERE id='v');
     ASSERT (SELECT count(*)=1 FROM agw_directory_history);
 END $$;
+-- Recreate the directory. Keep both directions of the binding immutable, but
+-- require a fresh operator confirmation before any profile can move to this UID.
+DO $$
+DECLARE
+    profile jsonb := '{"issuer":"https://idp.example","subject":"u","externalId":"123","userName":"renamed"}';
+    preview jsonb := agw_directory_profile(current_schema(),profile);
+    new_uid uuid := gen_random_uuid();
+BEGIN
+    UPDATE agw_config_resources SET uid=new_uid;
+    BEGIN
+        PERFORM agw_directory_profile(current_schema(), profile || '{"externalId":"different"}');
+        ASSERT false, 'external identity reassigned';
+    EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='External identity conflict';
+    END;
+    BEGIN
+        PERFORM agw_directory_profile(current_schema(), profile, preview);
+        ASSERT false, 'old confirmation accepted';
+    EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='Stale profile preview';
+    END;
+    preview := agw_directory_profile(current_schema(),profile);
+    ASSERT preview->>'previous' IS NULL AND preview#>>'{rebindFrom,version}'='2';
+    ASSERT NOT EXISTS (SELECT FROM agw_directory_profiles WHERE directory_uid=new_uid);
+    PERFORM agw_directory_profile(current_schema(),profile,preview);
+    ASSERT (SELECT version=3 AND email IS NULL FROM agw_directory_profiles WHERE directory_uid=new_uid);
+END $$;
 ROLLBACK;
