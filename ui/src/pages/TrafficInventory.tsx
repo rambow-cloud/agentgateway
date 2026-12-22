@@ -4,8 +4,9 @@ import { ArrowLeft } from 'lucide-react';
 
 import type { ConfigResource } from '@/api/configResourcesApi';
 import { Panel } from '@/components/Primitives';
-import type { LocalAttachedRoute } from '@/gateway-config';
+import type { LocalAttachedRoute, LocalGateway } from '@/gateway-config';
 import { useConfigResourcesByKind } from '@/hooks';
+import { localGateways, localListeners } from '@/trafficInventory';
 
 type Conditions = Partial<
 	Record<
@@ -35,7 +36,7 @@ type Traffic = {
 	listeners?: {
 		name: string;
 		hostname?: string;
-		port: number;
+		port?: number;
 		protocol: string;
 		conditions?: Conditions;
 	}[];
@@ -68,6 +69,7 @@ function state(row: ConfigResource, v: Traffic) {
 		return c?.Programmed === 'True' && c.Accepted === 'True' ? 'Active' : 'Pending';
 	}
 	const parents = v.parents ?? [];
+	if (!parents.length) return 'Unknown';
 	const accepted = parents.filter(p => p.conditions?.Accepted === 'True');
 	if (accepted.some(p => p.conditions?.ResolvedRefs === 'False')) return 'Unresolved';
 	if (accepted.some(p => p.conditions?.ResolvedRefs !== 'True')) return 'Pending';
@@ -109,7 +111,7 @@ function attached(route: ConfigResource, gateway: ConfigResource) {
 				p.namespace === gateway.namespace &&
 				p.name === gateway.id
 		);
-	return [v.gateways ?? 'default'].flat().some(g => g.split('/')[0] === gateway.id);
+	return localGateways(v.gateways).some(g => g.split('/')[0] === gateway.id);
 }
 
 function label(t: Target, ns?: string) {
@@ -124,7 +126,7 @@ export function trafficSummary(row: ConfigResource, routes: ConfigResource[]) {
 	const names = Array.from(
 		new Set(all.flatMap(r => r.destinations.map(t => label(t, row.namespace))))
 	);
-	const gateways = [v.gateways ?? []].flat();
+	const gateways = row.source === 'managed' ? [v.gateways ?? []].flat() : localGateways(v.gateways);
 	return {
 		status: state(row, v),
 		matches: all.flatMap(r => r.matches).join(', '),
@@ -184,8 +186,10 @@ function relatedRows(
 
 export function TrafficDetails({ row, back }: { row: ConfigResource; back: () => void }) {
 	const gateway = row.kind === 'traffic.gateway';
-	const related = useConfigResourcesByKind(gateway ? 'traffic.route' : 'traffic.gateway');
-	const backends = useConfigResourcesByKind('llm.provider', { enabled: !gateway });
+	const related = useConfigResourcesByKind(gateway ? 'traffic.route' : 'traffic.gateway', {
+		watch: true
+	});
+	const backends = useConfigResourcesByKind('llm.provider', { enabled: !gateway, watch: true });
 	const v = row.value as Traffic;
 	const peers = (related.data?.resources ?? []).filter(peer =>
 		gateway ? attached(peer, row) : attached(row, peer)
@@ -203,19 +207,10 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 					t.group === r.apiVersion?.split('/')[0]
 			)
 	);
-	const listeners =
-		v.listeners ??
-		(v.port
-			? [
-					{
-						name: 'default',
-						protocol: v.protocol || 'HTTP',
-						port: v.port,
-						hostname: v.bindAddress,
-						conditions: undefined
-					}
-				]
-			: []);
+	const listeners: Traffic['listeners'] =
+		row.source === 'managed'
+			? (v.listeners ?? [])
+			: localListeners(row.id, row.value as LocalGateway);
 	const linkTab = gateway ? 'routes' : 'gateways';
 	const links = {
 		key: linkTab,

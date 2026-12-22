@@ -96,6 +96,7 @@ async function run() {
 				await by("tab", "Listeners").click();
 				if (folder === "kubernetes")
 					await expect(row("public")).toContainText("8081");
+				else await expect(row("ingress")).toContainText("17410");
 				await snap(folder + "/listeners");
 				await click("Back to list");
 			}
@@ -119,6 +120,22 @@ async function run() {
 					await by("tab", "Destinations").click();
 					await expect(by("link", "chat-provider")).toBeVisible();
 					await expect(by("link", "fallback")).toHaveCount(0);
+					await by("tab", "Gateways").click();
+					const gatewayURL = "**/api/config/resources/traffic.gateway";
+					await page.route(gatewayURL, (route) =>
+						route.fulfill({ json: { resources: [] } }),
+					);
+					await page.evaluate(() =>
+						window.dispatchEvent(new Event("visibilitychange")),
+					);
+					await expect(by("link", "ingress")).toHaveCount(0, {
+						timeout: 13000,
+					});
+					await page.unroute(gatewayURL);
+					await page.evaluate(() =>
+						window.dispatchEvent(new Event("visibilitychange")),
+					);
+					await expect(by("link", "ingress")).toBeVisible({ timeout: 13000 });
 				}
 				await click("Back to list");
 				await expect(by("button", "chat")).toBeVisible();

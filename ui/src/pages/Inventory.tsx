@@ -44,7 +44,7 @@ export const collections = [
 type Collection = (typeof collections)[number];
 
 function InventoryCount({ item }: { item: Collection }) {
-	const query = useConfigResourcesByKind(item.kind);
+	const query = useConfigResourcesByKind(item.kind, { watch: true });
 	const Icon = item.icon;
 	return (
 		<Link to="/inventory/$collection" params={{ collection: item.key }} className="inventory-count">
@@ -241,7 +241,7 @@ function Resources({
 	preview?: boolean;
 	state?: InventoryState;
 }) {
-	const query = useConfigResourcesByKind(kind);
+	const query = useConfigResourcesByKind(kind, { watch: true });
 	const traffic = kind === 'traffic.gateway' || kind === 'traffic.route';
 	const routes = useConfigResourcesByKind('traffic.route', { enabled: kind === 'traffic.gateway' });
 	const related = routes.forbidden || routes.error ? [] : (routes.data?.resources ?? []);
