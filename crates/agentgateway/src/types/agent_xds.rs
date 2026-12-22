@@ -515,6 +515,26 @@ fn route_backend_reference_from_proto(
 	})
 }
 
+fn role_policy_set(
+	mut rules: authorization::PolicySet,
+	roles: Option<&proto::agent::TrafficRoleBindings>,
+	diagnostics: &mut Diagnostics,
+) -> authorization::PolicySet {
+	if let Some(roles) = roles {
+		match crate::roles::Bindings::compile(roles.clone()) {
+			Ok(compiled) => rules.set_traffic_roles(compiled),
+			Err(err) => {
+				diagnostics.add_warning(format!("invalid traffic roles: {err}"));
+				// A missing role can turn a Deny into a permit. Do not keep
+				// stale grants or evaluate rules against an invalid snapshot.
+				let deny = Arc::new(cel::Expression::new_strict("true").expect("constant CEL"));
+				return authorization::PolicySet::new(vec![], vec![deny], vec![]);
+			},
+		}
+	}
+	rules
+}
+
 fn mcp_authorization_from_proto(
 	rbac: &proto::agent::backend_policy_spec::McpAuthorization,
 	diagnostics: &mut Diagnostics,
@@ -547,7 +567,11 @@ fn mcp_authorization_from_proto(
 		));
 	}
 
-	let policy_set = authorization::PolicySet::new(allow_exprs, deny_exprs, require_exprs);
+	let policy_set = role_policy_set(
+		authorization::PolicySet::new(allow_exprs, deny_exprs, require_exprs),
+		rbac.role_bindings.as_ref(),
+		diagnostics,
+	);
 	McpAuthorization::new(authorization::RuleSet::new(policy_set))
 }
 
@@ -2576,7 +2600,11 @@ fn authorization_from_proto(
 	}
 
 	// Create PolicySet using the same pattern as in de_policies function
-	let policy_set = authorization::PolicySet::new(allow_exprs, deny_exprs, require_exprs);
+	let policy_set = role_policy_set(
+		authorization::PolicySet::new(allow_exprs, deny_exprs, require_exprs),
+		rbac.role_bindings.as_ref(),
+		diagnostics,
+	);
 	Authorization(Arc::new(authorization::RuleSet::new(policy_set)))
 }
 
@@ -4909,6 +4937,123 @@ mod tests {
 	use crate::types::proto::agent::backend_policy_spec::Ai;
 
 	#[test]
+	fn traffic_roles_are_scoped_to_the_policy_snapshot() {
+		use crate::http::{Body, jwt};
+		use crate::mcp::{MCPInfo, ResourceId, ResourceType};
+		use proto::agent::traffic_role_bindings::{Binding, Subject, Values};
+		use proto::agent::{
+			TrafficRoleBindings, backend_policy_spec::McpAuthorization, traffic_policy_spec::Rbac,
+		};
+
+		let subject = |user: &str, groups: &[&str]| Subject {
+			dimensions: [
+				(
+					"user".into(),
+					Values {
+						values: vec![user.into()],
+					},
+				),
+				(
+					"group".into(),
+					Values {
+						values: groups.iter().map(|g| g.to_string()).collect(),
+					},
+				),
+			]
+			.into(),
+		};
+		let roles = TrafficRoleBindings {
+			expressions: [
+				("user".into(), "jwt.sub".into()),
+				("group".into(), "jwt.groups".into()),
+			]
+			.into(),
+			bindings: vec![
+				Binding {
+					roles: vec!["staff".into()],
+					subjects: vec![
+						subject("alice", &["finance", "audit"]),
+						subject("bob", &["team-*"]),
+					],
+				},
+				Binding {
+					roles: vec!["tools".into(), "staff".into()],
+					subjects: vec![subject("*", &["operations"])],
+				},
+			],
+		};
+		let mut diagnostics = Diagnostics::default();
+		let mut spec = Rbac {
+			allow: vec!["ent.has_role('staff')".into()],
+			role_bindings: Some(roles.clone()),
+			..Default::default()
+		};
+		let http = authorization_from_proto(&spec, &mut diagnostics);
+		let mcp = mcp_authorization_from_proto(
+			&McpAuthorization {
+				allow: vec!["ent.has_role('tools') && mcp.tool.name == 'echo'".into()],
+				role_bindings: Some(roles),
+				..Default::default()
+			},
+			&mut diagnostics,
+		)
+		.into_inner();
+		spec.role_bindings.as_mut().unwrap().bindings.clear();
+		let revoked = authorization_from_proto(&spec, &mut diagnostics);
+		assert!(diagnostics.is_empty());
+		let tool = MCPInfo::from(&ResourceType::Tool(ResourceId::new(
+			"server".into(),
+			"echo".into(),
+		)));
+		for (user, groups, staff, tools) in [
+			("alice", json!(["other", "finance"]), true, false),
+			("alice", json!("audit"), true, false),
+			("alice", json!("Finance"), false, false),
+			("alice", json!("team-*"), false, false),
+			("bob", json!("finance"), false, false),
+			("bob", json!("team-a"), false, false),
+			("bob", json!("team-*"), true, false),
+			("eve", json!("operations"), true, true),
+			("", json!("operations"), false, false),
+			("alice", json!(null), false, false),
+		] {
+			let mut req = ::http::Request::new(Body::empty());
+			req.extensions_mut().insert(jwt::Claims {
+				inner: serde_json::from_value(json!({"sub":user,"groups":groups})).unwrap(),
+				jwt: Default::default(),
+			});
+			let request = cel::snapshot_request(&mut req, true);
+			let exec = cel::Executor::new_request_snapshot(Some(&request));
+			assert_eq!(http.0.allows(&exec), staff, "{user} {groups}");
+			assert!(!revoked.0.allows(&exec));
+			assert_eq!(
+				mcp.allows(&cel::Executor::new_mcp(Some(&request), &tool)),
+				tools
+			);
+		}
+	}
+
+	#[test]
+	fn invalid_traffic_roles_fail_closed_for_deny() {
+		use proto::agent::traffic_role_bindings::{Binding, Subject};
+		let bad = proto::agent::traffic_policy_spec::Rbac {
+			deny: vec!["ent.has_role('blocked')".into()],
+			role_bindings: Some(proto::agent::TrafficRoleBindings {
+				bindings: vec![Binding {
+					roles: vec!["blocked".into()],
+					subjects: vec![Subject::default()],
+				}],
+				..Default::default()
+			}),
+			..Default::default()
+		};
+		let mut diagnostics = Diagnostics::default();
+		let rule = authorization_from_proto(&bad, &mut diagnostics);
+		assert!(!diagnostics.is_empty());
+		assert!(rule.0.denies(&cel::Executor::new_empty()));
+	}
+
+	#[test]
 	fn mcp_guardrails_expression_from_proto() {
 		use proto::agent::backend_policy_spec::McpGuardrails as ProtoGuardrails;
 		use proto::agent::backend_policy_spec::mcp_guardrails::expression::Action;
@@ -6653,8 +6798,7 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgltxBTVDLg7C6vE1T
 			}),
 			authorization: Some(proto::agent::traffic_policy_spec::Rbac {
 				allow: vec!["request.headers['x-model-access'] == 'allowed'".to_string()],
-				deny: vec![],
-				require: vec![],
+				..Default::default()
 			}),
 		};
 

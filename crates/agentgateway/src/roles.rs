@@ -1,6 +1,6 @@
-//! File-owned data plane role bindings. A policy retains the bindings of its
+//! Data plane role bindings. A policy retains the bindings of its
 //! validated snapshot, including while a replacement is being prepared.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ::cel::{FunctionContext, ResolveResult, Value, objects::ListValue};
@@ -9,6 +9,10 @@ use serde::Deserialize;
 
 use crate::cel::{Attributes, Executor, Expression};
 use crate::rbac::valid;
+use crate::types::proto::agent::{
+	TrafficRoleBindings,
+	traffic_role_bindings::{Binding, Subject, Values},
+};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +41,7 @@ struct Settings {
 #[derive(Debug, Default)]
 pub(crate) struct Bindings {
 	attributes: BTreeMap<String, Expression>,
-	grants: Vec<RoleBinding>,
+	grants: Vec<Binding>,
 }
 
 tokio::task_local! {
@@ -111,23 +115,60 @@ impl Bindings {
 				.group
 				.unwrap_or_else(|| crate::config::DEFAULT_UI_GROUP_ATTRIBUTE.into()),
 		);
+		let bindings = file
+			.role_bindings
+			.into_iter()
+			.map(|binding| {
+				let subjects = binding
+					.subjects
+					.into_iter()
+					.map(|subject| {
+						let mut dimensions = std::collections::HashMap::new();
+						for (id, value) in subject {
+							ensure!(valid(&value), "invalid value for {id}");
+							dimensions.insert(
+								id,
+								Values {
+									values: vec![value],
+								},
+							);
+						}
+						Ok(Subject { dimensions })
+					})
+					.collect::<anyhow::Result<_>>()?;
+				Ok(Binding {
+					roles: binding.roles,
+					subjects,
+				})
+			})
+			.collect::<anyhow::Result<_>>()?;
+		Self::compile(TrafficRoleBindings {
+			expressions: fields.into_iter().collect(),
+			bindings,
+		})
+	}
+
+	pub(crate) fn compile(snapshot: TrafficRoleBindings) -> anyhow::Result<Self> {
 		let mut attributes = BTreeMap::new();
-		for (index, b) in file.role_bindings.iter().enumerate() {
+		for (index, b) in snapshot.bindings.iter().enumerate() {
 			ensure!(
 				!b.roles.is_empty() && b.roles.iter().all(|r| valid(r)) && !b.subjects.is_empty(),
 				"roleBindings[{index}]: expected roles and subjects"
 			);
 			for subject in &b.subjects {
-				ensure!(!subject.is_empty(), "roleBindings[{index}]: empty subject");
-				for (name, value) in subject {
+				ensure!(
+					!subject.dimensions.is_empty(),
+					"roleBindings[{index}]: empty subject"
+				);
+				for (name, values) in &subject.dimensions {
 					ensure!(
-						valid(value),
-						"roleBindings[{index}]: invalid value for {name}"
+						!values.values.is_empty() && values.values.iter().all(|v| !v.is_empty()),
+						"roleBindings[{index}]: missing values for {name}"
 					);
 					if attributes.contains_key(name) {
 						continue;
 					}
-					let source = fields.get(name).with_context(|| {
+					let source = snapshot.expressions.get(name).with_context(|| {
 						format!("roleBindings[{index}]: subject references unknown standard attribute {name:?}")
 					})?;
 					let expression = Expression::new_strict(source)?;
@@ -152,7 +193,7 @@ impl Bindings {
 		}
 		Ok(Self {
 			attributes,
-			grants: file.role_bindings,
+			grants: snapshot.bindings,
 		})
 	}
 
@@ -173,13 +214,18 @@ impl Bindings {
 			.iter()
 			.filter(|b| {
 				b.subjects.iter().any(|s| {
-					s.iter()
-						.all(|(name, want)| values.get(name).is_some_and(|v| matches_value(v, want)))
+					s.dimensions.iter().all(|(name, want)| {
+						values
+							.get(name)
+							.is_some_and(|value| want.values.iter().any(|w| matches_value(value, w)))
+					})
 				})
 			})
-			.flat_map(|b| b.roles.iter().map(|r| Value::from(r.as_str())))
-			.collect();
-		Value::List(ListValue::PartiallyOwned(roles))
+			.flat_map(|b| b.roles.iter().map(String::as_str))
+			.collect::<BTreeSet<_>>();
+		Value::List(ListValue::PartiallyOwned(
+			roles.into_iter().map(Value::from).collect(),
+		))
 	}
 }
 

@@ -141,6 +141,10 @@ enum RuleTypeSerde {
 }
 
 impl PolicySet {
+	pub(crate) fn set_traffic_roles(&mut self, bindings: crate::roles::Bindings) {
+		self.bindings = Some(Arc::new(bindings));
+	}
+
 	fn evaluate(&self, exec: &Executor, expr: &cel::Expression) -> bool {
 		exec.eval_authorization(expr, self.bindings.as_deref())
 	}
