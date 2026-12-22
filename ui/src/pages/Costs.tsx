@@ -13,6 +13,7 @@ import {
 import { BudgetTable } from '@/components/BudgetTable';
 import { catalogProviderKeys } from '@/components/CatalogModelSelector';
 import { ConfigDiffSaveActions, ConfigSaveButton } from '@/components/ConfigDiffDrawer';
+import { CostCurrency, CurrencyContext } from '@/components/CostCurrency';
 import { FreeformCombobox } from '@/components/FreeformCombobox';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import {
@@ -30,6 +31,7 @@ import { ProviderIcon } from '@/components/ProviderIcon';
 import { providerDisplayName, providerReferenceName } from '@/config';
 import { contentKeys } from '@/contentKeys';
 import { configuredCostSources, refreshBaseCostsAndConfigure } from '@/costs';
+import type { Quote } from '@/currency';
 import {
 	takeHybridFileWriteOverride,
 	useConfigResourcesByKind,
@@ -161,6 +163,7 @@ function reachablePrices(rows: Price[], models: LlmModel[], providers: LlmProvid
 
 export function CostsPage() {
 	const ui = useRuntimeInfo().data?.ui;
+	const [quote, setQuote] = useState<Quote>();
 	const [tab, setTab] = useState(window.location.hash ? 'catalog' : 'budgets');
 	const permissions = ui?.governance?.permissions;
 	const items = [];
@@ -176,24 +179,26 @@ export function CostsPage() {
 				children: <GovernancePanel kind="budgets" />
 			});
 	}
+	const active = items.find(item => item.key === tab)?.key ?? items[0]?.key;
+	const currencies = ui?.gatewayMode === 'managed' && active === 'budgets';
 	return (
-		<div className="page-stack">
-			<PageHeader title="Cost Management" />
-			{items.length ? (
-				<Tabs
-					destroyOnHidden
-					items={items}
-					activeKey={items.some(item => item.key === tab) ? tab : items[0].key}
-					onChange={setTab}
+		<CurrencyContext.Provider value={currencies ? quote : undefined}>
+			<div className="page-stack">
+				<PageHeader
+					title="Cost Management"
+					actions={currencies && <CostCurrency select={setQuote} />}
 				/>
-			) : (
-				ui && (
-					<StatusBanner state="info" title="Access unavailable">
-						This feature is disabled or your account lacks permission.
-					</StatusBanner>
-				)
-			)}
-		</div>
+				{items.length ? (
+					<Tabs destroyOnHidden items={items} activeKey={active} onChange={setTab} />
+				) : (
+					ui && (
+						<StatusBanner state="info" title="Access unavailable">
+							This feature is disabled or your account lacks permission.
+						</StatusBanner>
+					)
+				)}
+			</div>
+		</CurrencyContext.Provider>
 	);
 }
 function CostsEditor() {

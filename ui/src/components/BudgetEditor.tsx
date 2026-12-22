@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Drawer, Input, Modal, Radio, Select } from 'antd';
 import { ChevronDown, Info, Plus, Trash2, Wallet } from 'lucide-react';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 
 import { ApiError } from '@/api/base';
 import { type BudgetNamespaces, getBudgetNamespaces, writeBudget } from '@/api/budgetsApi';
@@ -16,7 +16,9 @@ import {
 	validateDraft
 } from '@/budgetDraft';
 import { type BudgetRow, budgetLimit, budgetPeriod } from '@/budgetRows';
+import { CurrencyContext, DisplayLimit } from '@/components/CostCurrency';
 import { StatusBanner } from '@/components/Primitives';
+import { fromDollars, toDollars } from '@/currency';
 import { invalidateConfigViews } from '@/hooks';
 
 import '@/components/BudgetEditor.css';
@@ -137,6 +139,13 @@ function EntryFields({
 	change: (next: Partial<DraftEntry>) => void;
 }) {
 	const { window, limit, onBudgetExceeded } = entry;
+	const currency = useContext(CurrencyContext);
+	const quote = managed && limit.unit === 'USD' ? currency : undefined;
+	const amount = quote
+		? entry.conversion?.quote === quote
+			? entry.conversion.input
+			: fromDollars(limit.amount, quote)
+		: limit.amount;
 	const unit = (
 		<label htmlFor="budget-limit-unit">
 			{managed ? 'Unit' : 'Limit unit'}
@@ -145,7 +154,9 @@ function EntryFields({
 				aria-label="Limit unit"
 				value={limit.unit}
 				options={['USD', 'Tokens'].map(value => ({ value }))}
-				onChange={unit => change({ limit: { ...limit, unit } })}
+				onChange={unit =>
+					change({ limit: { amount: currency ? '' : limit.amount, unit }, conversion: undefined })
+				}
 			/>
 		</label>
 	);
@@ -179,15 +190,28 @@ function EntryFields({
 				{!managed && unit}
 				<label htmlFor="budget-limit-amount">
 					{managed
-						? `Amount (${limit.unit === 'Tokens' ? 'tokens' : 'USD'}) (required)`
+						? `Amount (${limit.unit === 'Tokens' ? 'tokens' : (quote?.code ?? 'USD')}) (required)`
 						: 'Limit amount'}
 					<Input
 						id="budget-limit-amount"
 						aria-label="Limit amount"
 						inputMode="decimal"
-						value={limit.amount}
-						onChange={e => change({ limit: { ...limit, amount: e.target.value } })}
+						value={amount}
+						onChange={e => {
+							const input = e.target.value;
+							change({
+								limit: { ...limit, amount: quote ? toDollars(input, quote) : input },
+								conversion: quote ? { quote, input } : undefined
+							});
+						}}
 					/>
+					{quote && amount && (
+						<p>
+							{!limit.amount || limit.amount === '0'
+								? 'Enter an amount that rounds to at least $1.'
+								: `Saves as ${budgetLimit(entry)} USD`}
+						</p>
+					)}
 				</label>
 				{managed ? (
 					<>
@@ -558,7 +582,7 @@ export function BudgetEditor({
 										<strong>{entry.name || `Entry ${i + 1}`}</strong>
 										<small>
 											{entry.onBudgetExceeded} ·{' '}
-											{entry.limit.amount ? budgetLimit(entry) : 'No limit set'} ·{' '}
+											{entry.limit.amount ? <DisplayLimit entry={entry} /> : 'No limit set'} ·{' '}
 											{budgetPeriod(entry)}
 										</small>
 									</span>

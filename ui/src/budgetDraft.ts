@@ -1,8 +1,9 @@
 import type { BudgetEntry, BudgetRow } from '@/budgetRows';
-
+import type { Quote } from '@/currency';
 export type DraftEntry = Omit<BudgetEntry, 'subject'> & {
 	pairs: [string, string][];
 	preserveEmptySubject?: boolean;
+	conversion?: { quote: Quote; input: string };
 };
 export type Draft = { name: string; namespace: string; items: DraftEntry[] };
 export type Problem = { message: string; index?: number };
@@ -128,14 +129,16 @@ function literal(amount: string) {
 }
 
 export function budgetBody(draft: Draft, managed: boolean, create: boolean) {
-	const budgets = draft.items.map(({ pairs, preserveEmptySubject, ...entry }) => {
-		if (!validAmount(entry.limit, managed)) throw new Error('Invalid amount');
-		return {
-			...entry,
-			...(pairs.length || preserveEmptySubject ? { subject: Object.fromEntries(pairs) } : {}),
-			limit: { ...entry.limit, amount: literal(entry.limit.amount) }
-		};
-	});
+	const budgets = draft.items.map(
+		({ pairs, preserveEmptySubject, conversion: _conversion, ...entry }) => {
+			if (!validAmount(entry.limit, managed)) throw new Error('Invalid amount');
+			return {
+				...entry,
+				...(pairs.length || preserveEmptySubject ? { subject: Object.fromEntries(pairs) } : {}),
+				limit: { ...entry.limit, amount: literal(entry.limit.amount) }
+			};
+		}
+	);
 	const value = managed ? { budgets } : budgets[0];
 	return JSON.stringify(!managed && create ? { resources: [{ value }] } : { value });
 }

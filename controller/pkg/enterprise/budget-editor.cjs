@@ -43,6 +43,56 @@ async function test(browser, mode, url) {
 		await expect(
 			page.getByRole("textbox", { name: "Search budgets" }),
 		).toBeVisible();
+		if (mode === "currency") {
+			const today = new Date().toISOString().slice(0, 10);
+			let offline = false;
+			await page.route("**/api/costs/reference-rates", (route) =>
+				route.fulfill(
+					offline
+						? { status: 503, body: "offline" }
+						: { json: { date: today, rates: { USD: "1.25", EUR: "1" } } },
+				),
+			);
+			await choose("Display currency", "EUR");
+			await button("Create Budget").click();
+			await input("Budget Name").fill("shared-eur");
+			await input("Entry Name").fill("shared-eur");
+			await input("Limit amount").fill("0.01");
+			await button("Create Budget").click();
+			await expect(page.getByText(/at least \$1/)).toBeVisible();
+			await snap("below-minimum");
+			await input("Limit amount").fill("10");
+			await expect(page.getByText("Saves as $13.00 USD")).toBeVisible();
+			await snap("preview");
+			await button("Create Budget").click();
+			await expect(row("shared-eur")).toContainText("EUR 10.40");
+			await button("Edit shared-eur").click();
+			await expect(input("Limit amount")).toHaveValue("10.40");
+			await snap("reopened");
+			await choose("Display currency", "USD");
+			await expect(input("Limit amount")).toHaveValue("13");
+			await button("Save changes").click();
+			await expect(row("shared-eur")).toContainText("$13.00");
+			const api = await page.request.get(
+				new URL("/api/config/resources/llm.budget", url).href,
+			);
+			const stored = (await api.json()).resources.find(
+				(r) => r.id === "shared-eur",
+			);
+			expect(stored.value.budgets[0].limit).toEqual({
+				amount: 13,
+				unit: "USD",
+			});
+			await choose("Display currency", "EUR");
+			offline = true;
+			await page
+				.getByRole("combobox", { name: "Display currency" })
+				.press("ArrowDown");
+			await expect(page.getByText("Rates unavailable. Use USD.")).toBeVisible();
+			await expect(row("shared-eur")).toContainText("$13.00");
+			await snap("offline");
+			return;
+		}
 		if (mode === "finops") {
 			await button("Create Budget").click();
 			await input("Budget Name").fill("scoped");
@@ -131,6 +181,14 @@ async function test(browser, mode, url) {
 			await input("Subject value").fill("finance");
 		} else {
 			await snap("daily");
+			await expect(
+				page.getByRole("combobox", { name: "Display currency" }),
+			).toHaveCount(0);
+			await choose("Limit unit", "USD");
+			await input("Limit amount").fill("0.123456789");
+			await snap("exact-usd");
+			await choose("Limit unit", "Tokens");
+			await input("Limit amount").fill("100");
 			await button("View diff").click();
 			await expect(page.getByText("Proposed")).toBeVisible();
 			await snap("preview");
@@ -229,6 +287,7 @@ async function run() {
 		if (process.env.AGW_STANDALONE_URL)
 			await test(browser, "standalone", process.env.AGW_STANDALONE_URL);
 		await test(browser, "kubernetes", process.argv[2] + "/ui/");
+		await test(browser, "currency", process.argv[2] + "/ui/");
 		await test(browser, "restricted", process.argv[3] + "/ui/");
 		await test(browser, "finops", process.argv[4] + "/ui/");
 	} finally {
