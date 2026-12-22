@@ -1,6 +1,7 @@
 package enterprise
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,18 +32,24 @@ func TestScopedDirectory(t *testing.T) {
 	token := issuer.sign(fields{"sub": "u", "preferred_username": "u"})
 	get("kind=members", token, 404)
 	dsn := os.Getenv("AGW_TEST_DIRECTORY_URL")
-	db, err := OpenDirectory("postgres://localhost/unused?sslmode=disable")
+	// TCP succeeds but the peer never answers the PostgreSQL startup packet.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	require.NoError(t, db.Close())
+	defer listener.Close()
+	db, err := OpenDirectory(t.Context(), "postgres://"+listener.Addr().String()+"/unused?sslmode=disable")
+	require.NoError(t, err)
 	api.Directory = db
+	start := time.Now()
 	get("kind=members", token, 503)
+	require.Less(t, time.Since(start), 6*time.Second)
+	db.Close()
 	for _, query := range []string{"kind=members&limit=0", "kind=members&offset=-1", "kind=members&actor=u", "kind=members&kind=organizations", "kind=unknown"} {
 		get(query, token, 400)
 	}
 	if dsn == "" {
 		return
 	}
-	db, err = OpenDirectory(dsn)
+	db, err = OpenDirectory(t.Context(), dsn)
 	require.NoError(t, err)
 	defer db.Close()
 	api.Directory = db

@@ -1081,7 +1081,13 @@ pub(super) async fn directory(
 			"Invalid directory filter".into(),
 		));
 	}
-	let result = sqlx::query_scalar::<_, Option<Value>>(
+	let unavailable = || {
+		ErrorResponse::Status(
+			StatusCode::SERVICE_UNAVAILABLE,
+			"Directory unavailable".into(),
+		)
+	};
+	let fetch = sqlx::query_scalar::<_, Option<Value>>(
 		"SELECT agw_directory_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8)",
 	)
 	.bind(&cfg.issuer)
@@ -1092,19 +1098,18 @@ pub(super) async fn directory(
 	.bind(query.q)
 	.bind(limit)
 	.bind(query.offset)
-	.fetch_one(&pool)
-	.await
-	.map_err(|e| {
-		if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("42883") {
-			disabled()
-		} else {
-			ErrorResponse::Status(
-				StatusCode::SERVICE_UNAVAILABLE,
-				"Directory unavailable".into(),
-			)
-		}
-	})?
-	.ok_or_else(denied)?;
+	.fetch_one(&pool);
+	let result = tokio::time::timeout(Duration::from_secs(10), fetch)
+		.await
+		.map_err(|_| unavailable())?
+		.map_err(|e| {
+			if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("42883") {
+				disabled()
+			} else {
+				unavailable()
+			}
+		})?
+		.ok_or_else(denied)?;
 	Ok(([("cache-control", "no-store")], Json(result)))
 }
 

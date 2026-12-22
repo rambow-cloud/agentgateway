@@ -2,15 +2,16 @@ package enterprise
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Directory access uses the verified OIDC identity, independent of the
@@ -59,10 +60,12 @@ func (a API) directory(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var page []byte
-	err = a.Directory.QueryRowContext(ctx,
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err = a.Directory.QueryRow(ctx,
 		"SELECT agw_directory_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8)",
 		a.actor.issuer, a.actor.sub, kind, q.Get("organization"), q.Get("id"), q.Get("q"), limit, offset).Scan(&page)
-	var pg *pq.Error
+	var pg *pgconn.PgError
 	switch {
 	case errors.As(err, &pg) && pg.SQLState() == "42883":
 		http.Error(w, "Directory disabled", http.StatusNotFound)
@@ -75,12 +78,14 @@ func (a API) directory(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 }
 
-func OpenDirectory(dsn string) (*sql.DB, error) {
-	connector, err := pq.NewConnector(dsn)
+func OpenDirectory(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, errors.New("invalid directory connection settings")
 	}
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(5)
-	return db, nil
+	if cfg.ConnConfig.ConnectTimeout <= 0 || cfg.ConnConfig.ConnectTimeout > 3*time.Second {
+		cfg.ConnConfig.ConnectTimeout = 3 * time.Second
+	}
+	cfg.MaxConns = 5
+	return pgxpool.NewWithConfig(ctx, cfg)
 }

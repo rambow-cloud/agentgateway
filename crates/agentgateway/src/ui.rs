@@ -2229,6 +2229,7 @@ policies:
 		})
 		.await
 		.unwrap();
+		let pool = store.pool();
 		let router = router(
 			app.state,
 			app.model_catalog,
@@ -2269,6 +2270,24 @@ policies:
 		assert_eq!(
 			send("u", "kind=workspaces&limit=0").await.unwrap().status(),
 			StatusCode::BAD_REQUEST
+		);
+		let crate::database::DatabasePool::Postgres(pool) = pool else {
+			unreachable!()
+		};
+		let mut lock = pool.begin().await.unwrap();
+		sqlx::query("LOCK TABLE agw_directory_members IN ACCESS EXCLUSIVE MODE")
+			.execute(&mut *lock)
+			.await
+			.unwrap();
+		let blocked = tokio::time::timeout(Duration::from_secs(13), send("u", "kind=members"))
+			.await
+			.unwrap()
+			.unwrap();
+		assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+		lock.rollback().await.unwrap();
+		assert_eq!(
+			send("u", "kind=members").await.unwrap().status(),
+			StatusCode::OK
 		);
 	}
 

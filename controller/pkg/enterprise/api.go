@@ -2,7 +2,6 @@ package enterprise
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	authn "k8s.io/api/authentication/v1"
 	authz "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,7 +28,7 @@ var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "poli
 type API struct {
 	Operator
 	Identity            *Identity
-	Directory           *sql.DB
+	Directory           *pgxpool.Pool
 	actor               directoryActor
 	browserSession      bool
 	partialGrants       bool
