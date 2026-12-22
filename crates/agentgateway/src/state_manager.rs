@@ -770,26 +770,35 @@ frontendPolicies:
 			"{}\ngateways:\n  test:\n    port: {port}\n    bindAddress: 127.0.0.1\nroutes:\n- name: test\n  gateways: test\n  backends: [{{host: example.org:443}}]\n",
 			local_config("blocked")
 		);
-		fs_err::tokio::write(&path, blocked).await.unwrap();
-		let result = local_client.reload_config(PreviousState::default()).await;
-		assert!(
-			result
-				.err()
-				.unwrap()
-				.to_string()
-				.contains("failed to start bind listener")
-		);
-		let applied = config.config_reload_status.state.read().unwrap();
+		let retry = LocalClient {
+			cfg: ConfigSource::Static(blocked.into()),
+			..local_client
+		};
 		let expected = hex::encode(crate::crypto::digest::sha256(br#"{"user":"\"third\""}"#));
-		assert_eq!(
-			applied
+		let applied = || {
+			config
+				.config_reload_status
+				.state
+				.read()
+				.unwrap()
 				.config
 				.as_ref()
 				.unwrap()
 				.standard_attributes_revision
-				.as_ref(),
-			Some(&expected)
-		);
+				.clone()
+				.unwrap()
+		};
+		for _ in 0..2 {
+			let err = retry
+				.reload_config(PreviousState::default())
+				.await
+				.unwrap_err();
+			assert!(
+				err.to_string().contains("failed to start bind listener"),
+				"{err:#}"
+			);
+			assert_eq!(applied(), expected);
+		}
 		let retained = config.logging.standard_attributes.load_full();
 		let expression = retained
 			.add
@@ -798,6 +807,9 @@ frontendPolicies:
 			.unwrap()
 			.1;
 		assert_eq!(exec.eval(expression).unwrap().as_string().unwrap(), "third");
+		drop(occupied);
+		retry.reload_config(PreviousState::default()).await.unwrap();
+		assert_ne!(applied(), expected);
 	}
 
 	#[tokio::test]
