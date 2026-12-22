@@ -1,0 +1,94 @@
+# https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/composable/#wizard-deploy
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayBackend
+metadata:
+  name: petstore-upstream
+  namespace: agentgateway-system
+spec:
+  policies:
+    tls: {}
+  static:
+    host: petstore3.swagger.io
+    port: 443
+---
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayBackend
+metadata:
+  name: petstore
+  namespace: agentgateway-system
+spec:
+  entMcp:
+    targets:
+      - name: get-inventory
+        custom:
+          description: "Returns pet inventories by status. Returns a map of status codes to quantities."
+          inputSchema:
+            type: object
+          steps:
+            - name: request
+              http:
+                backendRef:
+                  group: enterpriseagentgateway.solo.io
+                  kind: EnterpriseAgentgatewayBackend
+                  name: petstore-upstream
+                method: GET
+                path: '"/api/v3/store/inventory"'
+          output: output.request
+      - name: get-pet-by-id
+        custom:
+          description: "Find pet by ID. Returns a single pet."
+          inputSchema:
+            type: object
+            properties:
+              petId:
+                type: integer
+                description: "ID of pet to return"
+            required:
+            - petId
+          steps:
+            - name: request
+              http:
+                backendRef:
+                  group: enterpriseagentgateway.solo.io
+                  kind: EnterpriseAgentgatewayBackend
+                  name: petstore-upstream
+                method: GET
+                path: '"/api/v3/pet/" + string(input.petId)'
+          output: output.request
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: petstore-route
+  namespace: agentgateway-system
+spec:
+  parentRefs:
+    - name: agentgateway-proxy
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /petstore-mcp
+      backendRefs:
+        - group: enterpriseagentgateway.solo.io
+          kind: EnterpriseAgentgatewayBackend
+          name: petstore
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: petstore-route-cors
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: petstore-route
+  traffic:
+    cors:
+      allowOrigins:
+        - "*"
+      allowMethods:
+        - "*"
+      allowHeaders:
+        - "*"
