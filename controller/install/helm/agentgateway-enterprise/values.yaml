@@ -55,6 +55,8 @@ ui:
       secret: ""
       secretKey: clientSecret
   rbac:
+    traces:
+      metadataAllowlist: []
     mode: coarse
     subjectMapping:
       userClaim: preferred_username
