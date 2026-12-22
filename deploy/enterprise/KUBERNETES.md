@@ -310,3 +310,15 @@ OIDC 安装还需开启 `ui.features.costManagementWrites`。通过 UI 服务写
 - 返回 409 时重新读取后核对变更。缺少版本条件返回 428，CRD 校验失败返回 422。
 
 仅可修改 UI 管理的对象。细粒度模式逐条检查当前预算和新预算的管理权限及条目可见性。只要有一条不满足条件，就拒绝整次写入。通过 GitOps 创建的对象请继续在原配置源修改。
+
+### 安装原生预算策略类型
+
+新安装包含 `enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io` 的完整上游定义。升级前与预算 CRD 一样先检查现有版本，只在未安装时执行下列命令。请勿用旧分组的同名 Kind 替换它。
+
+```bash
+kubectl create -f controller/install/helm/agentgateway-enterprise/crds/enterpriseagentgateway.solo.io_enterpriseagentgatewaypolicies.yaml
+kubectl wait --for=condition=Established crd/enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io --timeout=60s
+kubectl apply --server-side --dry-run=server --validate=strict -f deploy/enterprise/contracts/samples/policy.yaml
+```
+
+[原生示例](contracts/samples/policy.yaml)在 HTTPRoute 上显式设置空对象 `spec.traffic.entBudgetEnforcement: {}`。省略该字段表示没有配置预算执行。targetRefs 与 targetSelectors 必须二选一。默认发现策略所在命名空间的预算，Selector 只包含匹配项，All 覆盖所有命名空间。参见[跨命名空间发现](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)。成功保存仅证明 API Server 接受了策略。请勿据此认定网关已执行扣费。
