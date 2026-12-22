@@ -29,7 +29,7 @@ type API struct {
 	Operator
 	Identity            *Identity
 	Directory           *pgxpool.Pool
-	actor               directoryActor
+	caller              subject
 	browserSession      bool
 	partialGrants       bool
 	routeGrants         func() (grants, error)

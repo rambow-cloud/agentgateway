@@ -224,6 +224,8 @@ func (a *API) console(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	switch {
 	case path == "/api/runtime":
 		a.runtime(w, user, allowed)
+	case path == "/api/config/resources/llm.budget":
+		a.listBudgets(ctx, w, r.URL.Query().Get("namespace"))
 	case strings.HasPrefix(path, "/api/config/resources/"):
 		a.listConfig(ctx, w, strings.TrimPrefix(path, "/api/config/resources/"), r.URL.Query().Get("namespace"), allowed)
 	default:

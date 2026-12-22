@@ -23,7 +23,7 @@ func (a API) directory(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Directory disabled", http.StatusNotFound)
 		return
 	}
-	if a.actor.issuer == "" || a.actor.sub == "" {
+	if a.caller.actor.issuer == "" || a.caller.actor.sub == "" {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
@@ -64,7 +64,7 @@ func (a API) directory(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	err = a.Directory.QueryRow(ctx,
 		"SELECT agw_directory_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8)",
-		a.actor.issuer, a.actor.sub, kind, q.Get("organization"), q.Get("id"), q.Get("q"), limit, offset).Scan(&page)
+		a.caller.actor.issuer, a.caller.actor.sub, kind, q.Get("organization"), q.Get("id"), q.Get("q"), limit, offset).Scan(&page)
 	var pg *pgconn.PgError
 	switch {
 	case errors.As(err, &pg) && pg.SQLState() == "42883":
