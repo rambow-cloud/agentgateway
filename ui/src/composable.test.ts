@@ -83,3 +83,38 @@ paths:
 	assert.doesNotMatch(result, /\$ref/);
 	assert.throws(() => importSpec(input.replace('dry-run', 'x"); bad(')));
 });
+
+test('keep OpenAPI constraints and forbid empty, dot and separator path segments', () => {
+	const spec = importSpec(
+		raw.replace('"type": "integer"', '"type":"string","enum":["cat","dog"],"pattern":"^[a-z]+$"')
+	);
+	const param = spec.operations[1].args[0].schema;
+	assert.deepEqual(param.enum, ['cat', 'dog']);
+	assert.equal(param.pattern, '^[a-z]+$');
+	const [segment] = param.allOf as Array<{
+		minLength: number;
+		not: { enum: string[] };
+		pattern: string;
+	}>;
+	const allows = (s: string) =>
+		s.length >= segment.minLength &&
+		!segment.not.enum.includes(s) &&
+		new RegExp(segment.pattern).test(s);
+	for (const bad of ['', '.', '..', 'a/b', 'a\\b', '%2e%2e']) assert.equal(allows(bad), false);
+	assert.ok(allows('dog'));
+});
+test('HTTPRoute prefixes use Gateway API literal paths and length limits', () => {
+	for (const path of [
+		'/pets//other',
+		'/pet/{petId}',
+		'/' + 'a'.repeat(1024),
+		'/pets/..',
+		'/%2E.',
+		'/pets%2Fother',
+		'/abc%',
+		'/bad?query'
+	])
+		assert.throws(() => routeResources(d, { ...route, path }));
+	for (const path of ['/', '/pets%20list', '/' + 'a'.repeat(1023)])
+		assert.doesNotThrow(() => routeResources(d, { ...route, path }));
+});

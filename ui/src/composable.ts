@@ -189,13 +189,40 @@ export function importSpec(raw: string, file = '') {
 					!['string', 'integer', 'number', 'boolean'].includes(source.type)
 				)
 					throw Error('Use scalar path, query and header parameters.');
+				const constraints: Obj = {};
+				for (const k of [
+					'enum',
+					'const',
+					'pattern',
+					'minLength',
+					'maxLength',
+					'minimum',
+					'maximum',
+					'exclusiveMinimum',
+					'exclusiveMaximum',
+					'multipleOf',
+					'allOf',
+					'oneOf',
+					'anyOf',
+					'not'
+				]) {
+					if (Object.hasOwn(source, k)) constraints[k] = schema(source[k]);
+				}
+				// URL encoding preserves dots. Reject empty, dot and separator segments in the tool schema.
+				if (location === 'path' && source.type === 'string') {
+					const segment = { minLength: 1, not: { enum: ['.', '..'] }, pattern: '^[^/%\\\\]+$' };
+					constraints.allOf = [
+						...(Array.isArray(constraints.allOf) ? constraints.allOf : []),
+						segment
+					];
+				}
 				const desc = text(p.description) || text(source.description);
 				account(key.length + desc.length);
 				args.set(key, {
 					name: key,
 					location: location as Argument['location'],
 					required: location === 'path' || p.required === true,
-					schema: { type: source.type, ...(desc ? { description: desc } : {}) }
+					schema: { type: source.type, ...constraints, ...(desc ? { description: desc } : {}) }
 				});
 			}
 			if (op.requestBody) {
@@ -317,7 +344,16 @@ export function routeResources(d: Deployment, r: Exposure) {
 	validName(namespace, 63);
 	validName(gateway);
 	validName(gatewayNamespace, 63);
-	checkPath(path);
+	// Gateway API v1 HTTPPathMatch PathPrefix is a literal, not an OpenAPI template.
+	if (
+		path.length > 1024 ||
+		!path.startsWith('/') ||
+		path.includes('//') ||
+		!/^([-A-Za-z0-9/._~!$&'()*+,;=:@]|%[a-fA-F0-9]{2})+$/.test(path) ||
+		/%2f/i.test(path) ||
+		path.split('/').some(p => ['.', '..'].includes(p.replace(/%2e/gi, '.')))
+	)
+		throw Error('Invalid HTTPRoute PathPrefix.');
 	const metadata = { name, namespace };
 	const parentRefs = [
 		{ name: gateway, ...(gatewayNamespace !== namespace ? { namespace: gatewayNamespace } : {}) }
