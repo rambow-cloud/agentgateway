@@ -1,0 +1,14 @@
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayRoleBinding
+metadata:
+  name: ai-admins
+spec:
+  roles:
+    - ai-user
+    - ai-admin
+  subjects:
+    - dimensions:
+        group: [platform]
+    - dimensions:
+        user: [alice]
+        group: [finance]

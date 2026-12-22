@@ -1,5 +1,7 @@
 # 企业网关部署与人员管理
 
+[企业版原始配置、CRD 与隔离验收](contracts/README.md)
+
 | 目标 | 从这里开始 | 管理入口 |
 | --- | --- | --- |
 | 本机从零体验人员管理 | [本地环境](#本地环境) | http://localhost:4100/ui/access/directory |

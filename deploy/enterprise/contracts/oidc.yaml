@@ -1,0 +1,18 @@
+ui:
+  enabled: true
+  oidc:
+    issuer: ${BACKEND_ISSUER}
+    # The name of the public-access OIDC client that you created for the UI frontend.
+    clientId: ${FRONTEND_CLIENT_ID}
+  backend:
+    # The name and secret of the OIDC client that you created for token validation in the UI backend.
+    oidc:
+      clientId: ${BACKEND_CLIENT_ID}
+      secret: ${BACKEND_CLIENT_SECRET}
+  rbac:
+    roleMapping:
+      roleMapper: claims.Groups.transformList(i, v, v in rolesMap, rolesMap[v])
+      roleMappings:
+        admins: global.Admin
+        readers: global.Reader
+        writers: global.Writer

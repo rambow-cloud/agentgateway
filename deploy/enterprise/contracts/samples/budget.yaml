@@ -1,0 +1,25 @@
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayBudget
+metadata:
+  name: team-budgets
+  namespace: agentgateway-system
+spec:
+  budgets:
+  - name: alice-daily-tokens
+    subject:
+      virtualKey: alice
+    limit:
+      unit: Tokens
+      amount: 100000
+    window:
+      unit: Day
+    onBudgetExceeded: Block
+  - name: bob-daily-usd
+    subject:
+      virtualKey: bob
+    limit:
+      unit: USD
+      amount: 5
+    window:
+      unit: Day
+    onBudgetExceeded: Audit
