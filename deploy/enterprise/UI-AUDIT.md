@@ -28,6 +28,7 @@
 
 ```bash
 export ADMIN_ADDR=127.0.0.1:17500 ADMIN_UI_ENABLED=true
+export STATS_ADDR=127.0.0.1:17501 READINESS_ADDR=127.0.0.1:17502
 "$AGENTGATEWAY_BIN" -f controller/pkg/enterprise/test-browser.yaml
 ```
 

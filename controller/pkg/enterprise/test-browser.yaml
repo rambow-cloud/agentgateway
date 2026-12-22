@@ -10,7 +10,7 @@ config:
     database:
       enabled: true
 llm:
-  port: 17400
+  gateways: ingress
   discovery: disabled
   policies:
     apiKey:
@@ -27,10 +27,11 @@ llm:
       model: gpt-4o
 gateways:
   ingress:
+    bindAddress: 127.0.0.1
     port: 17410
 backends:
 - name: chat-provider
-  host: 127.0.0.1:17411
+  host: chat-provider.invalid:443
 routes:
 - name: chat
   gateways: ingress
