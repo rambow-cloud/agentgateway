@@ -14,7 +14,7 @@ import {
 	Typography
 } from 'antd';
 import { Plus, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import {
 	type AccessRequest,
@@ -124,7 +124,12 @@ function DirectoryPage({
 }) {
 	const client = useQueryClient();
 	const [editor, setEditor] = useState<{ form: Editor; generation: number }>();
-	const [secret, setSecret] = useState<string>();
+	const [secret, setSecret] = useState<{
+		value: string;
+		generation: number;
+		scope: string;
+		name: string;
+	}>();
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	const [filter, setFilter] = useState<string>();
@@ -151,6 +156,21 @@ function DirectoryPage({
 		gcTime: 0
 	});
 	const data = query.data;
+	const showSecret =
+		secret &&
+		!query.isError &&
+		!readOnly &&
+		data?.generation === secret.generation &&
+		data.permissions.issueKeys.some(s => scopeId(s) === secret.scope) &&
+		data.keys.some(k => k.name === secret.name && scopeId(k.scope) === secret.scope);
+	useEffect(() => {
+		if (secret && !showSecret) {
+			setSecret(undefined);
+			setError(
+				'The directory changed or access could not be verified. Check the key before issuing another.'
+			);
+		}
+	}, [showSecret, secret]);
 	if (query.error)
 		return (
 			<Alert
@@ -211,7 +231,18 @@ function DirectoryPage({
 		try {
 			const saved = await changeDirectory(change, editor.generation, access.subject);
 			setEditor(undefined);
-			if (saved.key) setSecret(saved.key);
+			if (saved.key && change.action === 'issueKey') {
+				const fresh = await query.refetch();
+				if (fresh.isSuccess)
+					setSecret({
+						value: saved.key,
+						generation: saved.generation,
+						scope: scopeId(change.scope),
+						name: change.name
+					});
+				else
+					setError('Could not verify access after issuance. Check the key before issuing another.');
+			}
 			await invalidateConfigViews(client);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -859,7 +890,7 @@ function DirectoryPage({
 					}}
 				/>
 			)}
-			{secret && (
+			{showSecret && (
 				<Modal
 					open
 					title="Copy your personal key"
@@ -872,7 +903,7 @@ function DirectoryPage({
 				>
 					<p>This key is shown only once. Store it in a safe place.</p>
 					<Typography.Paragraph copyable code>
-						{secret}
+						{secret.value}
 					</Typography.Paragraph>
 				</Modal>
 			)}

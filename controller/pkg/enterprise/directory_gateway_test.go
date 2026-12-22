@@ -38,6 +38,8 @@ func TestDirectoryGateway(t *testing.T) {
 		case "GET":
 			respond(w, fields{"principal": fields{"platformAdmin": true, "subject": nil}, "users": "private"})
 		case "PUT":
+			deadline, ok := r.Context().Deadline()
+			require.True(t, ok && time.Until(deadline) > 30*time.Second)
 			require.Equal(t, "waitForReload=true", r.URL.RawQuery)
 			if calls == 3 {
 				w.WriteHeader(504)
@@ -60,6 +62,9 @@ func TestDirectoryGateway(t *testing.T) {
 		r.Header.Set("X-Agentgateway-Expected-Subject", url.PathEscape(`"`+sub+`"`))
 		api.ServeHTTP(w, r)
 		require.Equal(t, code, w.Code)
+		if code == 504 {
+			require.Contains(t, w.Body.String(), `"key":"fixture"`)
+		}
 		require.NotContains(t, w.Body.String(), "private")
 		require.Empty(t, w.Header().Get("Location"))
 	}

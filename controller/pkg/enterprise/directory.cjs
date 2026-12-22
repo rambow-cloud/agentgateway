@@ -103,6 +103,50 @@ async function run() {
 			);
 			expect(status).toBe(412);
 		}
+		// Only the modal lifecycle uses a synthetic key. No credentials in screenshots.
+		await page.clock.install();
+		const scope = {
+			organization: "engineering",
+			workspace: "design",
+			user: "alice",
+		};
+		let state = "allowed",
+			issued = false;
+		await page.route("**/api/config/access**", async (route) => {
+			if (route.request().method() === "PUT") {
+				issued = true;
+				return route.fulfill({ json: { key: "fixture-only", generation: 21 } });
+			}
+			if (state === "denied")
+				return route.fulfill({ status: 403, body: "Access denied" });
+			const res = await route.fetch();
+			const json = await res.json();
+			json.generation = issued ? 21 : 20;
+			json.bindings = [{ scope, role: "developer", allowedModels: [] }];
+			json.permissions.issueKeys = state === "allowed" ? [scope] : [];
+			json.keys = issued ? [{ scope, name: "fixture", id: "issued" }] : [];
+			return route.fulfill({ json });
+		});
+		for (const next of ["revoked", "denied"]) {
+			issued = false;
+			await open(kubernetes);
+			await page.getByRole("tab", { name: "Memberships" }).click();
+			await button("Issue key").click();
+			await dialog.getByLabel("Name", { exact: true }).fill("fixture");
+			await dialog.getByRole("button", { name: "Issue key" }).click();
+			await expect(dialog).toContainText("fixture-only");
+			await page.waitForLoadState("networkidle");
+			state = next;
+			await page.clock.fastForward(11000);
+			await expect(dialog).toHaveCount(0);
+			state = "allowed";
+			if (next === "denied") await button("Retry").click();
+			else await button("Refresh").click();
+			await expect(
+				button("Add organization").or(button("Issue key")),
+			).toBeVisible();
+			await expect(page.getByText("fixture-only")).toHaveCount(0);
+		}
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();

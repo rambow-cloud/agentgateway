@@ -159,7 +159,12 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	timeout := 12 * time.Second
+	// A committed key can be returned after the 30s configuration reload wait.
+	if a.Identity != nil && a.Identity.directory != nil && r.Method == "PUT" && r.URL.Path == "/api/config/access" {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var user string
