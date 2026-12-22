@@ -102,7 +102,7 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	runProxy(t, before, after, checkBudget, nil)
 }
 
-func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(func(string) int, *atomic.Int32, func([]*api.Policy))) {
+func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(func(string) int, *atomic.Int32, func([]*api.Policy), func([]*api.Policy))) {
 	binary := os.Getenv("AGENTGATEWAY_BIN")
 	if binary == "" {
 		t.Log("set AGENTGATEWAY_BIN and AGW_TEST_TENANT_DATABASE_URL for the live proxy check")
@@ -321,7 +321,20 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 		acked(fmt.Sprint(version))
 	}
 	if verify != nil {
-		verify(post, &calls, install)
+		reject := func(list []*api.Policy) {
+			t.Helper()
+			version++
+			ads.updates <- policies(list, fmt.Sprint(version))
+			select {
+			case err := <-ads.errors:
+				require.ErrorContains(t, err, "budget backend mismatch")
+			case <-ads.acks:
+				t.Fatal("proxy accepted a different budget backend")
+			case <-ctx.Done():
+				t.Fatal("missing backend mismatch NACK")
+			}
+		}
+		verify(post, &calls, install, reject)
 		return
 	}
 

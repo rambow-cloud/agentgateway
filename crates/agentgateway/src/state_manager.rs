@@ -43,9 +43,7 @@ impl StateManager {
 		let stores = Stores::from_config(&config);
 		let resource_manager = crate::resource_manager::ResourceManager::new(client.clone())?;
 		let xds_client = if let Some(addr) = &xds.address {
-			let postgres = xds.budget_database.is_some();
-			stores.binds.write().postgres_budgets = postgres;
-			let backend = if postgres {
+			let backend = if xds.budget_database.is_some() {
 				"database (BUDGET_BACKEND=postgres)"
 			} else {
 				"rls"

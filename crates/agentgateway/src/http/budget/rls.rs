@@ -451,6 +451,8 @@ mod tests {
 		assert!(previous.using_rls() && !previous.block_unmatched);
 		assert_eq!(previous.attributes.entries.len(), 1);
 		assert!(!both.entries[0].block_unresolved);
+		assert!(KubernetesBudgets::select_backend(&mut pg, false).is_err());
+		assert!(KubernetesBudgets::select_backend(&mut both, true).is_err());
 	}
 	#[test]
 	fn only_rls_groups_missing_wildcard_values() {

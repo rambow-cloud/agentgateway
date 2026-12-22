@@ -100,7 +100,7 @@ func TestRLSProxy(t *testing.T) {
 		}
 	}
 	t.Setenv("BUDGET_BACKEND", "rls")
-	runProxy(t, before, nil, false, func(post func(string) int, calls *atomic.Int32, install func([]*api.Policy)) {
+	runProxy(t, before, nil, false, func(post func(string) int, calls *atomic.Int32, install, rejectOld func([]*api.Policy)) {
 		send := func() int { return post("test-virtual-key") }
 		require.Equal(t, 200, send())
 		expect(codes.OK, 0)
@@ -118,7 +118,7 @@ func TestRLSProxy(t *testing.T) {
 		require.Equal(t, 429, send())
 		expect(codes.OK, 0)
 		t.Setenv("BUDGET_BACKEND", "postgres")
-		runProxy(t, rollout, nil, false, func(current func(string) int, forwarded *atomic.Int32, update func([]*api.Policy)) {
+		runProxy(t, rollout, nil, false, func(current func(string) int, forwarded *atomic.Int32, update, rejectNew func([]*api.Policy)) {
 			ctx := t.Context()
 			pool, err := pgxpool.New(ctx, os.Getenv("AGW_TEST_TENANT_DATABASE_URL"))
 			check(t, err)
@@ -128,6 +128,7 @@ func TestRLSProxy(t *testing.T) {
 				check(t, pool.QueryRow(ctx, "SELECT count(*) FROM budget_usage WHERE used_amount > 0").Scan(&n))
 				return n
 			}
+			rejectNew(before)
 			require.Zero(t, count())
 			require.Equal(t, 200, current("test-virtual-key"))
 			eventually(t, func() bool { return count() == 2 })
@@ -141,6 +142,7 @@ func TestRLSProxy(t *testing.T) {
 			for _, entry := range projected.Entries {
 				entry.RlsDomain = ""
 			}
+			rejectOld([]*api.Policy{auth, pg})
 			update([]*api.Policy{auth, pg})
 			require.Equal(t, 429, current("test-virtual-key"))
 			require.Equal(t, int32(1), forwarded.Load())

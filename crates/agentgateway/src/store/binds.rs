@@ -2238,7 +2238,6 @@ impl Store {
 		use crate::types::proto::agent::{policy, traffic_policy_spec};
 		if let Some(policy::Kind::Traffic(traffic)) = &mut raw.kind
 			&& let Some(traffic_policy_spec::Kind::BudgetEnforcement(snapshot)) = &mut traffic.kind
-			&& snapshot.rollout
 		{
 			http::budget::KubernetesBudgets::select_backend(snapshot, self.postgres_budgets)?;
 		}

@@ -75,6 +75,15 @@ impl KubernetesBudgets {
 		spec: &mut crate::types::proto::agent::BudgetEnforcement,
 		postgres: bool,
 	) -> anyhow::Result<()> {
+		// Reject stale single-backend updates from a previous controller
+		// replica. An installed policy must never change the pod's backend.
+		if !spec.rollout {
+			ensure!(
+				spec.disabled || spec.rls.is_none() == postgres,
+				"budget backend mismatch"
+			);
+			return Ok(());
+		}
 		ensure!(
 			spec.rls.is_some(),
 			"missing RLS endpoint during budget rollout"

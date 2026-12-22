@@ -28,12 +28,20 @@ kubectl get enterpriseagentgatewaybudgets.enterpriseagentgateway.solo.io -A
 
 ## 保留旧服务并滚动
 
+**先核对凭据访问范围。** 控制器会将 database.url 引用的凭据复制到所有受管 Gateway 所在的命名空间。回滚到 RLS 后，保留 URL 期间也会继续分发。请确认这些空间中能读取 Secret、创建 Pod 或修改工作负载的主体都可信，并使用专用的受限数据库账号。
+
 准备全新的专用空库。预算用量从零开始，切换不会清空旧存储，复用已有库会读回仍有效的窗口。不要手动删除计数表或清空共享 Redis。先验证代理可达数据库，控制面可读源 Secret，再执行以下步骤。使用完整的旧服务参数，包含 rateLimiter.enabled 和原 Redis 配置。
 
 ```bash
 chart=controller/install/helm/agentgateway
 kubectl -n agw-system create secret generic agw-budget-postgres --from-file=url=/secure/agw-budget-url
-helm upgrade agw "$chart" -n agw-system --reuse-values --wait -f deploy/enterprise/contracts/postgres.yaml
+# 第一步保留 RLS。先让全部控制器和原代理就绪，再切换。
+helm upgrade agw "$chart" -n agw-system --reuse-values --wait \
+  -f deploy/enterprise/contracts/postgres.yaml --set budgets.backend=rls
+kubectl -n agw-system rollout status deployment/agw-agentgateway --timeout=180s
+# 检查每个 Gateway 的数据库 Secret 和代理滚动状态，确认旧控制器已退出
+# 第二步切换新代理的启动后端
+helm upgrade agw "$chart" -n agw-system --reuse-values --wait --set budgets.backend=postgres
 kubectl get gateways.gateway.networking.k8s.io -A
 kubectl get deploy,ds -A -o json | jq -r '
   .items[] | . as $w | .spec.template.spec.containers[] | select(.name=="agentgateway") |
@@ -41,6 +49,8 @@ kubectl get deploy,ds -A -o json | jq -r '
 ```
 
 逐一对照原始清单。每个受管工作负载的 BUDGET_BACKEND 都应为 postgres。按[连接和轮换检查](KUBERNETES.md#为受管-gateway-配置共享-postgresql-预算库)核对每个目标 Secret 和工作负载，确认所有旧 Pod 均已退出。Helm 的 --wait 不会等待动态生成的代理。OnDelete 更新策略需要按运维流程逐个替换 Pod。
+
+多副本控制面必须分两步切换。若收到与启动后端冲突的单后端策略，代理会拒绝更新并保留上次有效策略。首次启动时没有旧策略可保留，遇到 budget backend mismatch 应暂停切换、检查控制面版本并停止向未就绪代理发送流量。
 
 滚动时旧代理继续读写 Redis，新代理只读写 PostgreSQL。控制器保留已有 RateLimitConfig，不再读取或更新它们，旧限流服务仍会读取。保留旧服务、签名 Secret 和 TLS 证书直到所有旧代理退出。旧代理失去 xDS 后短期凭据会过期，期间检查失败会放行。两套计数不会相互同步。严格控制超额时，在切换窗口暂停业务流量。
 
