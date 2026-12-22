@@ -5,6 +5,7 @@ LOCK TABLE agw_config_resources IN SHARE ROW EXCLUSIVE MODE;
 DROP TRIGGER IF EXISTS agw_directory_remove ON agw_config_resources;
 DROP TRIGGER IF EXISTS agw_directory_write ON agw_config_resources;
 DROP TRIGGER IF EXISTS agw_directory_clear ON agw_config_resources;
+DROP FUNCTION IF EXISTS agw_directory_mapping_page(text,text,text,bigint,text,boolean);
 DROP FUNCTION IF EXISTS agw_directory_resolve(text,text,text,text,text,text,text);
 DROP FUNCTION IF EXISTS agw_directory_observe(text,text,uuid,jsonb,text[]);
 DROP FUNCTION IF EXISTS agw_directory_scan(text,text);

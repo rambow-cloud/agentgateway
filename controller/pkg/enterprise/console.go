@@ -89,6 +89,9 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 	if a.Identity != nil && a.Identity.directory != nil {
 		ui["directorySubject"] = a.caller.actor.sub
 	}
+	if a.mappingsEnabled() {
+		ui["mappingSubject"] = a.caller.actor.sub
+	}
 	if a.Playground != "" {
 		ui["clientSetup"] = fields{"llm": fields{"baseUrl": a.Playground}}
 	}

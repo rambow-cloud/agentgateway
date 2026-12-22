@@ -57,6 +57,9 @@ END $$;
 RESET ROLE;
 DO $$
 BEGIN
+    ASSERT agw_directory_mapping_page('public','https://wrong','u',0,'east',false) IS NULL;
+    ASSERT agw_directory_mapping_page('public','https://idp.example','v',0,'east',true) IS NULL;
+    ASSERT agw_directory_mapping_page('public','https://idp.example','u',0,'east',true)#>>'{workspaces,0,organization}'='a';
     ASSERT (SELECT count(*)=4 FROM agw_directory_mappings);
     ASSERT (SELECT count(*)=2 FROM agw_directory_mappings WHERE resource->>'name'='red' AND version=1);
     ASSERT (SELECT subject='u' FROM agw_directory_mappings WHERE uid='1' AND version=1);

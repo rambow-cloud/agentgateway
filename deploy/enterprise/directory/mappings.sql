@@ -108,12 +108,14 @@ BEGIN
         RAISE EXCEPTION 'Mapping conflict or stale preview' USING ERRCODE='40001';
     END IF;
     INSERT INTO agw_directory_mappings
-        (cluster,uid,version,directory_uid,directory_revision,organization,workspace,resource,dimension,subject,valid_until,valid_from)
+        (cluster,uid,version,directory_uid,directory_revision,organization,workspace,resource,dimension,subject,valid_until,valid_from,confirmed_by)
         SELECT cluster_id, change#>>'{resource,uid}', (change->>'version')::bigint,
-               directory.uid,directory.revision,org,space,change->'resource',dim,person,until_epoch,effective
+               directory.uid,directory.revision,org,space,change->'resource',dim,person,until_epoch,effective,
+               coalesce(nullif(current_setting('agw_directory.actor', true),''),session_user)
           FROM jsonb_array_elements(changes) change;
     RETURN preview;
 END $$;
 REVOKE EXECUTE ON FUNCTION agw_directory_map FROM PUBLIC;
 \ir resolution.sql
+\ir mapping_page.sql
 COMMIT;
