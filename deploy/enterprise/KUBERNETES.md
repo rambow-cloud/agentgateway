@@ -304,7 +304,7 @@ applied=$(curl -fsS http://127.0.0.1:15000/config_dump | jq -er .standardAttribu
   python3 deploy/enterprise/contracts/attributes.py --applied "$applied"
 ```
 
-摘要使用按键排序的紧凑 UTF-8 JSON 对象 `config.standardAttributes` 计算 SHA-256。工具还原控制器转义的 `$$`，遇到自定义环境变量引用会退出。未配置该对象时代理不报告摘要。若持续不匹配，依次检查网关参数覆盖、挂载刷新和对应 Pod 的重载错误。摘要一致只确认该映射已加载，不能证明请求提供了所需声明。
+摘要使用按键排序的紧凑 UTF-8 JSON 对象 `config.standardAttributes` 计算 SHA-256。工具还原控制器转义的 `$$`，遇到自定义环境变量引用会退出。未配置该对象时代理不报告摘要。若持续不匹配，依次检查网关参数覆盖、挂载刷新和对应 Pod 的重载错误。如果监听端口冲突，释放端口后需再次触发配置重载。摘要一致只确认该映射已加载，不能证明请求提供了所需声明。
 
 Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costCenter: jwt.costCenter`，详见[官方标准属性](https://docs.solo.io/agentgateway/standalone/latest/documentation/configuration/security/authorization/role-based/about/)。它有自己的默认身份解析顺序。
 

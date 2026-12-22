@@ -330,7 +330,7 @@ impl LocalClient {
 			.standard_attributes
 			.store(config.standard_attributes);
 		self.config.logging.session.store(config.session_attribute);
-		info!("loaded config from {:?}", self.cfg);
+		info!("loaded config");
 		self
 			.config
 			.config_reload_status
