@@ -260,7 +260,12 @@ async function checkToolForm(page, button) {
 			json: {
 				jsonrpc: "2.0",
 				id,
-				result: method === "tools/list" ? { tools } : { content: [] },
+				result:
+					method === "initialize"
+						? { protocolVersion: "2025-03-26", capabilities: { tools: {} } }
+						: method === "tools/list"
+							? { tools }
+							: { content: [] },
 			},
 		});
 	});

@@ -1,4 +1,4 @@
-import { type McpAuth, sendMcpJsonRpc } from '@/api/playgroundApi';
+import { type McpAuth, managedMcpVersion, sendMcpJsonRpc } from '@/api/playgroundApi';
 import type { McpConfig, McpTarget } from '@/types';
 
 export type McpTool = {
@@ -34,7 +34,7 @@ export async function initializeMcpSession(
 			id: nextRpcId(),
 			method: 'initialize',
 			params: {
-				protocolVersion: '2025-03-26',
+				protocolVersion: managedMcpVersion,
 				capabilities: {},
 				clientInfo: {
 					name: clientName,

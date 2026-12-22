@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,13 +54,48 @@ func TestInteractiveElicitation(t *testing.T) {
 	check(t, err)
 	var calls atomic.Int32
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
+		attempt := calls.Add(1)
 		var msg toolRPC
-		if r.URL.RequestURI() != "/mcp/github" || r.Header.Get("Authorization") != "Bearer user-one" || r.Header.Get("Cookie") != "" || json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Method != "initialize" {
+		if r.URL.RequestURI() != "/mcp/github" || r.Header.Get("Authorization") != "Bearer user-one" || r.Header.Get("Cookie") != "" || json.NewDecoder(r.Body).Decode(&msg) != nil {
 			t.Error("unexpected MCP request")
 		}
-		w.WriteHeader(400)
-		_, _ = io.WriteString(w, `{"url":"http://localhost:8090/elicitations","details":"private"}`)
+		session, version := r.Header.Get("Mcp-Session-Id"), r.Header.Get("MCP-Protocol-Version")
+		if msg.Method == "initialize" {
+			if session != "" || version != "" {
+				t.Error("reused an earlier session")
+			}
+			// The overview shows 500. The GitHub walkthrough returns 400.
+			if attempt <= 2 {
+				if attempt == 1 {
+					w.WriteHeader(500)
+				} else {
+					w.WriteHeader(400)
+				}
+				_, _ = io.WriteString(w, `{"url":"http://localhost:8090/elicitations","status_url":null,"details":"private"}`)
+				return
+			}
+			w.Header().Set("Mcp-Session-Id", "new-session")
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message\ndata: "+`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}`+"\n\n", *msg.ID)
+			return
+		}
+		if session != "new-session" || version != "2025-03-26" {
+			t.Error("missing negotiated protocol or session")
+		}
+		switch msg.Method {
+		case "notifications/initialized":
+			w.WriteHeader(202)
+		case "tools/list":
+			respond(w, fields{"jsonrpc": "2.0", "id": msg.ID, "result": fields{"tools": []fields{{"name": "get_me", "inputSchema": fields{"type": "object"}}}}})
+		case "tools/call":
+			var params fields
+			if json.Unmarshal(msg.Params, &params) != nil || params["name"] != "get_me" {
+				t.Error("unexpected tool")
+			}
+			respond(w, fields{"jsonrpc": "2.0", "id": msg.ID, "result": fields{"structuredContent": fields{"login": "sample-user"}}})
+		default:
+			t.Error("unexpected request")
+		}
 	}))
 	defer gateway.Close()
 	issuer, id := testIdentity(t)
@@ -79,6 +115,6 @@ func TestInteractiveElicitation(t *testing.T) {
 		if out, err := exec.CommandContext(ctx, "node", "elicitation.cjs", bearerUI(t, api, token)).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		require.Equal(t, int32(2), calls.Load())
+		require.Equal(t, int32(6), calls.Load())
 	}
 }

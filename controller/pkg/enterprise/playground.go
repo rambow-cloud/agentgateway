@@ -269,8 +269,17 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	up.Header.Set("Content-Type", "application/json")
 	if mcp {
 		up.Header.Set("Accept", "application/json, text/event-stream")
-		if session := r.Header.Get("Mcp-Session-Id"); session != "" && rpc.Method != "initialize" {
-			up.Header.Set("Mcp-Session-Id", session)
+		if rpc.Method != "initialize" {
+			if session := r.Header.Get("Mcp-Session-Id"); session != "" {
+				up.Header.Set("Mcp-Session-Id", session)
+			}
+			if version := r.Header.Get("MCP-Protocol-Version"); version != "" {
+				if _, err := time.Parse(time.DateOnly, version); err != nil {
+					http.Error(w, "Invalid MCP protocol version", http.StatusBadRequest)
+					return
+				}
+				up.Header.Set("MCP-Protocol-Version", version)
+			}
 		}
 	}
 	if key := r.Header.Get("X-Inference-Key"); key != "" {
