@@ -261,6 +261,7 @@ func (a *AgentgatewayParametersApplier) ApplyOverlaysToObjects(objs []common.Kub
 
 type agentgatewayParametersHelmValuesGenerator struct {
 	dimensions     *dimensionSource
+	database       *proxyDatabase
 	agwParamClient kclient.Client[*agentgateway.AgentgatewayParameters]
 	gwClassClient  kclient.Client[*gwv1.GatewayClass]
 	secretClient   kclient.Client[*corev1.Secret]
@@ -277,6 +278,7 @@ func newAgentgatewayParametersHelmValuesGenerator(cli apiclient.Client, inputs *
 	})
 	return &agentgatewayParametersHelmValuesGenerator{
 		dimensions:     watchDimensions(cli, inputs),
+		database:       watchDatabase(cli, inputs, secretClient),
 		agwParamClient: kclient.NewFilteredDelayed[*agentgateway.AgentgatewayParameters](cli, wellknown.AgentgatewayParametersGVR, filter),
 		gwClassClient:  kclient.NewFilteredDelayed[*gwv1.GatewayClass](cli, wellknown.GatewayClassGVR, filter),
 		secretClient:   secretClient,
@@ -538,6 +540,9 @@ func applyManagedOIDCCookieKeyDefaults(gtw *AgentgatewayHelmGateway, gatewayName
 
 func (g *agentgatewayParametersHelmValuesGenerator) GetCacheSyncHandlers() []cache.InformerSynced {
 	handlers := []cache.InformerSynced{g.agwParamClient.HasSynced, g.gwClassClient.HasSynced, g.secretClient.HasSynced}
+	if g.database != nil && g.database.source != nil {
+		handlers = append(handlers, g.database.source.HasSynced)
+	}
 	if g.dimensions != nil {
 		handlers = append(handlers, g.dimensions.client.HasSynced)
 	}
