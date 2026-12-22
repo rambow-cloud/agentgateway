@@ -39,6 +39,20 @@ func TestTracePaths(t *testing.T) {
 	require.Equal(t, "private", traceAttributes(attrs, defaults, true)["mcp.tool.arguments"])
 }
 
+func TestNestedTraceObjects(t *testing.T) {
+	metadata, err := traceMetadata("")
+	require.NoError(t, err)
+	for _, v := range []any{
+		map[string]string{"arguments": "private"},
+		fields{"arguments": fields{"customer@example.org": fields{"value": "private"}}},
+	} {
+		require.Equal(t, fields{"mcp.tool": redactedTrace}, traceAttributes(fields{"mcp.tool": v}, metadata, false))
+	}
+	metadata["mcp.tool.arguments.id"] = true
+	got := traceAttributes(fields{"mcp.tool.arguments.id": "allowed", "mcp.tool.result.private.name": "secret"}, metadata, false)
+	require.Equal(t, fields{"mcp.tool.arguments.id": "allowed", "mcp.tool.result": redactedTrace}, got)
+}
+
 func TestTracePolicy(t *testing.T) {
 	a := API{Identity: &Identity{fine: true}, caller: subject{roles: []string{"global.Admin"}}}
 	require.False(t, a.canReadTracePayloads())

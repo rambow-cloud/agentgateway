@@ -58,6 +58,14 @@ func traceAttributes(attrs fields, metadata map[string]bool, payload bool) field
 				visit(path+".", obj)
 				continue
 			}
+			// Only decoded JSON leaves qualify. Never treat typed maps,
+			// structs or raw JSON as allowlisted scalars.
+			switch v.(type) {
+			case nil, bool, string, float64, json.Number, []any:
+			default:
+				hidden[path] = true
+				continue
+			}
 			if payload || metadata[path] {
 				visible[path] = v
 				if !payload {
@@ -72,8 +80,13 @@ func traceAttributes(attrs fields, metadata map[string]bool, payload bool) field
 	}
 	visit("", attrs)
 	for path := range hidden {
-		if parent := traceParent(path); parent != "" && !parents[parent] {
-			path = parent
+		// Do not disclose nested argument names. Preserve visible siblings
+		// and stop at the closest metadata boundary (e.g. mcp.tool).
+		for p := traceParent(path); p != "" && !metadata[path] && !parents[p]; p = traceParent(p) {
+			path = p
+			if strings.Count(path, ".") <= 1 {
+				break
+			}
 		}
 		visible[path] = redactedTrace
 	}
