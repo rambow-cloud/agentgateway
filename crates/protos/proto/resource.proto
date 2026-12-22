@@ -2733,4 +2733,6 @@ message BudgetEnforcement {
   }
   repeated Entry entries = 1;
   bool block_unmatched = 2;
+  // A more-specific enterprise traffic policy can opt out of inherited limits.
+  bool disabled = 3;
 }

@@ -59,14 +59,20 @@ pub struct KubernetesBudgets {
 	windows: BTreeMap<String, KubernetesWindow>,
 	#[serde(skip)]
 	dimensions: std::collections::BTreeSet<String>,
-	block_unmatched: bool,
+	pub(crate) disabled: bool,
+	pub(crate) block_unmatched: bool,
 }
 
 impl KubernetesBudgets {
 	pub(crate) fn compile(
 		snapshot: &crate::types::proto::agent::BudgetEnforcement,
 	) -> anyhow::Result<Self> {
+		ensure!(
+			!snapshot.disabled || (snapshot.entries.is_empty() && !snapshot.block_unmatched),
+			"disabled budget policy must be empty"
+		);
 		let mut out = Self {
+			disabled: snapshot.disabled,
 			block_unmatched: snapshot.block_unmatched,
 			..Self::default()
 		};

@@ -10616,8 +10616,10 @@ type BudgetEnforcement struct {
 	state          protoimpl.MessageState     `protogen:"open.v1"`
 	Entries        []*BudgetEnforcement_Entry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
 	BlockUnmatched bool                       `protobuf:"varint,2,opt,name=block_unmatched,json=blockUnmatched,proto3" json:"block_unmatched,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// A more-specific enterprise traffic policy can opt out of inherited limits.
+	Disabled      bool `protobuf:"varint,3,opt,name=disabled,proto3" json:"disabled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BudgetEnforcement) Reset() {
@@ -10660,6 +10662,13 @@ func (x *BudgetEnforcement) GetEntries() []*BudgetEnforcement_Entry {
 func (x *BudgetEnforcement) GetBlockUnmatched() bool {
 	if x != nil {
 		return x.BlockUnmatched
+	}
+	return false
+}
+
+func (x *BudgetEnforcement) GetDisabled() bool {
+	if x != nil {
+		return x.Disabled
 	}
 	return false
 }
@@ -22529,10 +22538,11 @@ const file_resource_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12K\n" +
 	"\x05value\x18\x02 \x01(\v25.agentgateway.dev.resource.TrafficRoleBindings.ValuesR\x05value:\x028\x01\x1a \n" +
 	"\x06Values\x12\x16\n" +
-	"\x06values\x18\x01 \x03(\tR\x06values\"\xb1\x04\n" +
+	"\x06values\x18\x01 \x03(\tR\x06values\"\xcd\x04\n" +
 	"\x11BudgetEnforcement\x12L\n" +
 	"\aentries\x18\x01 \x03(\v22.agentgateway.dev.resource.BudgetEnforcement.EntryR\aentries\x12'\n" +
-	"\x0fblock_unmatched\x18\x02 \x01(\bR\x0eblockUnmatched\x1a\xa4\x03\n" +
+	"\x0fblock_unmatched\x18\x02 \x01(\bR\x0eblockUnmatched\x12\x1a\n" +
+	"\bdisabled\x18\x03 \x01(\bR\bdisabled\x1a\xa4\x03\n" +
 	"\x05Entry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12Y\n" +
 	"\asubject\x18\x02 \x03(\v2?.agentgateway.dev.resource.BudgetEnforcement.Entry.SubjectEntryR\asubject\x12)\n" +

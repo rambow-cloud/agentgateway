@@ -3259,6 +3259,7 @@ mod tests {
 			)
 		};
 		let mut spec = BudgetEnforcement {
+			disabled: false,
 			block_unmatched: true,
 			entries: vec![],
 		};

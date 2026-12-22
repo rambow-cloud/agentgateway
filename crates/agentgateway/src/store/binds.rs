@@ -1077,7 +1077,7 @@ impl Store {
 					.filter_map(|p| {
 						p.policy
 							.as_traffic_route_phase()
-							.map(|inner| (p.inheritance, inner))
+							.map(|inner| (p.inheritance, Some(&p.target), inner))
 					}),
 			);
 			route_rules.extend(
@@ -1086,11 +1086,11 @@ impl Store {
 					.filter_map(|p| {
 						p.policy
 							.as_traffic_route_phase()
-							.map(|inner| (p.inheritance, inner))
+							.map(|inner| (p.inheritance, Some(&p.target), inner))
 					}),
 			);
 			if let Some(inline) = path.route_inlines.get(idx) {
-				route_rules.extend(inline.iter().map(|p| (PolicyInheritance::Default, p)));
+				route_rules.extend(inline.iter().map(|p| (PolicyInheritance::Default, None, p)));
 			}
 		}
 
@@ -1116,7 +1116,7 @@ impl Store {
 				.filter_map(|p| {
 					p.policy
 						.as_traffic_route_phase()
-						.map(|inner| (p.inheritance, inner))
+						.map(|inner| (p.inheritance, Some(&p.target), inner))
 				});
 
 		let rules = shared_rules.chain(route_rules);
@@ -1124,12 +1124,28 @@ impl Store {
 		let mut authz = Vec::new();
 		let mut authz_locked = false;
 		let mut pol = RoutePolicies::default();
-		for (inheritance, rule) in rules {
+		let mut budget_target = None;
+		let mut budgets_locked = false;
+		for (inheritance, target, rule) in rules {
 			let lock_inheritance = inheritance == PolicyInheritance::Override;
 			match rule {
-				TrafficPolicy::BudgetEnforcement(p) => match &mut pol.budgets {
-					Some(current) => Arc::make_mut(current).include(p),
-					None => pol.budgets = Some(p.clone()),
+				TrafficPolicy::BudgetEnforcement(p) => {
+					// Merge overlapping discovery at the same target only. The next,
+					// more-specific target replaces it unless a parent locked inheritance.
+					if budget_target != target {
+						if budgets_locked {
+							continue;
+						}
+						pol.budgets = None;
+						budget_target = target;
+					}
+					if !p.disabled {
+						budgets_locked |= lock_inheritance;
+						match &mut pol.budgets {
+							Some(current) => Arc::make_mut(current).include(p),
+							None => pol.budgets = Some(p.clone()),
+						}
+					}
 				},
 				TrafficPolicy::LocalRateLimit(p) => {
 					pol
@@ -4271,6 +4287,62 @@ mod tests {
 
 		assert_eq!(selected_timeout(&listener_a), Some(section_timeout));
 		assert_eq!(selected_timeout(&listener_b), Some(set_timeout));
+	}
+
+	#[test]
+	fn kubernetes_budget_inheritance_and_explicit_disable() {
+		use crate::http::budget::KubernetesBudgets;
+		use crate::types::proto::agent::BudgetEnforcement;
+		let listener = listener();
+		let route = route("inference", "ns", Some("HTTPRoute"));
+		let snapshot = |disabled, block_unmatched| {
+			let proto = BudgetEnforcement {
+				disabled,
+				block_unmatched,
+				..Default::default()
+			};
+			TrafficPolicy::BudgetEnforcement(Arc::new(KubernetesBudgets::compile(&proto).unwrap()))
+		};
+		for (locked, disabled, expected) in [
+			(false, true, None),
+			(false, false, Some(false)),
+			(true, true, Some(true)),
+			(true, false, Some(true)),
+		] {
+			let mut store = Store::default();
+			insert_traffic_policy(
+				&mut store,
+				"gateway",
+				0,
+				PolicyTarget::Gateway(agent::ListenerTarget {
+					gateway_name: listener.gateway_name.clone(),
+					gateway_namespace: listener.gateway_namespace.clone(),
+					listener_name: None,
+					port: None,
+				}),
+				if locked {
+					PolicyInheritance::Override
+				} else {
+					PolicyInheritance::Default
+				},
+				snapshot(false, true),
+			);
+			insert_traffic_policy(
+				&mut store,
+				"route",
+				0,
+				PolicyTarget::Route(route.clone()),
+				PolicyInheritance::Default,
+				snapshot(disabled, false),
+			);
+			let pol = store.route_policies(&RoutePath {
+				listener: &listener,
+				service: None,
+				routes: vec![&route],
+				route_inlines: vec![&[]],
+			});
+			assert_eq!(pol.budgets.map(|p| p.block_unmatched), expected);
+		}
 	}
 
 	#[test]
