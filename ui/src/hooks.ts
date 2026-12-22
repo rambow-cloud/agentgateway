@@ -96,8 +96,14 @@ export function runtimeConfigError(runtime: RuntimeInfo | undefined) {
 }
 
 function accessScope(data?: RuntimeInfo) {
-	if (!data?.ui.access && !data?.ui.governance && !data?.user?.subject) return undefined;
-	return [data.user?.subject, data.ui.access, data.ui.governance];
+	if (
+		!data?.ui.access &&
+		!data?.ui.governance &&
+		!data?.user?.subject &&
+		!data?.ui.features?.keyAccess
+	)
+		return undefined;
+	return [data.user?.subject, data.ui.access, data.ui.governance, data.ui.features?.keyAccess];
 }
 
 export function useRuntimeInfo(options?: { watchAccess?: boolean }) {
@@ -623,6 +629,7 @@ const singletonKinds = new Set<ConfigResourceKind>([
 export function useUpsertConfigResource() {
 	const queryClient = useQueryClient();
 	return useMutation({
+		gcTime: 0,
 		mutationFn: async (input: UpsertConfigResourceInput) => {
 			await requireWritableRuntime(queryClient);
 			const previousId = input.previousId;

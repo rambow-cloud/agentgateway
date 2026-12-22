@@ -111,7 +111,13 @@ export function Shell() {
 			) : runtime.isPending ? null : restricted ? (
 				<AccessPage />
 			) : (
-				<Outlet key={JSON.stringify([runtime.data.user?.subject, runtime.data.ui.governance])} />
+				<Outlet
+					key={JSON.stringify([
+						runtime.data.user?.subject,
+						runtime.data.ui.governance,
+						runtime.data.ui.features?.keyAccess
+					])}
+				/>
 			)}
 		</AppLayout>
 	);
@@ -316,6 +322,7 @@ function navigationGroups(
 			features?.dimensions && { to: '/llm/dimensions', label: 'Dimensions', icon: ListTree },
 		!dumpMode &&
 			features?.costManagement !== false &&
+			(!features?.keyAccess || features.keyAccess.viewGlobal || features.keyAccess.viewLlm) &&
 			(!grants || !!grants.virtualKeys || !!grants.roles) && {
 				to: '/access/api-keys',
 				label: 'Virtual Keys',

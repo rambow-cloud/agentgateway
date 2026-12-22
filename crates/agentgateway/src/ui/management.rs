@@ -318,6 +318,14 @@ impl Permissions {
 			})
 		})
 	}
+	// Name-scoped grants are validated against the submitted key at write time.
+	pub(super) fn can_create_key(&self, resource: &str) -> bool {
+		self.matches(resource, Access::Manage).any(|g| {
+			g.scope.as_ref().is_none_or(|s| {
+				(s.owner.is_none() || self.user.is_some()) && s.names.as_ref().is_none_or(|n| !n.is_empty())
+			})
+		})
+	}
 	pub(super) fn permits_route(&self, path: &str, read: bool) -> bool {
 		use Access::*;
 		let access = if read { View } else { Manage };

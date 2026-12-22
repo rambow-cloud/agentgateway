@@ -35,3 +35,19 @@ rbac:
 策略按任一主体匹配，多个策略、预设与 grants 的授权取并集。默认用户依次取 API key 的保留所有者、JWT email 和 sub，组来自 JWT groups。自定义字段使用 `config.standardAttributes.user`、`config.standardAttributes.group`。修改归属前校验历史日志、预算和密钥记录。自定义 CEL 必须使用可信声明。viewer 可以读取其他用户的密钥和模型中内联的配置，请只分配给受信人员。
 
 当前交付覆盖文件策略、资源列表与写入、日志和分析的本人范围。旧版按密钥计数的预算没有可信主体，不能据显示名判定归属，因此默认不会出现在个人额度中。主体预算、审批、数据库中编辑管理策略以及菜单和操作对齐分别在后续任务中验收。
+
+## 校验虚拟密钥的创建人与轮换
+
+[官方 Key owners](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/virtual-keys/#key-owners) 区分登录用户创建的键和本地管理端口、文件创建的键。通过管理网关签发时，后端根据可信身份写入 `metadata["agentgateway.dev/owner"]`。编辑和轮换保留原 owner。客户端不能添加或转移该字段。无 owner 时不会取当前查看者补齐。文件中显式指定的元数据属于受信配置。
+
+在仓库根目录，将 AGW_TEST_TENANT_DATABASE_URL 设为独立、可丢弃的空 PostgreSQL 库，准备 Python cryptography、pnpm 前端依赖和 Playwright Chromium。不要使用生产数据库。测试使用本机监听器、临时签名身份和文件 JWKS。它不连接真实 IdP 或付费模型。
+
+```bash
+(cd ui && pnpm build)
+cargo build --locked -p agentgateway-app --features ui,schema
+export AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway"
+export AGW_TEST_BROWSER=1 AGW_SCREENSHOTS="$(mktemp -d)"
+python3 examples/standalone-rbac/verify.py --owners
+```
+
+分别用 self-service、viewer 和 admin 验证权限。自助用户从 Virtual Keys 选择 New key，签发本人 LLM 密钥。编辑时在 Key value 旁选择 Edit 并填入替换值，保存后旧值失效。按键值计数的预算在轮换时重新开始，参见[官方轮换说明](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/virtual-keys/)。请勿上传凭据、数据库连接或展示明文的截图。

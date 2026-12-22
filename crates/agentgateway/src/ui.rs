@@ -74,8 +74,10 @@ impl App {
 	}
 
 	fn budget_writes(&self) -> bool {
-		self.state.database.is_some()
-			&& !self.state.storage.is_read_only()
+		self.state.database.is_some() && self.resource_writes()
+	}
+	fn resource_writes(&self) -> bool {
+		!self.state.storage.is_read_only()
 			&& self.state.fleet.is_none()
 			&& match self.state.storage.mode {
 				ConfigStoreMode::File => {
@@ -512,7 +514,8 @@ async fn authorize_route(
 			cel::Value::String(value) if !value.is_empty() => Some(value.to_string()),
 			_ => None,
 		});
-	let rules = if request.extensions().get::<AdminListener>().is_none() && app.state.rbac.is_none() {
+	let admin = request.extensions().get::<AdminListener>().is_some();
+	let rules = if !admin && app.state.rbac.is_none() {
 		let reload = app.state.config_reload_status.state.read().unwrap();
 		if reload.config.is_none() && app.state.xds.local_config.is_some() {
 			return Err(ErrorResponse::Status(
@@ -530,6 +533,9 @@ async fn authorize_route(
 			return Err(access::denied());
 		}
 		p.user.clone()
+	} else if admin {
+		// The private listener has no signed-in creator, even with custom log attributes.
+		None
 	} else {
 		user
 	};
@@ -613,7 +619,19 @@ struct RuntimeUiInfo {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RuntimeKeyAccess {
+	user: Option<String>,
+	view_global: bool,
+	view_llm: bool,
+	create_global: bool,
+	create_llm: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RuntimeFeatures {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	key_access: Option<RuntimeKeyAccess>,
 	budget_database: bool,
 	cost_management_writes: bool,
 	dimensions: bool,
@@ -640,6 +658,8 @@ enum ConfigResourceSource {
 struct UiConfigResource {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	resource_kind: Option<&'static str>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	editable: Option<bool>,
 	/// The resource kind.
 	kind: ConfigResourceKind,
 	/// The resource id, unique within its kind.
@@ -701,6 +721,7 @@ impl From<ConfigResource> for UiConfigResource {
 	fn from(resource: ConfigResource) -> Self {
 		Self {
 			resource_kind: None,
+			editable: None,
 			kind: resource.kind,
 			id: resource.id,
 			uid: resource.uid,
@@ -720,6 +741,7 @@ impl From<PreparedResource> for UiConfigResource {
 	fn from(resource: PreparedResource) -> Self {
 		Self {
 			resource_kind: None,
+			editable: None,
 			kind: resource.kind,
 			id: resource.id,
 			uid: None,
@@ -822,6 +844,16 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			},
 			ui: RuntimeUiInfo {
 				features: RuntimeFeatures {
+					key_access: permissions.map(|p| {
+						let writable = app.resource_writes();
+						RuntimeKeyAccess {
+							user: p.user.clone(),
+							view_global: p.permits_route("/api/config/resources/identity.apiKey", true),
+							view_llm: p.permits_route("/api/config/resources/llm.apiKey", true),
+							create_global: writable && p.can_create_key("identity.apiKey"),
+							create_llm: writable && p.can_create_key("llm.apiKey"),
+						}
+					}),
 					budget_database: app.state.database.is_some(),
 					cost_management_writes: app.budget_writes()
 						&& access.as_ref().is_none_or(|a| a.platform_admin)
@@ -1212,6 +1244,17 @@ async fn list_resources(
 	}
 	resources.retain(|r| matches!(&r.value, ResourceValue::Json(v) if auth.allows(r.kind, &r.id, v, management::Access::View)));
 	for row in &mut resources {
+		if auth.permissions.is_some()
+			&& crate::config_store::is_api_key_kind(row.kind)
+			&& let ResourceValue::Json(value) = &row.value
+		{
+			row.editable = Some(
+				app.resource_writes()
+					&& (app.state.storage.mode == ConfigStoreMode::File
+						|| matches!(row.source, ConfigResourceSource::Database))
+					&& auth.allows(row.kind, &row.id, value, management::Access::Manage),
+			);
+		}
 		if inventory && row.resource_kind.is_none() {
 			row.resource_kind = Some("Provider");
 			row.value = ResourceValue::Json(serde_json::json!({"type":"ai","name":row.id}));

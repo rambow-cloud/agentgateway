@@ -94,6 +94,10 @@ def verify(tmp):
             }
         )
     )
+    if "--owners" in sys.argv:
+        import owner_check
+
+        return owner_check.check(tmp, binary, issuer, jwks, auth, port)
     if "--archive" in sys.argv:
         import archive_check
 
