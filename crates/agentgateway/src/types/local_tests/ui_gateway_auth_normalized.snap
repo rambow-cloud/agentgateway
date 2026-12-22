@@ -71,6 +71,12 @@ listener_routes:
           - path:
               pathPrefix: /api/logs
           - path:
+              pathPrefix: /api/audit
+          - path:
+              pathPrefix: /api/scim
+          - path:
+              pathPrefix: /api/accounting
+          - path:
               pathPrefix: /api/costs
           - path:
               pathPrefix: /api/budgets
