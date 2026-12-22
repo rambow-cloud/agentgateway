@@ -362,9 +362,13 @@ impl AuthorizationContext {
 				_ => value.get("name").and_then(Value::as_str),
 			}
 			.filter(|name| !name.is_empty());
-			let owner = value
-				.pointer("/metadata/agentgateway.dev~1owner")
-				.and_then(Value::as_str);
+			let owner = if kind == LlmBudget {
+				p.budget_owner(value)
+			} else {
+				value
+					.pointer("/metadata/agentgateway.dev~1owner")
+					.and_then(Value::as_str)
+			};
 			p.allows(kind.as_str(), access, name, owner)
 		})
 	}
@@ -621,7 +625,7 @@ struct UiConfigResource {
 	/// The resource, in the configuration file format of its kind. The value is an object for
 	/// non-policy kinds. For policy kinds, it has the policy's configuration shape, which can be an
 	/// array or null for some IDs.
-	value: Value,
+	value: ResourceValue,
 	source: ConfigResourceSource,
 	/// The stored revision, incremented on each change. Present only for stored resources.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -639,6 +643,23 @@ struct UiConfigResource {
 	result: Option<crate::config_store::WriteResult>,
 }
 
+// Keep file-owned nanodollar amounts as numeric JSON literals on the wire.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ResourceValue {
+	Json(Value),
+	PreciseBudget {
+		#[serde(flatten)]
+		fields: serde_json::Map<String, Value>,
+		limit: ExactLimit,
+	},
+}
+#[derive(Serialize)]
+struct ExactLimit {
+	unit: Value,
+	amount: Box<serde_json::value::RawValue>,
+}
+
 /// A list of configuration resources.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -653,7 +674,7 @@ impl From<ConfigResource> for UiConfigResource {
 			kind: resource.kind,
 			id: resource.id,
 			uid: resource.uid,
-			value: resource.value,
+			value: ResourceValue::Json(resource.value),
 			source: ConfigResourceSource::Database,
 			revision: Some(resource.revision),
 			created_at: Some(resource.created_at),
@@ -669,7 +690,7 @@ impl From<PreparedResource> for UiConfigResource {
 			kind: resource.kind,
 			id: resource.id,
 			uid: None,
-			value: resource.value,
+			value: ResourceValue::Json(resource.value),
 			source: ConfigResourceSource::File,
 			revision: None,
 			created_at: None,
@@ -913,6 +934,7 @@ async fn write_config(
 	Json(config_json): Json<Value>,
 ) -> Result<Json<Value>, ErrorResponse> {
 	app.ensure_file_writable()?;
+	let _writer = app.state.config_reload_status.file_write.lock().await;
 	persist_file_config(&app, &config_json).await?;
 	Ok(Json(
 		serde_json::json!({"status": "success", "message": "Configuration written successfully"}),
@@ -934,6 +956,7 @@ async fn write_raw_config(
 ) -> Result<Json<Value>, ErrorResponse> {
 	ensure_yaml_content_type(&headers)?;
 	app.ensure_file_writable()?;
+	let _writer = app.state.config_reload_status.file_write.lock().await;
 	let file_path = config_file_path(&app)?;
 	write_validated_config(&app, &file_path, body).await?;
 	Ok(Json(
@@ -964,6 +987,17 @@ async fn persist_file_config(app: &App, config_json: &Value) -> Result<(), Error
 			format!("{CONFIG_SCHEMA_HEADER}{content}")
 		}
 	};
+	if current.contains("budgets") {
+		let precise = crate::http::budget::amounts::precise_limits(&current)?;
+		if !precise.is_empty()
+			&& precise != crate::http::budget::amounts::precise_limits(&yaml_file_content)?
+		{
+			return Err(ErrorResponse::Status(
+				StatusCode::UNPROCESSABLE_ENTITY,
+				"Edit high precision budget limits in the YAML configuration file.".into(),
+			));
+		}
+	}
 	write_validated_config(app, &file_path, yaml_file_content).await
 }
 
@@ -1056,8 +1090,15 @@ async fn list_resources(
 	kind: Option<ConfigResourceKind>,
 ) -> Result<UiConfigResourcesResponse, ErrorResponse> {
 	let mut resources = Vec::new();
+	let mut precise = std::collections::HashMap::new();
 	if app.state.xds.local_config.is_some() {
-		let config = read_file_config(app).await?;
+		let source = app.cfg()?.read_to_string().await?;
+		let config: Value = yaml::from_str(&source)?;
+		if kind.is_none_or(|k| k == ConfigResourceKind::LlmBudget)
+			&& config.pointer("/llm/budgets").is_some()
+		{
+			precise = crate::http::budget::amounts::precise_limits(&source)?;
+		}
 		resources.extend(
 			crate::config_store::file_config_resources(&config, kind)
 				.into_iter()
@@ -1092,7 +1133,23 @@ async fn list_resources(
 				.map(UiConfigResource::from),
 		);
 	}
-	resources.retain(|r| auth.allows(r.kind, &r.id, &r.value, management::Access::View));
+	resources.retain(|r| matches!(&r.value, ResourceValue::Json(v) if auth.allows(r.kind, &r.id, v, management::Access::View)));
+	for row in &mut resources {
+		if row.kind == ConfigResourceKind::LlmBudget
+			&& matches!(row.source, ConfigResourceSource::File)
+			&& let Some(text) = precise.remove(&row.id)
+			&& let ResourceValue::Json(Value::Object(fields)) = &mut row.value
+		{
+			let mut limit = fields.remove("limit").unwrap_or_default();
+			row.value = ResourceValue::PreciseBudget {
+				fields: std::mem::take(fields),
+				limit: ExactLimit {
+					unit: limit["unit"].take(),
+					amount: serde_json::value::RawValue::from_string(text).map_err(anyhow::Error::from)?,
+				},
+			};
+		}
+	}
 	Ok(UiConfigResourcesResponse { resources })
 }
 
@@ -1101,15 +1158,30 @@ async fn read_file_config(app: &App) -> Result<Value, ErrorResponse> {
 	yaml::from_str(&config).map_err(ErrorResponse::Anyhow)
 }
 
+fn resource_body<T: serde::de::DeserializeOwned>(
+	kind: ConfigResourceKind,
+	body: &serde_json::value::RawValue,
+	batch: bool,
+) -> Result<T, ErrorResponse> {
+	let parsed = serde_json::from_str(body.get())
+		.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+	if kind == ConfigResourceKind::LlmBudget {
+		crate::http::budget::amounts::validate_request(body.get(), batch)
+			.map_err(|e| ErrorResponse::Status(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+	}
+	Ok(parsed)
+}
+
 async fn upsert_config_resources_by_kind(
 	State(app): State<App>,
 	Extension(auth): Extension<AuthorizationContext>,
 	Path(kind): Path<String>,
 	headers: HeaderMap,
-	Json(mut request): Json<ConfigResourceUpsertRequest>,
+	Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
 	app.ensure_writable()?;
 	let kind = parse_api_kind(&kind)?;
+	let mut request: ConfigResourceUpsertRequest = resource_body(kind, &body, true)?;
 	let create_only = parse_if_none_match(&headers)?;
 	let generated = if crate::config_store::is_api_key_kind(kind) {
 		crate::config_store::generate_api_keys(&mut request).map_err(resource_api_error)?
@@ -1118,8 +1190,8 @@ async fn upsert_config_resources_by_kind(
 	};
 	let mut response = upsert_config_resources(&app, &auth, kind, request, None, create_only).await?;
 	for (resource, key) in response.resources.iter_mut().zip(generated) {
-		if let Some(key) = key {
-			resource.value["key"] = key.into();
+		if let (Some(key), ResourceValue::Json(value)) = (key, &mut resource.value) {
+			value["key"] = key.into();
 		}
 	}
 	Ok(Json(response))
@@ -1169,6 +1241,7 @@ async fn upsert_config_resources(
 		}
 	}
 	if app.state.storage.mode == ConfigStoreMode::File {
+		let _writer = app.state.config_reload_status.file_write.lock().await;
 		let mut prepared =
 			crate::config_store::prepare_resources(kind, request).map_err(resource_api_error)?;
 		let mut config = read_file_config(app).await?;
@@ -1314,15 +1387,17 @@ async fn update_config_resource(
 	Extension(auth): Extension<AuthorizationContext>,
 	Path((kind, id)): Path<(String, String)>,
 	headers: HeaderMap,
-	Json(mut resource): Json<crate::config_store::ConfigResourceUpsert>,
+	Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
 	app.ensure_writable()?;
 	let kind = parse_api_kind(&kind)?;
+	let mut resource: crate::config_store::ConfigResourceUpsert = resource_body(kind, &body, false)?;
 	let if_match = parse_if_match(&headers)?;
 	if app.state.storage.mode == ConfigStoreMode::Hybrid && kind.settings_fields().is_some() {
 		remove_file_owned_settings(kind, &read_file_config(&app).await?, &mut resource.value)?;
 	}
 	if app.state.storage.mode == ConfigStoreMode::File {
+		let _writer = app.state.config_reload_status.file_write.lock().await;
 		return update_file_config_resource(&app, &auth, kind, &id, resource.value)
 			.await
 			.map(Json);
@@ -1511,6 +1586,7 @@ async fn delete_config_resource(
 	let kind = parse_api_kind(&kind)?;
 	let if_match = parse_if_match(&headers)?;
 	if app.state.storage.mode == ConfigStoreMode::File {
+		let _writer = app.state.config_reload_status.file_write.lock().await;
 		let mut config = read_file_config(&app).await?;
 		if let Some(old) = crate::config_store::file_config_resource(&config, kind, &id) {
 			auth.require_manage(kind, &id, old)?;
@@ -1690,6 +1766,7 @@ async fn refresh_base_costs(
 			.map_err(|err| ErrorResponse::Anyhow(err.into()));
 	}
 	app.ensure_file_writable()?;
+	let _writer = app.state.config_reload_status.file_write.lock().await;
 	let base_costs_file = if let Some(file) = configured_file {
 		file.clone()
 	} else {
@@ -2448,6 +2525,165 @@ false,
 					uuid::Uuid::parse_str(value["resources"][0]["uid"].as_str().unwrap()).unwrap();
 				assert_eq!(returned_uid, *uid.get_or_insert(returned_uid));
 			}
+		}
+	}
+
+	#[tokio::test]
+	async fn budget_resources_round_trip_in_file_and_hybrid() {
+		const COLLECTION: &str = "/api/config/resources/llm.budget";
+		const ITEM: &str = "/api/config/resources/llm.budget/team";
+		for mode in [ConfigStoreMode::File, ConfigStoreMode::Hybrid] {
+			let dir = tempfile::tempdir().unwrap();
+			let path = dir.path().join("config.yaml");
+			let db = crate::database::DatabaseConfig {
+				url: format!("sqlite://{}", dir.path().join("config.db").display()),
+				max_connections: None,
+			};
+			let config = serde_json::json!({
+			 "config":{"database":{"url":db.url}},
+			 "llm":{"models":[{"name":"mini","provider":"openAI","params":{"model":"mini","apiKey":"fixture"}}],
+				"budgets":[{"name":"baseline","limit":{"unit":"Tokens","amount":42},"onBudgetExceeded":"Audit"}]}
+			});
+			let base = yaml::to_string(&config).unwrap();
+			fs_err::write(&path, &base).unwrap();
+			let mut app = test_app(false);
+			if mode == ConfigStoreMode::Hybrid {
+				app.config_resource_store = Some(crate::config_store::setup(&db).await.unwrap());
+			}
+			let state = Arc::get_mut(&mut app.state).unwrap();
+			state.storage.mode = mode;
+			state.database = Some(db);
+			state.xds.local_config = Some(ConfigSource::File(path.clone()));
+			let router = router(
+				app.state,
+				app.model_catalog,
+				app.config_resource_store,
+				app.resource_manager,
+				&EMPTY_ASSETS_DIR,
+			);
+			let send = async |method: &str, uri: &str, version: Option<&str>, body: Value| {
+				let mut req = axum::extract::Request::builder()
+					.method(method)
+					.uri(uri)
+					.header("content-type", "application/json");
+				if let Some(v) = version {
+					req = req.header(
+						if v == "*" {
+							"if-none-match"
+						} else {
+							"if-match"
+						},
+						v,
+					);
+				}
+				let response = router
+					.clone()
+					.oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap())
+					.await
+					.unwrap();
+				let status = response.status();
+				let data = axum::body::to_bytes(response.into_body(), usize::MAX)
+					.await
+					.unwrap();
+				(
+					status,
+					serde_json::from_slice::<Value>(&data)
+						.unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&data).into_owned())),
+				)
+			};
+			let mut entry = serde_json::json!({"name":"team","subject":{"model":"*"},"limit":{"unit":"USD","amount":0.123456789},"onBudgetExceeded":"Block","onUnresolvedSubject":"Block"});
+			let create = serde_json::json!({"resources":[{"value":entry}]});
+			for (unit, amount) in [
+				("Tokens", "1000000000000000000.1"),
+				("Tokens", "9007199254740993.0"),
+				("Tokens", "9007199254740993e0"),
+				("USD", "1000000000.000000001"),
+			] {
+				let raw = create
+					.to_string()
+					.replace("0.123456789", amount)
+					.replace("USD", unit);
+				let req = axum::extract::Request::builder()
+					.method("PUT")
+					.uri(COLLECTION)
+					.header("content-type", "application/json")
+					.body(axum::body::Body::from(raw))
+					.unwrap();
+				assert_eq!(
+					router.clone().oneshot(req).await.unwrap().status(),
+					StatusCode::UNPROCESSABLE_ENTITY
+				);
+			}
+			let ((a, first), (b, second)) = tokio::join!(
+				send("PUT", COLLECTION, Some("*"), create.clone()),
+				send("PUT", COLLECTION, Some("*"), create)
+			);
+			let mut results = [a, b];
+			results.sort();
+			assert_eq!(
+				results,
+				[StatusCode::OK, StatusCode::CONFLICT],
+				"{first} {second}"
+			);
+			let list = async || {
+				let (status, result) = send("GET", COLLECTION, None, Value::Null).await;
+				assert_eq!(status, StatusCode::OK, "{result}");
+				result["resources"].as_array().unwrap().clone()
+			};
+			let rows = list().await;
+			assert_eq!(rows.len(), 2);
+			assert_eq!(
+				rows.iter().find(|r| r["id"] == "team").unwrap()["value"],
+				entry
+			);
+			entry["limit"]["amount"] = 1.into();
+			let (status, result) = send("PUT", ITEM, Some("1"), serde_json::json!({"value":entry})).await;
+			assert_eq!(status, StatusCode::OK, "{result}");
+			if mode == ConfigStoreMode::Hybrid {
+				assert_eq!(
+					send("DELETE", ITEM, Some("1"), Value::Null).await.0,
+					StatusCode::PRECONDITION_FAILED
+				);
+				assert_eq!(fs_err::read_to_string(&path).unwrap(), base);
+			}
+			entry["subject"] = serde_json::json!({"unknown":"*"});
+			assert!(
+				!send("PUT", ITEM, Some("2"), serde_json::json!({"value":entry}))
+					.await
+					.0
+					.is_success()
+			);
+			assert_eq!(
+				list().await.iter().find(|r| r["id"] == "team").unwrap()["value"]["limit"]["amount"],
+				1
+			);
+			assert_eq!(
+				send("DELETE", ITEM, Some("2"), Value::Null).await.0,
+				StatusCode::OK
+			);
+			let rows = list().await;
+			assert_eq!(rows.len(), 1);
+			assert_eq!(rows[0]["id"], "baseline");
+			let exact = "1000000000.000000001";
+			let original = fs_err::read_to_string(&path).unwrap();
+			fs_err::write(
+				&path,
+				original
+					.replace("Tokens", "USD")
+					.replace("amount: 42", &format!("amount: {exact}")),
+			)
+			.unwrap();
+			let req = axum::extract::Request::builder()
+				.uri(COLLECTION)
+				.body(axum::body::Body::empty())
+				.unwrap();
+			let response = router.clone().oneshot(req).await.unwrap();
+			assert_eq!(response.status(), StatusCode::OK);
+			let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			let body = std::str::from_utf8(&bytes).unwrap();
+			assert!(body.contains(&format!("\"amount\":{exact}")), "{body}");
 		}
 	}
 

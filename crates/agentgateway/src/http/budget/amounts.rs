@@ -33,6 +33,8 @@ struct Key {
 }
 #[derive(Deserialize)]
 struct Entry {
+	#[serde(default)]
+	name: String,
 	limit: Limit,
 }
 #[derive(Deserialize)]
@@ -145,4 +147,71 @@ pub(crate) fn render_overlay(base: &str, merged: &serde_json::Value) -> anyhow::
 		"failed to preserve exact budget amounts"
 	);
 	Ok(yaml.get_string().to_owned())
+}
+
+// Validate the wire amount before the resource API persists a generic JSON
+// number. Never silently round a fractional token or a high precision USD cap.
+pub(crate) fn validate_request(source: &str, batch: bool) -> anyhow::Result<()> {
+	#[derive(Deserialize)]
+	struct Item {
+		value: Entry,
+	}
+	#[derive(Deserialize)]
+	struct Batch {
+		resources: Vec<Item>,
+	}
+	let items = if batch {
+		crate::yaml::from_str::<Batch>(source)?.resources
+	} else {
+		vec![crate::yaml::from_str::<Item>(source)?]
+	};
+	for (i, item) in items.iter().enumerate() {
+		anyhow::ensure!(
+			serde_json::from_str::<BudgetAmount>(&item.value.limit.amount)?.decimal()
+				== item.value.amount()?.decimal(),
+			"resources[{i}].value.limit.amount would lose precision. Use the YAML configuration file."
+		);
+	}
+	Ok(())
+}
+
+/// Limits whose exact literal cannot pass through a generic JSON value.
+pub(crate) fn precise_limits(source: &str) -> anyhow::Result<HashMap<String, String>> {
+	let file: File = crate::yaml::from_str(source)?;
+	let mut limits = HashMap::new();
+	let parsed: serde_json::Value = crate::yaml::from_str(source)?;
+	for (i, entry) in file.llm.unwrap_or_default().budgets.into_iter().enumerate() {
+		let encoded = &parsed["llm"]["budgets"][i]["limit"]["amount"];
+		if !encoded.is_number() {
+			// Leave environment references untouched until runtime expansion.
+			continue;
+		}
+		let amount = entry.amount()?;
+		if serde_json::from_value::<BudgetAmount>(encoded.clone())?.decimal() != amount.decimal() {
+			limits.insert(entry.name, amount.to_string());
+		}
+	}
+	Ok(limits)
+}
+
+#[test]
+fn precise_file_limits_respect_yaml_types() {
+	let values = precise_limits(
+		r#"
+llm:
+  budgets:
+  - {name: normal, limit: {amount: 9007199254740993}}
+  - {name: decimal, limit: {amount: 9007199254740993.0}}
+  - {name: exponent, limit: {amount: 9007199254740993e0}}
+  - {name: variable, limit: {amount: $BUDGET_LIMIT}}
+"#,
+	)
+	.unwrap();
+	assert_eq!(values.len(), 2);
+	for key in ["decimal", "exponent"] {
+		assert_eq!(
+			values[key].parse::<Decimal>().unwrap(),
+			Decimal::from(9007199254740993i64)
+		);
+	}
 }

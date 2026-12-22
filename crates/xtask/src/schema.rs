@@ -153,6 +153,11 @@ fn add_resources(config_json: &str) -> Result<(String, String)> {
 				"An item of `llm.models[]`".to_string(),
 				"`id`, or `name` if unset",
 			),
+			ConfigResourceKind::LlmBudget => (
+				r("AttributeBudget"),
+				"An item of `llm.budgets[]`".to_string(),
+				"`name`",
+			),
 			ConfigResourceKind::LlmVirtualModel => (
 				r("LocalLLMVirtualModel"),
 				"An item of `llm.virtualModels[]`".to_string(),

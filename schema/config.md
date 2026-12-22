@@ -12,7 +12,7 @@
 |`rbac.policies[].subjects[].expression`|string||
 |`rbac.policies[].preset`|enum|Possible values: `admin`, `viewer`, `self-service`.|
 |`rbac.policies[].grants`|[]object||
-|`rbac.policies[].grants[].resource`|enum|Possible values: `*`, `llm.*`, `mcp.*`, `traffic.*`, `config`, `logs`, `analytics`, `llm.budget`, `identity.settings`, `session.key`, `modelCatalog`, `llm.provider`, `llm.model`, `llm.virtualModel`, `llm.apiKey`, `llm.policy`, `mcp.target`, `mcp.policy`, `llm.settings`, `mcp.settings`, `traffic.gateway`, `identity.apiKey`, `traffic.route`, `traffic.tcpRoute`, `ui.policy`, `frontend.policy`.|
+|`rbac.policies[].grants[].resource`|enum|Possible values: `*`, `llm.*`, `mcp.*`, `traffic.*`, `config`, `logs`, `analytics`, `identity.settings`, `session.key`, `modelCatalog`, `llm.provider`, `llm.model`, `llm.budget`, `llm.virtualModel`, `llm.apiKey`, `llm.policy`, `mcp.target`, `mcp.policy`, `llm.settings`, `mcp.settings`, `traffic.gateway`, `identity.apiKey`, `traffic.route`, `traffic.tcpRoute`, `ui.policy`, `frontend.policy`.|
 |`rbac.policies[].grants[].access`|enum|Possible values: `view`, `propose`, `manage`.|
 |`rbac.policies[].grants[].scope`|object||
 |`rbac.policies[].grants[].scope.names`|[]string||
@@ -8653,6 +8653,7 @@ Values accepted by the `/api/config/resources/{kind}` API. The JSON schema for e
 |`modelCatalog`|`base` and `custom` catalogs, merged ahead of `config.modelCatalog[]`|`default`|Yes|
 |`llm.provider`|An item of `llm.providers[]`|`name`|Yes|
 |`llm.model`|An item of `llm.models[]`|`id`, or `name` if unset|Yes|
+|`llm.budget`|An item of `llm.budgets[]`|`name`|Yes|
 |`llm.virtualModel`|An item of `llm.virtualModels[]`|`name`|Yes|
 |`llm.apiKey`|An item of `llm.policies.apiKey.keys[]`. Metadata prefixed with `agentgateway.dev/` is managed by agentgateway|Generated, and stored in `metadata` under `agentgateway.dev/id`|Yes. Each request creates a new key.|
 |`llm.policy`|`llm.policies.<id>`. Manage `apiKey.keys` through `llm.apiKey`|Field name, such as `apiKey`|Use item `PUT`|

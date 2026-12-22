@@ -108,7 +108,6 @@ fn resources() -> impl Iterator<Item = &'static str> {
 		"config",
 		"logs",
 		"analytics",
-		"llm.budget",
 		"identity.settings",
 		"session.key",
 	]
@@ -224,6 +223,7 @@ fn strings(value: &Value<'_>) -> Vec<String> {
 #[derive(Clone)]
 pub(super) struct Permissions {
 	pub user: Option<String>,
+	groups: Vec<String>,
 	grants: Vec<Grant>,
 }
 
@@ -272,11 +272,29 @@ impl Rules {
 			}
 			grants.extend_from_slice(&policy.grants);
 		}
-		Permissions { user, grants }
+		Permissions {
+			user,
+			groups,
+			grants,
+		}
 	}
 }
 
 impl Permissions {
+	pub(super) fn budget_owner(&self, value: &serde_json::Value) -> Option<&str> {
+		let subject = value.get("subject")?;
+		let user = self.user.as_deref()?;
+		if user == "*" || subject.get("user")?.as_str()? != user {
+			return None;
+		}
+		if let Some(group) = subject.get("group") {
+			let group = group.as_str()?;
+			if group == "*" || !self.groups.iter().any(|g| g == group) {
+				return None;
+			}
+		}
+		Some(user)
+	}
 	fn matches(&self, resource: &str, access: Access) -> impl Iterator<Item = &Grant> {
 		self.grants.iter().filter(move |g| {
 			g.access >= access
@@ -470,11 +488,59 @@ policies:
 		assert!(auth.authorize_write(&mut key, "test", Some(&prev)).is_err());
 	}
 	#[test]
+	fn personal_budgets_require_exact_user_and_optional_group() {
+		use super::super::AuthorizationContext;
+		use crate::config_store::{ConfigResourceKind::LlmBudget, PreparedResource};
+		let auth = |config: &str| AuthorizationContext {
+			permissions: Some(with_claims(config, json!(["developers", "finance"]))),
+			..Default::default()
+		};
+		let viewer = auth(SAMPLE);
+		let manager = auth(&SAMPLE.replace(
+			"preset: self-service",
+			"grants: [{resource: llm.budget, access: manage, scope: {owner: self}}]",
+		));
+		let own = json!({"name":"personal","subject":{"user":"alice@example.org"}});
+		for (subject, allowed) in [
+			(json!({"user":"alice@example.org"}), true),
+			(json!({"user":"alice@example.org","group":"finance"}), true),
+			(json!({"user":"alice@example.org","group":"other"}), false),
+			(json!({"user":"bob","group":"finance"}), false),
+			(json!({"user":"*"}), false),
+			(json!({"group":"finance"}), false),
+			(json!({}), false),
+		] {
+			let value = json!({"name":"personal","subject":subject});
+			assert_eq!(viewer.allows(LlmBudget, "personal", &value, View), allowed);
+			assert!(!viewer.allows(LlmBudget, "personal", &value, Manage));
+			let mut edit = PreparedResource {
+				kind: LlmBudget,
+				id: "personal".into(),
+				value: value.clone(),
+			};
+			assert_eq!(
+				manager
+					.authorize_write(&mut edit, "personal", Some(&own))
+					.is_ok(),
+				allowed
+			);
+			edit.value = own.clone();
+			assert_eq!(
+				manager
+					.authorize_write(&mut edit, "personal", Some(&value))
+					.is_ok(),
+				allowed
+			);
+		}
+	}
+
+	#[test]
 	fn scopes_use_config_names_and_keys_retain_creator() {
 		use super::super::AuthorizationContext;
 		use crate::config_store::{ConfigResourceKind::*, PreparedResource};
 		for (resource, kind, id) in [
 			("llm.model", LlmModel, "different"),
+			("llm.budget", LlmBudget, "different"),
 			("mcp.target", McpTarget, "/endpoint:public"),
 			("mcp.policy", McpPolicy, "/endpoint:public"),
 		] {
