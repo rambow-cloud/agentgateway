@@ -200,7 +200,11 @@ export function mcpRouteId(route: ConfigResource, backend: ConfigResource) {
 	)
 		return [route.uid, route.resourceVersion, backend.uid, backend.resourceVersion].join(':');
 }
-export function destinationRoutes(destination: ConfigResource, routes: ConfigResource[]) {
+export function destinationRoutes(
+	destination: ConfigResource,
+	routes: ConfigResource[],
+	includeInactive = false
+) {
 	if (destination.source !== 'managed') {
 		if (destination.resourceKind !== 'Backend') return [];
 		return routes.filter(
@@ -214,7 +218,7 @@ export function destinationRoutes(destination: ConfigResource, routes: ConfigRes
 	return routes.filter(
 		row =>
 			row.cluster === destination.cluster &&
-			state(row, row.value as Traffic) === 'Active' &&
+			(includeInactive || state(row, row.value as Traffic) === 'Active') &&
 			rules(row).some(rule =>
 				rule.destinations.some(
 					t =>

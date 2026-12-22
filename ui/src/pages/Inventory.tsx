@@ -9,6 +9,7 @@ import { analyticsSummary } from '@/api/logsApi';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
 import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
+import { DestinationDetails } from '@/pages/DestinationDetails';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
 import { PolicyDetails, policySummary } from '@/pages/PolicyInventory';
 import { destinationSummary, listenerSummary, TargetDetails } from '@/pages/ResourceTargets';
@@ -208,17 +209,8 @@ function InventoryFilters({
 	);
 }
 
-function ResourceDetails({
-	row,
-	state,
-	routes
-}: {
-	row: ConfigResource;
-	state: InventoryState;
-	routes: ConfigResource[];
-}) {
-	const destination = row.kind === 'llm.provider';
-	const [first, second] = destination ? destinationSummary(row, routes) : summary(row);
+function ResourceDetails({ row, state }: { row: ConfigResource; state: InventoryState }) {
+	const [first, second] = summary(row);
 	const labels = row.kind === 'llm.model' ? ['Provider', 'Match'] : ['Type', 'Status'];
 	return (
 		<Panel>
@@ -234,11 +226,9 @@ function ResourceDetails({
 					<Descriptions.Item label="API version">{row.apiVersion}</Descriptions.Item>
 				)}
 				<Descriptions.Item label={labels[0]}>{first || '—'}</Descriptions.Item>
-				<Descriptions.Item label={labels[1]}>
-					{destination ? <TrafficStatus status={second} /> : second || '—'}
-				</Descriptions.Item>
+				<Descriptions.Item label={labels[1]}>{second || '—'}</Descriptions.Item>
 			</Descriptions>
-			<TargetDetails row={row} routes={routes} />
+			<TargetDetails row={row} />
 		</Panel>
 	);
 }
@@ -318,8 +308,16 @@ function Resources({
 						<PolicyDetails row={selected} back={() => state.change({ resource: undefined })} />
 					) : traffic ? (
 						<TrafficDetails row={selected} back={() => state.change({ resource: undefined })} />
+					) : kind === 'llm.provider' ? (
+						<DestinationDetails
+							key={resourceKey(selected)}
+							row={selected}
+							routes={related}
+							unavailable={!routes.isSuccess || routes.forbidden}
+							back={() => state.change({ resource: undefined })}
+						/>
 					) : (
-						<ResourceDetails row={selected} state={state} routes={related} />
+						<ResourceDetails row={selected} state={state} />
 					)}
 				</>
 			);

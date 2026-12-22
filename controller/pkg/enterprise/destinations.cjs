@@ -28,18 +28,46 @@ async function run() {
 		await page.goto(process.argv[2] + "/ui/inventory/destinations");
 		await expect(button("chat")).toHaveCount(3);
 		await expect(cell("Partial")).toBeVisible();
+		await expect(cell("No endpoints")).toBeVisible();
 		await snap("destinations");
+		await button("empty").click();
+		await expect(page.getByText("No explicit endpoints")).toBeVisible();
+		await snap("no-endpoints");
+		await button("Back to list").click();
+		await page
+			.getByRole("textbox", { name: "Search destinations" })
+			.fill("chat");
+		await expect(button("empty")).toHaveCount(0);
 		const target = (kind) =>
 			page
 				.getByRole("row")
 				.filter({ has: cell(kind) })
 				.getByRole("button", { name: "chat" });
 		await target("Service").click();
+		if (process.env.AGW_TEST_CLICKHOUSE === "1")
+			await expect(cell("12.0 ms")).toBeVisible();
 		await page.reload();
 		await expect(cell("192.0.2.10")).toBeVisible();
 		await expect(cell("192.0.2.11")).toBeVisible();
 		await expect(cell("No")).toBeVisible();
+		await expect(page.getByText("RefNotPermitted")).toBeVisible();
+		if (process.env.AGW_TEST_CLICKHOUSE === "1") {
+			await expect(cell("12.0 ms")).toBeVisible();
+			await expect(page.getByText("1.0%", { exact: true })).toBeVisible();
+			await button("15m").click();
+			await expect(cell("12.0 ms")).toBeVisible();
+		}
 		await snap("service");
+		await page.getByLabel("Search routes").fill("denied");
+		await expect(page.getByRole("link", { name: "chat-route" })).toHaveCount(0);
+		await expect(
+			page.getByRole("link", { name: "denied-route" }),
+		).toBeVisible();
+		await button("View JSON").click();
+		await expect(page.getByRole("dialog")).not.toContainText("private-node");
+		await expect(page.getByRole("dialog")).toContainText("192.0.2.11");
+		await snap("inventory-json");
+		await page.keyboard.press("Escape");
 		await button("Back to list").click();
 		await target("EnterpriseAgentgatewayBackend").click();
 		await expect(cell("chat.example.test")).toBeVisible();
