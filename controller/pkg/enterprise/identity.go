@@ -27,6 +27,7 @@ type roleMapping struct {
 }
 
 type subject struct {
+	actor  directoryActor
 	user   string
 	groups []string
 	roles  []string
@@ -149,7 +150,9 @@ func (id *Identity) subjectFor(token *oidc.IDToken) (subject, error) {
 	if err := token.Claims(&claims); err != nil {
 		return subject{}, err
 	}
-	return id.resolve(claims)
+	s, err := id.resolve(claims)
+	s.actor = directoryActor{issuer: token.Issuer, sub: token.Subject}
+	return s, err
 }
 
 func (id *Identity) resolve(claims map[string]any) (subject, error) {

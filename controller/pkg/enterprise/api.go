@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	authn "k8s.io/api/authentication/v1"
 	authz "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +28,8 @@ var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "poli
 type API struct {
 	Operator
 	Identity            *Identity
+	Directory           *pgxpool.Pool
+	actor               directoryActor
 	browserSession      bool
 	partialGrants       bool
 	routeGrants         func() (grants, error)
@@ -175,6 +178,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && (r.URL.Path == "/api/playground/chat" || r.URL.Path == "/api/playground/connect") {
 		a.playground(ctx, w, r, allowed)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/api/config/access/directory" {
+		a.directory(ctx, w, r)
 		return
 	}
 	if r.Method == "GET" && a.console(ctx, w, r, user, allowed) {

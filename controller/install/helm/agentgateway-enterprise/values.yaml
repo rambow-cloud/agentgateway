@@ -28,6 +28,7 @@ ui:
     additionalScopes: []
     audience: ""
   backend:
+    extraEnvs: {}
     oidc:
       clientId: enterprise-agentgateway-ui-backend
       secretRef: ui-backend-oidc-secret

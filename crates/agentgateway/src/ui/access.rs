@@ -91,7 +91,10 @@ pub(super) fn authenticate(
 				|| (audit_export && path == "/api/audit/export")
 				|| matches!(
 					path,
-					"/api/runtime" | "/api/config/access" | "/api/auth/login"
+					"/api/runtime"
+						| "/api/config/access"
+						| "/api/config/access/directory"
+						| "/api/auth/login"
 				),
 		)?;
 	}
@@ -1033,6 +1036,80 @@ pub(super) async fn activity(
 			);
 		}
 	}
+	Ok(([("cache-control", "no-store")], Json(result)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryQuery {
+	kind: String,
+	#[serde(default)]
+	organization: String,
+	#[serde(default)]
+	id: String,
+	#[serde(default)]
+	q: String,
+	limit: Option<i32>,
+	#[serde(default)]
+	offset: i32,
+}
+
+pub(super) async fn directory(
+	State(app): State<App>,
+	principal: Option<Extension<Principal>>,
+	Query(query): Query<DirectoryQuery>,
+) -> Result<impl IntoResponse, ErrorResponse> {
+	let disabled = || ErrorResponse::Status(StatusCode::NOT_FOUND, "Directory disabled".into());
+	let cfg = app.state.rbac.as_ref().ok_or_else(disabled)?;
+	let Extension(who) = principal.ok_or_else(denied)?;
+	let subject = who.subject.ok_or_else(denied)?;
+	let crate::database::DatabasePool::Postgres(pool) = app.config_resource_store()?.pool() else {
+		return Err(disabled());
+	};
+	let limit = query.limit.unwrap_or(25);
+	if !matches!(
+		query.kind.as_str(),
+		"members" | "organizations" | "workspaces"
+	) || !(1..=100).contains(&limit)
+		|| query.offset < 0
+		|| [&query.organization, &query.q, &query.id]
+			.iter()
+			.any(|v| v.len() > 256 || v.contains('\0'))
+	{
+		return Err(ErrorResponse::Status(
+			StatusCode::BAD_REQUEST,
+			"Invalid directory filter".into(),
+		));
+	}
+	let unavailable = || {
+		ErrorResponse::Status(
+			StatusCode::SERVICE_UNAVAILABLE,
+			"Directory unavailable".into(),
+		)
+	};
+	let fetch = sqlx::query_scalar::<_, Option<Value>>(
+		"SELECT agw_directory_page(current_schema(),$1,$2,$3,$4,$5,$6,$7,$8)",
+	)
+	.bind(&cfg.issuer)
+	.bind(subject)
+	.bind(query.kind)
+	.bind(query.organization)
+	.bind(query.id)
+	.bind(query.q)
+	.bind(limit)
+	.bind(query.offset)
+	.fetch_one(&pool);
+	let result = tokio::time::timeout(Duration::from_secs(10), fetch)
+		.await
+		.map_err(|_| unavailable())?
+		.map_err(|e| {
+			if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("42883") {
+				disabled()
+			} else {
+				unavailable()
+			}
+		})?
+		.ok_or_else(denied)?;
 	Ok(([("cache-control", "no-store")], Json(result)))
 }
 

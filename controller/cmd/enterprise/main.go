@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -66,9 +67,20 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 	if err := identity.StartPolicyWatches(ctx, operator); err != nil {
 		return err
 	}
+	var directory *pgxpool.Pool
+	if dsn := os.Getenv("AGW_DIRECTORY_URL"); dsn != "" {
+		if identity == nil {
+			return errors.New("shared directory requires OIDC")
+		}
+		directory, err = enterprise.OpenDirectory(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer directory.Close()
+	}
 	writes, configured := os.LookupEnv("AGENTGATEWAY_COST_WRITES_ENABLED")
 	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{
-		Operator: operator, Reviews: reviews, Identity: identity, Audience: audience, Playground: playground,
+		Operator: operator, Reviews: reviews, Identity: identity, Directory: directory, Audience: audience, Playground: playground,
 		CostManagement: costs, DisableCostWrites: configured && writes != "true",
 	})
 	if err != nil {
