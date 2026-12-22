@@ -690,7 +690,12 @@ async fn xds_flush_makes_progress_before_blocked_batch_and_resumes() {
 	usage.total_tokens = Some(2);
 	let mut ids = Vec::new();
 	for i in 0..=super::database::BATCH_SIZE {
-		let group = calendar_group(&format!("ns-{i}"), "UTC");
+		let mut group = calendar_group(&format!("ns-{i}"), "UTC");
+		// Locally configured attribute budgets can share this xDS pool.
+		// The first batch must commit without the Standalone scope table.
+		if i == 0 {
+			group.kubernetes_window = None;
+		}
 		policy.register_scope(&group).unwrap();
 		policy.settle(&group, &usage);
 		ids.push(group.id(&group.budgets[0]));

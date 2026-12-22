@@ -290,7 +290,7 @@ impl BudgetPolicy {
 			let scope = counter
 				.definition
 				.as_ref()
-				.filter(|_| counter.key().starts_with("attribute:"))
+				.filter(|_| !self.xds_postgres && counter.key().starts_with("attribute:"))
 				.map(|d| d.api_key_id.clone());
 			pending.push(PendingBudgetUsage {
 				scope,
