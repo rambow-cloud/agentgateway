@@ -107,6 +107,7 @@ type proxyProbe struct {
 	calls           *atomic.Int32
 	install, reject func([]*api.Policy)
 	status          func(string) []fields
+	lastLog         func() map[string]string
 }
 
 func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(proxyProbe), configure ...func(map[string]string)) {
@@ -171,6 +172,7 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 		check(t, protojson.Unmarshal([]byte(js), r))
 		resources = append(resources, encode(name, "1", r))
 	}
+	records := make(chan map[string]string, 32)
 	charges := make(chan string, 16)
 	misses := make(chan string, 16)
 	// Legacy virtual keys also check 429, but only native policies emit
@@ -190,15 +192,23 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 				w.WriteHeader(400)
 				return
 			}
+			if bytes.Contains(data, []byte("test-virtual-key")) {
+				t.Error("credential present in OTLP")
+			}
 			for _, resource := range logs.ResourceLogs {
 				for _, scope := range resource.ScopeLogs {
 					for _, record := range scope.LogRecords {
+						log := map[string]string{}
 						for _, attr := range record.Attributes {
 							var destination chan string
 							switch attr.Key {
+							case "probe.id", "gen_ai.request.model", "gen_ai.provider.name", "agw.ai.original_model", "gen_ai.response.model":
+								log[attr.Key] = attr.Value.GetStringValue()
+								continue
 							case "agw.ai.budgets.no_match_action":
 								destination = misses
 							case "agw.ai.budgets.charges":
+								log[attr.Key] = attr.Value.GetStringValue()
 								destination = charges
 							default:
 								continue
@@ -209,6 +219,13 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 								t.Errorf("unexpected extra %s", attr.Key)
 							}
 						}
+						if verify != nil && log["probe.id"] != "" {
+							select {
+							case records <- log:
+							default:
+								t.Error("unexpected extra access logs")
+							}
+						}
 					}
 				}
 			}
@@ -216,7 +233,7 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 			w.WriteHeader(200)
 		}))
 		defer sink.Close()
-		cfg := fmt.Sprintf(`{"policy":{"key":"budget-logs","target":{"gateway":{"name":"ingress","namespace":"red"}},"frontend":{"logging":{"otlpAccessLog":{"providerBackend":{"inline":{"hostname":"127.0.0.1","port":%d}},"export":{"batch":{"maxRecords":1}}}}}}}`, sink.Listener.Addr().(*net.TCPAddr).Port)
+		cfg := fmt.Sprintf(`{"policy":{"key":"budget-logs","target":{"gateway":{"name":"ingress","namespace":"red"}},"frontend":{"logging":{"otlpAccessLog":{"fields":{"add":[{"name":"probe.id","expression":"request.headers['x-probe-id']"}]},"providerBackend":{"inline":{"hostname":"127.0.0.1","port":%d}},"export":{"batch":{"maxRecords":1}}}}}}}`, sink.Listener.Addr().(*net.TCPAddr).Port)
 		logPolicy := &api.Resource{}
 		check(t, protojson.Unmarshal([]byte(cfg), logPolicy))
 		resources = append(resources, encode("budget-logs", "1", logPolicy))
@@ -262,6 +279,7 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 			t.Log(s[:min(len(s), 3000)] + s[max(0, len(s)-960):])
 		}
 	}()
+	seq := 0
 	send := func(token string) (int, []byte) {
 		select {
 		case err := <-ads.errors:
@@ -271,6 +289,8 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"test"}]}`))
 		check(t, err)
 		req.Header.Set("Content-Type", "application/json")
+		seq++
+		req.Header.Set("X-Probe-ID", fmt.Sprint(seq))
 		req.Header.Set("Authorization", "Bearer "+token)
 		result, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -347,7 +367,21 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 				t.Fatal("missing backend mismatch NACK")
 			}
 		}
-		verify(proxyProbe{post, &calls, install, reject, budgetStatus})
+		lastLog := func() map[string]string {
+			t.Helper()
+			deadline := time.After(5 * time.Second)
+			for {
+				select {
+				case record := <-records:
+					if record["probe.id"] == fmt.Sprint(seq) {
+						return record
+					}
+				case <-deadline:
+					t.Fatalf("no access log for probe %d", seq)
+				}
+			}
+		}
+		verify(proxyProbe{post, &calls, install, reject, budgetStatus, lastLog})
 		return
 	}
 

@@ -129,7 +129,19 @@ func TestRetryModelBudgetProxy(t *testing.T) {
 		}
 		want := map[string]string{"retry/limits/failed": "0", "retry/limits/final": "110"}
 		require.Equal(t, want, usage())
+		success := p.lastLog()
+		require.Equal(t, "gpt-4o-mini", success["agw.ai.original_model"])
+		require.Equal(t, "backup", success["gen_ai.request.model"])
+		require.Equal(t, "secondary", success["gen_ai.provider.name"])
+		require.Equal(t, "served", success["gen_ai.response.model"])
+		var charges []fields
+		check(t, json.Unmarshal([]byte(success["agw.ai.budgets.charges"]), &charges))
+		require.Len(t, charges, 1)
+		require.Equal(t, "110", value(charges[0], "amount"))
+		require.NotEmpty(t, value(charges[0], "event"))
 		require.Equal(t, 401, p.post("unknown"))
+		failed := p.lastLog()
+		require.Equal(t, map[string]string{"probe.id": failed["probe.id"]}, failed)
 		require.Equal(t, 429, p.post("test-virtual-key"))
 		require.Equal(t, want, usage())
 		require.Empty(t, models)
