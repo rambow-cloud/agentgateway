@@ -16,7 +16,6 @@ import { getBudgetNamespaces } from '@/api/budgetsApi';
 import {
 	type BudgetFilter,
 	type BudgetRow,
-	budgetLimit,
 	budgetPeriod,
 	budgetState,
 	entries,
@@ -25,6 +24,7 @@ import {
 	stillEditable
 } from '@/budgetRows';
 import { type BudgetAction, BudgetEditor } from '@/components/BudgetEditor';
+import { DisplayLimit } from '@/components/CostCurrency';
 import { StatusBanner } from '@/components/Primitives';
 import { useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import '@/components/BudgetTable.css';
@@ -76,7 +76,7 @@ function Details({ row }: { row: BudgetRow }) {
 							: 'All requests'}
 					</span>
 					<span>
-						{budgetLimit(entry)} · {budgetPeriod(entry)}
+						<DisplayLimit entry={entry} /> · {budgetPeriod(entry)}
 					</span>
 					<Tag>{entry.onBudgetExceeded}</Tag>
 				</div>
@@ -275,7 +275,7 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 							return (
 								first && (
 									<>
-										{budgetLimit(first)} / {budgetPeriod(first)} ·{' '}
+										<DisplayLimit entry={first} /> / {budgetPeriod(first)} ·{' '}
 										{first.onBudgetExceeded.toUpperCase()}
 										{rest.length > 0 && ` (+${rest.length} more)`}
 									</>
