@@ -144,8 +144,7 @@ func (o BudgetStatusController) applyRateLimit(ctx context.Context, b *object, s
 		return client.Create(ctx, desired, metav1.CreateOptions{FieldManager: manager})
 	}
 	current := cached.(*object)
-	owner := metav1.GetControllerOf(current)
-	if owner == nil || owner.UID != b.GetUID() || owner.Kind != b.GetKind() || owner.APIVersion != b.GetAPIVersion() || owner.Name != b.GetName() || current.GetDeletionTimestamp() != nil {
+	if !ownedRateLimit(current, b) {
 		return nil, errRateLimitOwner
 	}
 	if reflect.DeepEqual(current.Object["spec"], spec) {
@@ -154,6 +153,13 @@ func (o BudgetStatusController) applyRateLimit(ctx context.Context, b *object, s
 	updated := current.DeepCopy()
 	updated.Object["spec"] = spec
 	return client.Update(ctx, updated, metav1.UpdateOptions{FieldManager: manager})
+}
+
+func ownedRateLimit(config, b *object) bool {
+	owner := metav1.GetControllerOf(config)
+	return owner != nil && owner.UID == b.GetUID() && owner.Kind == b.GetKind() &&
+		owner.APIVersion == b.GetAPIVersion() && owner.Name == b.GetName() &&
+		config.GetNamespace() == b.GetNamespace() && config.GetName() == rateLimitName(b) && config.GetDeletionTimestamp() == nil
 }
 
 func rateLimitState(config *object, c *metav1.Condition) {
