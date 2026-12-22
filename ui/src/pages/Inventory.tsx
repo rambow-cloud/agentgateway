@@ -13,6 +13,7 @@ import { DestinationDetails } from '@/pages/DestinationDetails';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
 import { PolicyDetails, policySummary } from '@/pages/PolicyInventory';
 import { destinationSummary, listenerSummary, TargetDetails } from '@/pages/ResourceTargets';
+import { routeKey, useRouteStats } from '@/pages/RouteMetrics';
 import { TrafficDetails, TrafficStatus, trafficSummary } from '@/pages/TrafficInventory';
 import { resourceKey } from '@/trafficInventory';
 
@@ -255,19 +256,6 @@ function Resources({
 	const [localSearch, setSearch] = useState('');
 	const filters = state?.filters;
 	const search = filters?.q ?? localSearch;
-	if (preview && query.forbidden) return null;
-	if (query.forbidden)
-		return (
-			<StatusBanner state="warn" title={`${title} are restricted`}>
-				Your current permissions do not include this collection.
-			</StatusBanner>
-		);
-	if (query.error)
-		return (
-			<StatusBanner state="bad" title={`Unable to load ${title}`}>
-				{query.error.message}
-			</StatusBanner>
-		);
 	const resources = query.data?.resources ?? [];
 	const rows = resources
 		.filter(
@@ -292,6 +280,31 @@ function Resources({
 				.join(' ')
 				.toLowerCase()
 				.includes(search.toLowerCase().trim())
+		);
+	const active =
+		state?.managed &&
+		kind === 'traffic.route' &&
+		!filters?.resource &&
+		query.isSuccess &&
+		!query.forbidden
+			? rows.filter(r => r.info?.status === 'Active')
+			: [];
+	const { metrics, stats, enabled } = useRouteStats(
+		active[0]?.cluster,
+		active.map(routeKey).sort()
+	);
+	if (preview && query.forbidden) return null;
+	if (query.forbidden)
+		return (
+			<StatusBanner state="warn" title={`${title} are restricted`}>
+				Your current permissions do not include this collection.
+			</StatusBanner>
+		);
+	if (query.error)
+		return (
+			<StatusBanner state="bad" title={`Unable to load ${title}`}>
+				{query.error.message}
+			</StatusBanner>
 		);
 	const warning = (query.data?.partial || (relatedRoutes && routes.data?.partial)) && (
 		<StatusBanner state="warn" title="Partial results">
@@ -377,7 +390,10 @@ function Resources({
 							aria-label="Refresh"
 							icon={<RefreshCw size={15} />}
 							loading={query.isFetching}
-							onClick={() => query.refetch()}
+							onClick={() => {
+								void query.refetch();
+								if (enabled) void stats.refetch();
+							}}
 						/>
 					</Space>
 				)}
@@ -432,7 +448,17 @@ function Resources({
 								...(kind === 'traffic.route'
 									? [
 											{ title: 'Gateways', dataIndex: ['info', 'associations'] },
-											{ title: 'p95', render: () => '—' }
+											{
+												title: 'p95',
+												render: (_: unknown, r: ConfigResource) => {
+													const ms = metrics?.data[routeKey(r)]?.p95Ms;
+													return ms == null ? (
+														'—'
+													) : (
+														<span title="p95 over the last 5 minutes">{ms.toFixed(1)} ms</span>
+													);
+												}
+											}
 										]
 									: [])
 							]

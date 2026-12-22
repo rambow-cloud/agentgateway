@@ -1,20 +1,15 @@
-import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Button, Input, Modal, Space, Table, Tabs, Tag } from 'antd';
 import { ArrowLeft, RefreshCw, Search } from 'lucide-react';
 import { useState } from 'react';
 
-import { requestJson } from '@/api/base';
 import type { ConfigResource } from '@/api/configResourcesApi';
 import { JsonBlock, Panel } from '@/components/Primitives';
-import { type Range, TracePeriod, windowFor } from '@/components/TracePeriod';
-import { useRuntimeInfo } from '@/hooks';
+import { type Range, TracePeriod } from '@/components/TracePeriod';
 import { destinationSummary, TargetDetails } from '@/pages/ResourceTargets';
+import { routeKey, useRouteStats } from '@/pages/RouteMetrics';
 import { destinationRoutes, TrafficStatus, trafficSummary } from '@/pages/TrafficInventory';
 import { resourceKey } from '@/trafficInventory';
-
-type Stats = Record<string, { requests: number; errors: number; p95Ms: number }>;
-const routeKey = (r: ConfigResource) => `${r.namespace}/${r.id}`;
 
 export function DestinationDetails({
 	row,
@@ -27,7 +22,6 @@ export function DestinationDetails({
 	unavailable: boolean;
 	back: () => void;
 }) {
-	const runtime = useRuntimeInfo().data;
 	const [search, setSearch] = useState('');
 	const [json, showJson] = useState(false);
 	const [range, setRange] = useState<Range>('5m');
@@ -35,37 +29,11 @@ export function DestinationDetails({
 	const links = destinationRoutes(row, routes, true);
 	const active = destinationRoutes(row, routes);
 	const names = active.map(routeKey).sort();
-	const enabled =
-		!!runtime?.ui.features?.telemetry &&
-		row.source === 'managed' &&
-		!unavailable &&
-		names.length > 0 &&
-		names.length <= 200;
-	const stats = useQuery({
-		queryKey: [
-			'routeStats',
-			runtime?.user?.subject,
-			runtime?.ui.governance,
-			row.cluster,
-			names,
-			range
-		],
-		enabled,
-		gcTime: 0,
-		retry: false,
-		refetchOnWindowFocus: 'always',
-		queryFn: async ({ signal }) => {
-			const time = windowFor(range);
-			const data = await requestJson<Stats>('/api/inventory/route-stats', {
-				method: 'POST',
-				signal,
-				headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agentgateway' },
-				body: JSON.stringify({ ...time, routes: names })
-			});
-			return { data, seconds: (Date.parse(time.to) - Date.parse(time.from)) / 1000 };
-		}
-	});
-	const metrics = enabled && stats.isSuccess ? stats.data : undefined;
+	const { enabled, stats, metrics } = useRouteStats(
+		row.cluster,
+		unavailable || row.source !== 'managed' ? [] : names,
+		range
+	);
 	const reported = Object.values(metrics?.data ?? {});
 	const total = reported.reduce((n, v) => n + v.requests, 0);
 	const errors = reported.reduce((n, v) => n + v.errors, 0);

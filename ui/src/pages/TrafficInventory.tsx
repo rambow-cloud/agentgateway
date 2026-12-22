@@ -6,6 +6,7 @@ import type { ConfigResource } from '@/api/configResourcesApi';
 import { Panel } from '@/components/Primitives';
 import type { LocalAttachedRoute, LocalGateway } from '@/gateway-config';
 import { useConfigResourcesByKind } from '@/hooks';
+import { RouteMetrics } from '@/pages/RouteMetrics';
 import { localGateways, localListeners, refersToBackend, resourceKey } from '@/trafficInventory';
 
 type Conditions = Partial<
@@ -278,6 +279,7 @@ export function TrafficDetails({ row, back }: { row: ConfigResource; back: () =>
 				{row.namespace && <Tag>{row.namespace}</Tag>}
 				{row.cluster && <Tag>{row.cluster}</Tag>}
 			</Space>
+			{!gateway && state(row, v) === 'Active' && <RouteMetrics key={resourceKey(row)} row={row} />}
 			<Panel>
 				<Descriptions column={{ xs: 1, sm: 2 }}>
 					{gateway && <Descriptions.Item label="Class">{v.class || 'Local'}</Descriptions.Item>}

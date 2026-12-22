@@ -36,6 +36,27 @@ func TestRouteStatistics(t *testing.T) {
 				return w
 			}
 			require.JSONEq(t, `{"team-a/chat":{"requests":2,"errors":1,"p95Ms":5}}`, probe(200).Body.String())
+			window.Series = true
+			var result map[string]struct {
+				MedianMs float64
+				Series   []struct {
+					At               int64
+					Requests, Errors int
+					P95Ms            float64
+				}
+			}
+			check(t, json.Unmarshal(probe(200).Body.Bytes(), &result))
+			route := result["team-a/chat"]
+			require.Equal(t, 5.0, route.MedianMs)
+			require.Len(t, route.Series, 1)
+			point := route.Series[0]
+			require.Equal(t, 2, point.Requests)
+			require.Equal(t, 1, point.Errors)
+			require.Equal(t, 5.0, point.P95Ms)
+			require.GreaterOrEqual(t, point.At, window.From.UnixMilli())
+			require.Less(t, point.At, window.To.UnixMilli())
+			window.Routes = []string{"team-a/chat", "team-a/other"}
+			probe(400)
 			window.Routes = []string{"team-a/other"}
 			probe(403)
 			a.Identity.fine = false
