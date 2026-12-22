@@ -55,6 +55,16 @@ BEGIN
         ASSERT pg_temp.lookup() IS NULL;
     END LOOP;
     ASSERT (SELECT count(*)=7 FROM agw_directory_mappings);
+    UPDATE agw_config_resources SET revision=revision+1, value_json=jsonb_set(value_json,'{issuer}','"https://next.example"');
+    draft := agw_directory_mapping_page('public','https://next.example','u',0,'east',true);
+    ASSERT draft#>>'{resources,0,conflict}'='true' AND draft#>'{resources,0,assignment}'='null'::jsonb;
+    draft := agw_directory_map('public','a','one','east','{1}',NULL,NULL,NULL);
+    ASSERT draft->>'conflict'='true' AND NOT (draft#>'{changes,0}') ? 'before';
+    BEGIN
+        PERFORM agw_directory_map('public','a','one','east','{1}',NULL,NULL,NULL,draft);
+        RAISE EXCEPTION 'Released a previous issuer mapping';
+    EXCEPTION WHEN serialization_failure THEN NULL;
+    END;
 END $$;
 SET LOCAL ROLE usage_lookup;
 DO $$

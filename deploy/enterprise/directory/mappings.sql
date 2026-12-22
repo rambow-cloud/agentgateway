@@ -74,7 +74,10 @@ BEGIN
         SELECT * INTO prior FROM agw_directory_mappings
             WHERE cluster=cluster_id AND uid=item ORDER BY version DESC LIMIT 1;
         IF prior.dimension IS NOT NULL AND
-           (prior.directory_uid,prior.organization,prior.workspace) <> (directory.uid,org,space) THEN
+           ((prior.directory_uid,prior.organization,prior.workspace) <> (directory.uid,org,space)
+            OR NOT EXISTS (SELECT FROM agw_directory_history h
+                WHERE (h.uid,h.revision)=(prior.directory_uid,prior.directory_revision)
+                  AND h.document->>'issuer'=directory.issuer)) THEN
             conflict := true;
             changes := changes || jsonb_build_object('uid',item,'conflict',true);
             CONTINUE;

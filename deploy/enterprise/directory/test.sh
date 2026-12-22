@@ -140,4 +140,28 @@ sql <up.sql
 sql <<<"UPDATE agw_config_resources SET revision=revision+1, deleted_at=now()"
 [[ "$(sql <<<"SELECT count(*) FROM agw_directory_members")" == 0 ]]
 [[ "$(sql <<<"SELECT count(*) FROM agw_directory_history")" == 3 ]]
+# A concurrent directory replacement must never authorize a stale session.
+sql >/dev/null <<'SQL'
+UPDATE agw_config_resources SET revision=revision+1, deleted_at=NULL;
+SQL
+sql >/dev/null <<'SQL' &
+BEGIN;
+UPDATE agw_config_resources SET revision=revision+1, value_json=jsonb_set(value_json,'{organizations,0,admins}','[]');
+SET application_name='mapping-revoke';
+SELECT pg_sleep(4);
+COMMIT;
+SQL
+locker=$!
+for _ in {1..30}; do
+    holding=$(sql <<<"SELECT count(*) FROM pg_stat_activity WHERE application_name='mapping-revoke' AND wait_event='PgSleep'")
+    [[ "$holding" == 1 ]] && break
+    sleep 0.05
+done
+[[ "$holding" == 1 ]]
+for mode in true false; do
+    ( [[ "$(sql <<<"SELECT agw_directory_mapping_page('public','https://idp.example','u',0,'east',$mode) IS NULL")" == t ]] ) &
+    readers+=("$!")
+done
+wait "$locker"
+for pid in "${readers[@]}"; do wait "$pid"; done
 echo "Directory upgrade, rejection, replay and rollback passed"

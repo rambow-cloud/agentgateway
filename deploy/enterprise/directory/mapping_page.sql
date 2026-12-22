@@ -7,7 +7,13 @@ CREATE OR REPLACE FUNCTION agw_directory_mapping_page(
 DECLARE
     result jsonb;
 BEGIN
-    IF writing THEN PERFORM FROM agw_directory_current FOR UPDATE; END IF;
+    IF writing THEN
+        PERFORM FROM agw_directory_current FOR UPDATE;
+    ELSE
+        PERFORM FROM agw_directory_current FOR SHARE;
+    END IF;
+    -- The projection may delete and recreate this row while we wait.
+    IF NOT FOUND THEN RETURN NULL; END IF;
     IF agw_directory_session_page(store::name,issuer_id,actor,'organizations','','','',1,0,token_iat) IS NULL THEN
         RETURN NULL;
     END IF;
@@ -20,7 +26,8 @@ BEGIN
         WHERE cluster=cluster_id ORDER BY uid,version DESC
     ), owned AS (
         SELECT m.* FROM latest m JOIN agw_directory_current c ON c.uid=m.directory_uid
-        JOIN mine USING (organization) WHERE m.dimension IS NOT NULL
+        JOIN agw_directory_history h ON (h.uid,h.revision)=(m.directory_uid,m.directory_revision)
+        JOIN mine USING (organization) WHERE m.dimension IS NOT NULL AND h.document->>'issuer'=c.issuer
     ), inventory AS (
         SELECT r.uid,r.namespace,r.name,r.dimensions,r.observed_until>clock_timestamp() available
         FROM agw_directory_resources r WHERE r.cluster=cluster_id
