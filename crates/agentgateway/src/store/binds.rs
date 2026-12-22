@@ -2415,7 +2415,6 @@ impl StoreUpdater {
 		prev: PreviousState,
 	) -> anyhow::Result<PreviousState> {
 		let mut s = self.state.write().expect("mutex acquired");
-		let prev_bind_keys = prev.binds.clone();
 		let mut old_binds = prev.binds;
 		let mut old_routes = prev.routes;
 		let mut old_tcp_routes = prev.tcp_routes;
@@ -2432,11 +2431,7 @@ impl StoreUpdater {
 			backends: Default::default(),
 			route_groups: Default::default(),
 		};
-		// Unlike XDS (which must tolerate a bad dynamic config), a static local config that
-		// cannot open a newly added listener is a fatal misconfiguration. Only treat bind
-		// failures for binds introduced after the previous sync as errors: existing binds are
-		// not re-opened, and a reload that adds a new port after startup must not silently
-		// serve nothing on that bind (issue #87).
+		// A local reload must report any listener that could not be opened.
 		let mut bind_errors = Vec::new();
 		for snapshot in binds {
 			let BindSnapshot { bind, listeners } = snapshot;
@@ -2448,7 +2443,6 @@ impl StoreUpdater {
 			{
 				b.address.set_port(old.address.port());
 			}
-			let is_new_bind = !prev_bind_keys.contains(&b.key);
 			old_binds.remove(&b.key);
 			next_state.binds.insert(b.key.clone());
 			let key = b.key.clone();
@@ -2460,9 +2454,11 @@ impl StoreUpdater {
 			if listener_changed && s.binds.contains_key(&key) {
 				s.notify_listener_changed();
 			}
-			if let Err(err) = s.upsert_bind(key, b)
-				&& is_new_bind
-			{
+			if let Err(err) = s.upsert_bind(key.clone(), b) {
+				// upsert_bind retains failed XDS binds for lookups. A local retry
+				// would mistake that record for a listener already serving.
+				s.binds.remove(&key);
+				s.listeners.remove(&key);
 				bind_errors.push(format!("{err:#}"));
 			}
 		}
