@@ -185,7 +185,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
-	if r.Method == http.MethodPost && (r.URL.Path == "/api/playground/chat" || r.URL.Path == "/api/playground/connect") {
+	if r.Method == http.MethodPost && (r.URL.Path == "/api/playground/chat" || r.URL.Path == "/api/playground/connect" || r.URL.Path == "/api/playground/mcp") {
 		a.playground(ctx, w, r, allowed)
 		return
 	}
