@@ -419,6 +419,7 @@ policies:
 		let auth = super::super::AuthorizationContext {
 			user: p.user.clone(),
 			permissions: Some(p),
+			..Default::default()
 		};
 		let mut filters = crate::telemetry::log_store::LogFilters::default();
 		filters
@@ -459,6 +460,7 @@ policies:
 			let auth = AuthorizationContext {
 				user: p.user.clone(),
 				permissions: Some(p),
+				..Default::default()
 			};
 			let old = json!({"name":"public"});
 			assert!(auth.allows(kind, id, &old, Manage));
@@ -476,6 +478,7 @@ policies:
 		let auth = AuthorizationContext {
 			user: p.user.clone(),
 			permissions: Some(p),
+			..Default::default()
 		};
 		let mut key = PreparedResource {
 			kind: LlmApiKey,
@@ -492,6 +495,32 @@ policies:
 			.authorize_write(&mut key, "test", Some(&previous))
 			.unwrap();
 		assert_eq!(key.value["metadata"]["agentgateway.dev/owner"], "prior");
+		// Before enforcement, coarse and admin listener requests still preserve
+		// the creator. Switching to self-service cannot transfer the key.
+		let coarse = AuthorizationContext {
+			user: Some("alice@example.org".into()),
+			..Default::default()
+		};
+		let mut key = PreparedResource {
+			kind: LlmApiKey,
+			id: "created".into(),
+			value: json!({"scope":{"user":"member"}}),
+		};
+		coarse.authorize_write(&mut key, "created", None).unwrap();
+		let original = key.value.clone();
+		AuthorizationContext::default()
+			.authorize_write(&mut key, "created", Some(&original))
+			.unwrap();
+		assert_eq!(
+			key.value["metadata"]["agentgateway.dev/owner"],
+			"alice@example.org"
+		);
+		let p = with_claims(SAMPLE, json!("developers"));
+		let personal = AuthorizationContext {
+			permissions: Some(p),
+			..Default::default()
+		};
+		assert!(personal.allows(LlmApiKey, "created", &key.value, View));
 		let none = with_claims(&SAMPLE.replace("jwt.sub", "jwt.missing"), json!([]));
 		assert!(none.permits_route("/api/cel", false));
 		assert!(none.permits_route("/cel", false));

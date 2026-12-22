@@ -317,6 +317,7 @@ async fn wait_for_reload(
 
 #[derive(Clone, Default)]
 struct AuthorizationContext {
+	legacy_directory: bool,
 	permissions: Option<management::Permissions>,
 	user: Option<String>,
 }
@@ -403,20 +404,21 @@ impl AuthorizationContext {
 					.filter(|s| !s.is_empty()),
 				None => self.user.as_deref(),
 			};
-			let owner = if let Some(p) = &self.permissions {
-				if member.is_some()
-					&& member != self.user.as_deref()
-					&& !p.allows(
-						prepared.kind.as_str(),
-						management::Access::Manage,
-						None,
-						None,
-					) {
-					return Err(access::denied());
-				}
-				creator
-			} else {
+			if let Some(p) = &self.permissions
+				&& member.is_some()
+				&& member != self.user.as_deref()
+				&& !p.allows(
+					prepared.kind.as_str(),
+					management::Access::Manage,
+					None,
+					None,
+				) {
+				return Err(access::denied());
+			}
+			let owner = if self.legacy_directory {
 				member.or(creator)
+			} else {
+				creator
 			};
 			if let Some(owner) = owner.map(str::to_owned) {
 				if !prepared.value["metadata"].is_object() {
@@ -505,9 +507,11 @@ async fn authorize_route(
 		user
 	};
 	let (mut parts, body) = request.into_parts();
-	parts
-		.extensions
-		.insert(AuthorizationContext { user, permissions });
+	parts.extensions.insert(AuthorizationContext {
+		user,
+		permissions,
+		legacy_directory: app.state.rbac.is_some(),
+	});
 	Ok(
 		next
 			.run(axum::extract::Request::from_parts(
@@ -2016,6 +2020,7 @@ mod tests {
 			};
 			AuthorizationContext {
 				user: Some("operator".into()),
+				legacy_directory: true,
 				..Default::default()
 			}
 			.authorize_write(&mut key, "id", previous)
