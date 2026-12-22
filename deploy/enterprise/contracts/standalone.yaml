@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://docs.solo.io/agentgateway/standalone/latest/reference/configuration/config.json
+gateways:
+  default:
+    port: 4000
+  ui-gateway:
+    port: 4001
+ui:
+  gateways: [ui-gateway]
+  policies:
+    oidc:
+      issuer: ${ISSUER_URL}
+      clientId: ${UI_CLIENT_ID}
+      clientSecret: ${UI_CLIENT_SECRET}
+      redirectURI: ${REDIRECT_URI}
+      scopes:
+      - profile
+      - email
+    authorization:
+      rules:
+      - allow: jwt.email.endsWith("@example.com")

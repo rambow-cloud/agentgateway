@@ -1,0 +1,7 @@
+budgets:
+  backend: postgres
+database:
+  url:
+    secretName: agw-budget-postgres
+    secretKey: url
+  maxConnections: 5

@@ -1,0 +1,21 @@
+{
+  "version": "v2026.12.2",
+  "charts": {
+    "enterprise-agentgateway": "0c79c3afea9b6378d968657864f08ec2e3ad04c4bbf19f365d1dcac512281dbd",
+    "enterprise-agentgateway-crds": "05e04e25964f9da253ac6296b13d41dcec5d72f901cdfabbf6221a83616db90c",
+    "enterprise-agentgateway-standalone": "cd8f8faa6686a5126af18ddaaaf5a92f029911c661e5a5dd3d7d28ae45370f0e"
+  },
+  "config.json": "e35a1ea80a398d76c1cc7953ca5de3910a64dc19b60ec417414a95eeb262094d",
+  "spec": {
+    "EnterpriseAgentgatewayBudget": "7d2afbc2d4a9871fc8e8cae7544813b0cacc667b838bd8c7839966cda1bfd85c",
+    "EnterpriseAgentgatewayPolicy": "7ecb54f0664614d3640128651972a971b90ea8b56dabe093af78f64df8756cdb",
+    "EnterpriseAgentgatewayRoleBinding": "6b6293bc2c517f02493e3bf42d833e7dd583e572f2b2822c2600f17e9c53c13b",
+    "EnterpriseAgentgatewayRBACPolicy": "de21cfad553977ed397acebae8be147290cac498484d169a46b1afb3194c4f34"
+  },
+  "render": {
+    "kubernetes": "b6e09334b4930bd0a6b4db7a83753bb82d43ea16809f2ee441cd61372e1b38db",
+    "kubernetes-oidc": "b46559b23ddb052a5650ceb4b9bd83441d99cf9855a2a1b4c6c9465411c4cbce",
+    "standalone": "26ff668e69fe1fa4104bdf749e1f85f7bb0578501b5d21801e501bce71df8293",
+    "standalone-oidc": "7727b73552e9addd1bdacefbabb542ca64399aa95e1893dec027697e3e2ec56a"
+  }
+}
