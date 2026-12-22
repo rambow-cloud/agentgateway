@@ -240,7 +240,7 @@ kubectl -n "$NS" get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.
 3. 选择 Gateway，下载包含 HTTPRoute 和 AgentgatewayPolicy 的文件。上线前收窄 CORS 允许的来源、方法、请求头。跨命名空间的引用还需要目标空间授权。审核后用同样方式应用文件。
 4. 路由获得 Accepted 和 ResolvedRefs 后选择 Continue，进入现有 Playground。使用独立的路由令牌连接。只有单条规则、单个明确路径、无额外过滤器且仅指向一个企业 MCP 后端的路由可调用。资源版本变化后重新选择路由。
 
-[GitHub 交互授权示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/)使用 `spec.mcp` 和单独的企业策略。与 Composable MCP 的 `spec.entMcp` 共用 Playground。官方已[弃用交互模式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/overview/)，新接入时请先核对 Connectors 的适用条件和实现进度。使用前按[官方说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/setup/)准备带有 STS 的控制面、支持交互授权的企业 UI、GitHub OAuth 应用及跨空间 Gateway 监听器。本仓只验证清单准入和首次授权提示，尚未提供 STS 的待办、授权回调及删除页面。请把 OAuth 回调和 CALLBACK_URL 指向实际提供 Elicitations 页的可信 UI。
+[GitHub 交互授权示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/)使用 `spec.mcp` 和单独的企业策略。与 Composable MCP 的 `spec.entMcp` 共用 Playground。官方已[弃用交互模式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/overview/)，新接入时请先核对 Connectors 的适用条件和实现进度。使用前按[官方说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/setup/)准备带有 STS 的控制面、支持交互授权的企业 UI、GitHub OAuth 应用及跨空间 Gateway 监听器。本仓验证清单准入、首次授权提示及模拟批准后的手动重试，尚未提供 STS 的待办、授权回调及删除页面。请把 OAuth 回调和 CALLBACK_URL 指向实际提供 Elicitations 页的可信 UI。
 
 在仓库根目录执行以下准入检查。预先创建 `interactive-elicitation` 命名空间及其中的 `github-oauth-client` Secret，密钥字段为 `client_secret`。示例使用官方本地回调地址，部署前替换为已登记的地址。
 
@@ -251,7 +251,7 @@ envsubst '${GITHUB_CLIENT_ID}' < deploy/enterprise/interactive-elicitation.yaml 
   kubectl apply --dry-run=server -f -
 ```
 
-在兼容的集群应用清单后，从 Playground 选择 github-interactive。首次连接收到授权提示时，用与路由令牌相同的身份打开受信 UI 的 Elicitations，确认资源是 `interactive-elicitation/github-mcp`。等待授权完成后手动重试。不要把路由令牌、回调参数或上游密钥贴到 Issue。
+在兼容的集群应用清单后，从 Playground 选择 github-interactive。首次连接收到授权提示时，用与路由令牌相同的身份打开受信 UI 的 Elicitations，确认资源是 `interactive-elicitation/github-mcp`。等待授权完成后[手动重试](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/#retry-the-mcp-request)。再次点击 Connect 创建新会话，选择 get_me 后点击 Run Tool。Playground 不会自动跳转或重放请求。受管路由使用 MCP `2025-03-26`，初始化响应中的协议版本必须匹配。后续请求携带 `MCP-Protocol-Version`，有会话 ID 时还会携带 `Mcp-Session-Id`。不要把路由令牌、回调参数或上游密钥贴到 Issue。
 
 ### 界面截图
 

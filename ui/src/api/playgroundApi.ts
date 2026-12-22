@@ -117,6 +117,8 @@ function parseJsonOrText(text: string) {
 	}
 }
 
+export const managedMcpVersion = '2025-03-26';
+
 export type McpAuth = 'session' | 'none' | { bearerToken: string; routeQuery?: string };
 
 export async function sendMcpJsonRpc(args: {
@@ -133,7 +135,9 @@ export async function sendMcpJsonRpc(args: {
 	if (args.sessionId) headers['mcp-session-id'] = args.sessionId;
 	const query = typeof args.auth === 'object' ? args.auth.routeQuery : undefined;
 	const url = query ? playgroundURL(args.baseUrl, 'mcp', query) : args.baseUrl;
+	const initialize = (args.body as { method?: string } | null)?.method === 'initialize';
 	if (query) {
+		if (!initialize) headers['MCP-Protocol-Version'] = managedMcpVersion;
 		headers['X-Requested-With'] = 'agentgateway';
 		if (typeof args.auth === 'object' && args.auth.bearerToken.trim())
 			headers['X-Inference-Key'] = args.auth.bearerToken.trim();
@@ -189,6 +193,8 @@ export async function sendMcpJsonRpc(args: {
 		);
 		if (!rpc || (!rpc.result && !rpc.error)) throw Error('Invalid MCP response.');
 		if (rpc.error) throw Error(String(rpc.error.message || 'MCP request failed.'));
+		if (initialize && rpc.result?.protocolVersion !== managedMcpVersion)
+			throw new Error('Unsupported MCP protocol version.');
 		body = rpc;
 	}
 	return {

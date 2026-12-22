@@ -133,6 +133,7 @@ test('managed MCP requests use only the current proxy, session and separate rout
 		assert.equal(headers.get('x-requested-with'), 'agentgateway');
 		assert.equal(headers.get('x-inference-key'), 'route-key');
 		assert.equal(headers.get('mcp-session-id'), 'mcp-session');
+		assert.equal(headers.get('mcp-protocol-version'), '2025-03-26');
 		return stream(
 			'data: {"method":"notifications/progress"}\r\n\r\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[]}}\r\n\r\n'
 		);
@@ -147,4 +148,19 @@ test('managed MCP requests use only the current proxy, session and separate rout
 		result: { tools: [] }
 	});
 	await assert.rejects(sendMcpJsonRpc({ ...args, body: { id: 3 } }), /Invalid MCP response/);
+});
+
+test('managed MCP rejects an unsupported negotiated protocol before proceeding', async t => {
+	t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+		assert.equal(new Headers(init.headers).has('MCP-Protocol-Version'), false);
+		return Response.json({ jsonrpc: '2.0', id: 1, result: { protocolVersion: 'unknown' } });
+	});
+	await assert.rejects(
+		sendMcpJsonRpc({
+			baseUrl: '/proxy',
+			auth: { bearerToken: '', routeQuery: 'uid=abc' },
+			body: { jsonrpc: '2.0', id: 1, method: 'initialize' }
+		}),
+		/Unsupported MCP protocol/
+	);
 });
