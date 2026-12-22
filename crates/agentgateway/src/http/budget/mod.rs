@@ -14,6 +14,7 @@ use crate::cel::LLMContext;
 use crate::proxy::ProxyError;
 use crate::{apply, schema_de, serde_dur};
 
+pub(crate) mod amounts;
 mod attributes;
 pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBudget};
 mod database;
@@ -308,7 +309,11 @@ pub struct MatchedBudgets {
 impl MatchedBudgets {
 	fn id(&self, budget: &Budget) -> String {
 		if self.attribute {
-			format!("attribute:{}", self.api_key_id)
+			// A CEL value can exceed PostgreSQL's B-tree tuple limit.
+			format!(
+				"attribute:{}",
+				hex::encode(crate::crypto::digest::sha256(self.api_key_id.as_bytes()))
+			)
 		} else {
 			budget_id(&self.api_key_id, budget)
 		}

@@ -108,8 +108,23 @@ impl NormalizedLocalConfig {
 		registration_config.budget_policy = registration_policy.clone();
 		let scope = resources.scope_full_computation();
 		let result = Box::pin(crate::roles::with_file(&s, async {
-			let local_config: LocalConfig =
+			let mut local_config: LocalConfig =
 				crate::resource_manager::with_parse_fetcher(resources, || serdes::yaml::from_str(&s))?;
+			let (entries, keys) = local_config
+				.llm
+				.as_mut()
+				.map(|llm| {
+					let keys = llm
+						.policies
+						.as_mut()
+						.and_then(|p| p.gateway.api_key.as_mut());
+					(
+						llm.budgets.as_mut_slice(),
+						keys.map(|k| k.keys.as_mut_slice()).unwrap_or_default(),
+					)
+				})
+				.unwrap_or_default();
+			http::budget::amounts::restore(&s, entries, &mut local_config.api_keys, keys)?;
 			convert(resources, gateway_name, &registration_config, local_config).await
 		}))
 		.await;

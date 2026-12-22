@@ -155,10 +155,13 @@ impl BudgetPolicy {
 			return Ok(());
 		};
 		let _flush = self.flush_lock.lock().await;
-		if !self
-			.counters
-			.iter()
-			.any(|counter| counter.definition.is_some() || !counter.pending.is_zero())
+		// Wildcard scopes are created lazily. An idle replica must still see
+		// usage written by other replicas before its first matching request.
+		if self.attributes.load().is_empty()
+			&& !self
+				.counters
+				.iter()
+				.any(|counter| counter.definition.is_some() || !counter.pending.is_zero())
 		{
 			return Ok(());
 		}

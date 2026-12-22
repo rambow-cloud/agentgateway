@@ -3258,10 +3258,7 @@ async fn send_backend_call(
 						);
 					});
 					log.add(|l| l.llm_request = Some(llm_request.clone()));
-					if !matches!(
-						route_type,
-						RouteType::AnthropicTokenCount | RouteType::GeminiCountTokens
-					) {
+					if crate::llm::checks_attribute_budgets(&req, llm_request.input_format) {
 						inputs.cfg.budget_policy.apply_attributes(
 							&req,
 							llm_request.request_model.as_str(),

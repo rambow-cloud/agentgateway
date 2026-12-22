@@ -30,6 +30,22 @@ use crate::telemetry::log::{AsyncLog, GuardrailLog, RequestLog};
 use crate::types::agent::{BackendTrafficPolicy, SimpleBackendReference, Target};
 use crate::types::loadbalancer::ActiveHandle;
 use crate::*;
+// Detect may forward an unparsed body with a recognized inference path.
+// Only the parser knows whether it saw a structured inference request.
+#[derive(Clone)]
+struct ParsedDetect;
+
+pub(crate) fn checks_attribute_budgets(request: &Request, format: InputFormat) -> bool {
+	match format {
+		InputFormat::CountTokens
+		| InputFormat::GeminiCountTokens
+		| InputFormat::Realtime
+		| InputFormat::Detect(Some(DetectedOperation::CountTokens)) => false,
+		InputFormat::Detect(_) => request.extensions().get::<ParsedDetect>().is_some(),
+		_ => true,
+	}
+}
+
 pub mod model_list;
 pub mod model_router;
 pub mod model_transform;
@@ -2524,6 +2540,20 @@ impl AIProvider {
 			&& let Some(body) = body.as_object_mut()
 		{
 			body.remove("model");
+		}
+
+		let parsed = match &req {
+			types::detect::Request::Json(value) => {
+				value.is_object()
+					&& (operation.is_some()
+						|| path_model
+						|| value.get("model").is_some_and(serde_json::Value::is_string))
+			},
+			types::detect::Request::Multipart { model, .. } => model.is_some(),
+			types::detect::Request::Raw(_) => false,
+		};
+		if parsed {
+			parts.extensions.insert(ParsedDetect);
 		}
 
 		self

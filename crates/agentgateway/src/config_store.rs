@@ -1724,7 +1724,7 @@ pub(crate) fn materialize_config(
 	let mut config: Value = crate::yaml::from_str(base)?;
 	overlay_config_resources(&mut config, resources)?;
 	crate::rbac::project(&mut config, resources)?;
-	crate::yaml::to_string(&config)
+	crate::http::budget::amounts::render_overlay(base, &config)
 }
 
 fn overlay_config_resources(

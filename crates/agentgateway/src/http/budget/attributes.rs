@@ -13,9 +13,10 @@ pub(crate) struct AttributeBudget {
 	#[serde(default)]
 	subject: BTreeMap<String, String>,
 	#[serde(default)]
+	#[cfg_attr(feature="schema", schemars(extend("default" = "Allow")))]
 	on_unresolved_subject: UnresolvedSubjectAction,
 	name: String,
-	limit: BudgetLimit,
+	pub(super) limit: BudgetLimit,
 	#[serde(default)]
 	window: Option<BudgetWindow>,
 	on_budget_exceeded: BudgetExceededAction,
@@ -70,6 +71,10 @@ fn forbidden(message: &str, code: &str) -> ProxyError {
 }
 
 impl AttributeBudgets {
+	pub(super) fn is_empty(&self) -> bool {
+		self.entries.is_empty()
+	}
+
 	pub(crate) fn compile(
 		entries: &[AttributeBudget],
 		fields: &LoggingFields,
@@ -284,13 +289,18 @@ mod tests {
 				.await
 				.unwrap();
 		let attrs = rules();
-		let scope = |team: &'static str| {
+		let scope = |team: &str| {
 			let mut req = crate::http::Request::default();
 			req.headers_mut().insert("x-team", team.parse().unwrap());
 			attrs.matches(&req, "mini", "openai").unwrap()
 		};
 		let policy = Arc::new(BudgetPolicy::default());
 		policy.initialize(pool.clone()).await.unwrap();
+		let idle = Arc::new(BudgetPolicy::default());
+		idle.initialize(pool.clone()).await.unwrap();
+		idle.attributes.store(Arc::new(attrs.clone()));
+		let long = scope(&"x".repeat(8000));
+		assert!(long[1].id(&long[1].budgets[0]).len() < 100);
 		let matched = scope("A");
 		assert_eq!(matched.len(), 3);
 		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
@@ -301,6 +311,9 @@ mod tests {
 			policy.settle(group, &usage);
 		}
 		policy.flush().await.unwrap();
+		idle.flush().await.unwrap();
+		idle.register_scope(&matched[1]).unwrap();
+		assert!(idle.check(&matched[1]).unwrap().is_some());
 		let restarted = Arc::new(BudgetPolicy::default());
 		restarted.initialize(pool).await.unwrap();
 		for (i, group) in scope("A").iter().enumerate() {
