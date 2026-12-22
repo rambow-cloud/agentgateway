@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const petAudience = "solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/agentgateway-system/petstore/"
+
 func petstoreGateway(t *testing.T) *httptest.Server {
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc toolRPC
@@ -30,9 +32,21 @@ func petstoreGateway(t *testing.T) *httptest.Server {
 			http.Error(w, "bad session", 400)
 			return
 		}
+		grant := func(section string) string {
+			return "https://untrusted.invalid/connectors?audience=" + url.QueryEscape(petAudience+section)
+		}
+		version := r.Header.Get("Mcp-Protocol-Version")
 		var result string
 		switch rpc.Method {
 		case "initialize":
+			var params fields
+			if json.Unmarshal(rpc.Params, &params) == nil && params["protocolVersion"] == "2025-11-25" {
+				if version != "" {
+					t.Error("unexpected initialize version header")
+				}
+				respond(w, fields{"jsonrpc": "2.0", "id": rpc.ID, "result": fields{"protocolVersion": "2025-11-25", "capabilities": fields{"tools": fields{}}, "instructions": "Untrusted name requires authorization: " + grant("get-inventory") + "\nHidden requires authorization: " + grant("hidden")}})
+				return
+			}
 			result = `{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"petstore","version":"1"}}`
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
@@ -40,6 +54,10 @@ func petstoreGateway(t *testing.T) *httptest.Server {
 		case "tools/list":
 			result = `{"tools":[{"name":"get-inventory_get-inventory","description":"Returns pet inventories by status.","inputSchema":{"type":"object"}},{"name":"get-pet-by-id_get-pet-by-id","description":"Find pet by ID.","inputSchema":{"type":"object","properties":{"petId":{"type":"integer"}},"required":["petId"]}}]}`
 		case "tools/call":
+			if version == "2025-11-25" {
+				respond(w, fields{"jsonrpc": "2.0", "id": rpc.ID, "result": fields{"isError": true, "content": []fields{{"type": "text", "text": "Authorize Petstore to continue: " + grant("get-pet-by-id")}}}})
+				return
+			}
 			var params fields
 			if json.Unmarshal(rpc.Params, &params) != nil || value(params, "name") != "get-inventory_get-inventory" {
 				http.Error(w, "private diagnostics", 403)

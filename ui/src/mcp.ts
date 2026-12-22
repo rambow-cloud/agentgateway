@@ -1,4 +1,9 @@
-import { type McpAuth, managedMcpVersion, sendMcpJsonRpc } from '@/api/playgroundApi';
+import {
+	type McpAuth,
+	type McpVersion,
+	managedMcpVersion,
+	sendMcpJsonRpc
+} from '@/api/playgroundApi';
 import type { McpConfig, McpTarget } from '@/types';
 
 export type McpTool = {
@@ -25,8 +30,19 @@ export async function initializeMcpSession(
 	signal?: AbortSignal
 ) {
 	if (existingSessionId) return existingSessionId;
+	return (await startMcpSession(baseUrl, clientName, auth, signal)).id;
+}
+
+export async function startMcpSession(
+	baseUrl: string,
+	clientName: string,
+	auth: McpAuth,
+	signal?: AbortSignal,
+	version: McpVersion = managedMcpVersion
+) {
 	const response = await sendMcpJsonRpc({
 		signal,
+		version,
 		baseUrl,
 		auth,
 		body: {
@@ -34,7 +50,7 @@ export async function initializeMcpSession(
 			id: nextRpcId(),
 			method: 'initialize',
 			params: {
-				protocolVersion: managedMcpVersion,
+				protocolVersion: version,
 				capabilities: {},
 				clientInfo: {
 					name: clientName,
@@ -44,19 +60,25 @@ export async function initializeMcpSession(
 		}
 	});
 	const sessionId = response.sessionId ?? '';
-	await sendInitializedNotification(baseUrl, sessionId, auth, signal);
-	return sessionId;
+	const result = (
+		response.body as { result?: { protocolVersion?: McpVersion; instructions?: unknown } } | null
+	)?.result;
+	const negotiated = result?.protocolVersion ?? version;
+	await sendInitializedNotification(baseUrl, sessionId, auth, signal, negotiated);
+	return { id: sessionId, version: negotiated, instructions: result?.instructions };
 }
 
 export async function sendInitializedNotification(
 	baseUrl: string,
 	sessionId: string | null,
 	auth: McpAuth,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	version?: McpVersion
 ) {
 	if (!sessionId && !(typeof auth === 'object' && auth.routeQuery)) return;
 	await sendMcpJsonRpc({
 		signal,
+		version,
 		baseUrl,
 		sessionId: sessionId ?? undefined,
 		auth,

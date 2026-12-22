@@ -118,12 +118,15 @@ function parseJsonOrText(text: string) {
 }
 
 export const managedMcpVersion = '2025-03-26';
+export const connectorMcpVersion = '2025-11-25';
+export type McpVersion = typeof managedMcpVersion | typeof connectorMcpVersion;
 
 export type McpAuth = 'session' | 'none' | { bearerToken: string; routeQuery?: string };
 
 export async function sendMcpJsonRpc(args: {
 	baseUrl: string;
 	sessionId?: string;
+	version?: McpVersion;
 	auth: McpAuth;
 	signal?: AbortSignal;
 	body: unknown;
@@ -137,7 +140,7 @@ export async function sendMcpJsonRpc(args: {
 	const url = query ? playgroundURL(args.baseUrl, 'mcp', query) : args.baseUrl;
 	const initialize = (args.body as { method?: string } | null)?.method === 'initialize';
 	if (query) {
-		if (!initialize) headers['MCP-Protocol-Version'] = managedMcpVersion;
+		if (!initialize) headers['MCP-Protocol-Version'] = args.version ?? managedMcpVersion;
 		headers['X-Requested-With'] = 'agentgateway';
 		if (typeof args.auth === 'object' && args.auth.bearerToken.trim())
 			headers['X-Inference-Key'] = args.auth.bearerToken.trim();
@@ -193,7 +196,11 @@ export async function sendMcpJsonRpc(args: {
 		);
 		if (!rpc || (!rpc.result && !rpc.error)) throw Error('Invalid MCP response.');
 		if (rpc.error) throw Error(String(rpc.error.message || 'MCP request failed.'));
-		if (initialize && rpc.result?.protocolVersion !== managedMcpVersion)
+		if (
+			initialize &&
+			rpc.result?.protocolVersion !== managedMcpVersion &&
+			!(args.version === connectorMcpVersion && rpc.result?.protocolVersion === connectorMcpVersion)
+		)
 			throw new Error('Unsupported MCP protocol version.');
 		body = rpc;
 	}

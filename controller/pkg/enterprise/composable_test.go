@@ -4,6 +4,7 @@ import (
 	"errors"
 	"k8s.io/client-go/dynamic"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -73,7 +74,34 @@ func TestComposableAdmission(t *testing.T) {
 	if os.Getenv("AGW_TEST_BROWSER") != "1" {
 		return
 	}
-	if out, err := exec.CommandContext(ctx, "node", "composable.cjs", bearerUI(t, api, token), bearerUI(t, restricted, token)).CombinedOutput(); err != nil {
+	withConnectors := api
+	connectorID := *id
+	connectorID.connectors = &connectorService{host: "identity.shared.svc:7778", transport: rateTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.Header.Get("Authorization") != "Bearer "+token || r.Method != "GET" {
+			t.Error("unexpected connector credentials or method")
+		}
+		switch r.URL.Path {
+		case "/connectors/v1/targets":
+			var rows []fields
+			for _, target := range []string{"get-inventory", "get-pet-by-id"} {
+				rows = append(rows, fields{
+					"audience": petAudience + target, "connector": fields{"displayName": "Petstore"},
+					"target": fields{"namespace": systemNS, "kind": "EnterpriseAgentgatewayBackend", "name": "petstore", "section": target},
+					"grant":  fields{"status": "unauthorized"},
+				})
+			}
+			respond(w, rows)
+		case "/connectors/v1/grants":
+			respond(w, []fields{})
+		default:
+			t.Error("unexpected connector API")
+			w.WriteHeader(404)
+		}
+		return w.Result(), nil
+	})}
+	withConnectors.Identity = &connectorID
+	if out, err := exec.CommandContext(ctx, "node", "composable.cjs", bearerUI(t, api, token), bearerUI(t, restricted, token), bearerUI(t, withConnectors, token)).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 }

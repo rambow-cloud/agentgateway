@@ -54,7 +54,9 @@ async function run() {
 			await expect(link).toHaveCount(0);
 			await snap("standalone");
 		}
-		for (const [index, origin] of process.argv.slice(2).entries()) {
+		await checkConnectorHints(page, process.argv[4], button, snap);
+		expect(rpc.splice(0)).toEqual(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
+		for (const [index, origin] of process.argv.slice(2, 4).entries()) {
 			try {
 				await page.goto(origin + "/ui/composable-mcp");
 				await expect(link).toBeVisible();
@@ -308,3 +310,50 @@ run().catch((e) => {
 	console.error(e);
 	process.exitCode = 1;
 });
+
+async function checkConnectorHints(page, origin, button, snap) {
+	const versions = [];
+	const collect = (r) => {
+		if (new URL(r.url()).pathname === "/api/playground/mcp")
+			versions.push(r.headers()["mcp-protocol-version"]);
+	};
+	page.on("request", collect);
+	const backends = "**/api/config/resources/llm.provider?view=destinations";
+	let release;
+	const block = new Promise((resolve) => { release = resolve; });
+	await page.route(backends, async (r) => { await block; await r.continue(); });
+	const routes = page.waitForResponse("**/api/config/resources/traffic.route");
+	await page.goto(origin + "/ui/llm/playground");
+	await (await routes).finished();
+	await expect(page.getByText("Loading routes", { exact: true })).toBeVisible();
+	await expect(page.getByRole("button", { name: /petstore-route/ })).toHaveCount(0);
+	release();
+	await page.getByRole("button", { name: /petstore-route.*MCP/ }).click();
+	await page.unroute(backends);
+	await page.getByPlaceholder("Enter route token if required").fill("inference-only");
+	await button("Connect").click();
+	const hints = page.getByRole("link", { name: /Petstore · petstore/ });
+	await expect(hints).toHaveCount(1);
+	await expect(page.locator("body")).not.toContainText(/untrusted.invalid|Untrusted name|Hidden requires/);
+	await snap("connector-initialize");
+	await page.getByRole("button", { name: /get-inventory_get-inventory/ }).click();
+	await button("Run Tool").click();
+	await expect(hints).toHaveCount(2);
+	await expect(page.locator("body")).not.toContainText("untrusted.invalid");
+	await snap("connector-tool");
+	const popup = page.waitForEvent("popup");
+	await hints.filter({ hasText: "get-pet-by-id" }).click();
+	const tab = await popup;
+	await expect(tab.locator(".connector-selected")).toHaveCount(1);
+	expect(new URL(tab.url()).origin).toBe(origin);
+	expect(new URL(tab.url()).searchParams.get("audience")).toMatch(/petstore\/get-pet-by-id$/);
+	if (process.env.AGW_SCREENSHOTS) {
+		await tab.evaluate(() => document.fonts.ready);
+		await tab.screenshot({ path: path.join(process.env.AGW_SCREENSHOTS, "connector-selected.png"), animations: "disabled" });
+	}
+	await tab.close();
+	await button("Connection Settings").click();
+	await expect(hints).toHaveCount(0);
+	page.off("request", collect);
+	expect(versions).toEqual([undefined, "2025-11-25", "2025-11-25", "2025-11-25"]);
+}

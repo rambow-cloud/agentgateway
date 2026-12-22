@@ -24,6 +24,16 @@ async function run() {
 			});
 		};
 		const link = page.getByRole("link", { name: "Connectors", exact: true });
+		if (process.env.AGW_STANDALONE_URL) {
+			await page.goto(process.env.AGW_STANDALONE_URL + "connectors");
+			await expect(page.getByText("Connectors are not enabled")).toBeVisible();
+			await expect(link).toHaveCount(0);
+			await snap("standalone-connectors");
+			await page.goto(process.env.AGW_STANDALONE_URL + "llm/playground");
+			await expect(page.getByText("The route requested authorization")).toHaveCount(0);
+			await expect(link).toHaveCount(0);
+			await snap("standalone-playground");
+		}
 		await page.goto(off + "/ui/connectors");
 		await expect(page.getByText("Connectors are not enabled")).toBeVisible();
 		await expect(link).toHaveCount(0);

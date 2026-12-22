@@ -154,6 +154,7 @@ type RouteChoice = {
 	path: string;
 	query: string;
 	mcp?: string;
+	backend?: string;
 	gateway?: string;
 	port?: number;
 };
@@ -170,11 +171,17 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 	);
 	if (!enabled) return <PlaygroundContent />;
 	const choices: RouteChoice[] = [];
+	let loading = query.isLoading;
 	if (query.isSuccess && !query.forbidden && !query.data.partial)
 		for (const row of query.data.resources) {
 			const name = row.id,
 				namespace = row.namespace ?? '';
 			const target = { namespace, name, uid: row.uid ?? '', revision: row.resourceVersion ?? '' };
+			// Prefix matches can also look like chat routes until the backend is known.
+			if (row.mcpPath && backends.isLoading) {
+				loading = true;
+				continue;
+			}
 			const backend =
 				backends.isSuccess && !backends.forbidden && !backends.data.partial
 					? backends.data.resources.find(b => mcpRouteId(row, b))
@@ -203,6 +210,7 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 					namespace,
 					path,
 					mcp: mcpRouteId(row, backend),
+					backend: `${backend.namespace}/${backend.id}`,
 					gateway: gateway ? `${gateway.id}.${gateway.namespace}.${gateway.cluster}` : undefined,
 					port: listeners?.length === 1 ? listeners[0].port : undefined,
 					query: new URLSearchParams({
@@ -232,12 +240,12 @@ function PlaygroundRoutes({ enabled }: { enabled: boolean }) {
 		<div className="page-stack">
 			<PageHeader title="LLM Playground" />
 			<h2>Select a Route</h2>
-			{selection && (
+			{selection && !loading && (
 				<StatusBanner state="warn" title="Route unavailable or changed">
 					Select a current route to reconnect.
 				</StatusBanner>
 			)}
-			{query.isLoading ? (
+			{loading ? (
 				<StatusBanner state="loading" title="Loading routes" />
 			) : !choices.length ? (
 				<StatusBanner state="info" title="No available routes">

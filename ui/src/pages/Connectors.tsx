@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { Button, Table, Tag } from 'antd';
 import { ChevronRight } from 'lucide-react';
 import { useId } from 'react';
@@ -178,9 +179,9 @@ export function ConnectorsPage() {
 	);
 }
 
-function ConnectorList() {
+function useConnectors() {
 	const instance = useId();
-	const query = useQuery({
+	return useQuery({
 		queryKey: ['connectors', instance],
 		queryFn: ({ signal }) => load(signal),
 		retry: false,
@@ -188,6 +189,40 @@ function ConnectorList() {
 		refetchOnWindowFocus: 'always',
 		refetchInterval: 60000
 	});
+}
+
+export function ConnectorHints({ audiences }: { audiences: Set<string> }) {
+	const query = useConnectors();
+	const rows = query.isSuccess
+		? query.data.rows.filter(
+				({ audience, target }) =>
+					audiences.has(audience) &&
+					audience ===
+						`solo-connector://enterpriseagentgateway.solo.io/${target.kind}/${target.namespace}/${target.name}/${target.section}`
+			)
+		: [];
+	if (!rows.length) return null;
+	return (
+		<StatusBanner state="info" title="The route requested authorization">
+			Check Connectors as the user of the route token, then reconnect manually.
+			{rows.map(row => (
+				<div key={row.audience}>
+					<Link
+						to="/connectors"
+						search={{ audience: row.audience }}
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						{row.connector.displayName} · {row.target.name}/{row.target.section}
+					</Link>
+				</div>
+			))}
+		</StatusBanner>
+	);
+}
+
+function ConnectorList() {
+	const query = useConnectors();
 	const audience = new URLSearchParams(window.location.search).get('audience');
 	const data = query.data;
 	return (
