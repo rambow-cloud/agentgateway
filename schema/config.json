@@ -14826,7 +14826,8 @@
           "default": {}
         },
         "onUnresolvedSubject": {
-          "$ref": "#/$defs/UnresolvedSubjectAction"
+          "$ref": "#/$defs/UnresolvedSubjectAction",
+          "default": "Allow"
         },
         "name": {
           "type": "string"
