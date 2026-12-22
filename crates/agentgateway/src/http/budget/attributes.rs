@@ -298,30 +298,37 @@ impl AttributeBudgets {
 		model: &str,
 		provider: &str,
 	) -> Result<Vec<MatchedBudgets>, ()> {
-		self.resolve(native, req, model, provider, |entry, scope| {
-			MatchedBudgets {
-				entry_id: native.map(|(snapshot, _)| {
-					let pattern =
-						serde_json::to_string(&(&entry.name, &entry.subject)).expect("string subject");
-					snapshot.windows[&entry.name].id(&pattern, entry.limit.unit)
-				}),
-				kubernetes_window: native.map(|(snapshot, _)| snapshot.windows[&entry.name].clone()),
-				attribute: true,
-				api_key: String::new(),
-				api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
-				budgets: vec![entry.budget()],
-			}
+		self.match_scopes(native, req, Some((model, provider)))
+	}
+
+	fn match_scopes(
+		&self,
+		native: Option<(&KubernetesBudgets, &LoggingFields)>,
+		req: &crate::http::Request,
+		route: Option<(&str, &str)>,
+	) -> Result<Vec<MatchedBudgets>, ()> {
+		self.resolve(native, req, route, |entry, scope| MatchedBudgets {
+			entry_id: native.map(|(snapshot, _)| {
+				let pattern =
+					serde_json::to_string(&(&entry.name, &entry.subject)).expect("string subject");
+				snapshot.windows[&entry.name].id(&pattern, entry.limit.unit)
+			}),
+			kubernetes_window: native.map(|(snapshot, _)| snapshot.windows[&entry.name].clone()),
+			attribute: true,
+			api_key: String::new(),
+			api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
+			budgets: vec![entry.budget()],
 		})
 	}
 	fn resolve<T>(
 		&self,
 		native: Option<(&KubernetesBudgets, &LoggingFields)>,
 		req: &crate::http::Request,
-		model: &str,
-		provider: &str,
+		route: Option<(&str, &str)>,
 		project: impl Fn(&AttributeBudget, &BTreeMap<&String, &str>) -> T,
 	) -> Result<Vec<T>, ()> {
 		let exec = Executor::new_request(req);
+		let (model, provider) = route.unwrap_or_default();
 		let mut values = BTreeMap::from([
 			("model", Ok(model.to_owned())),
 			("provider", Ok(provider.to_owned())),
@@ -367,6 +374,11 @@ impl AttributeBudgets {
 		let mut matched = vec![];
 		let mut exact = HashSet::new();
 		'entry: for entry in &self.entries {
+			if route.is_none()
+				&& (entry.subject.contains_key("model") || entry.subject.contains_key("provider"))
+			{
+				continue;
+			}
 			let mut scope = BTreeMap::new();
 			let mut unresolved = None;
 			for (key, want) in &entry.subject {
@@ -418,6 +430,43 @@ impl AttributeBudgets {
 }
 
 impl BudgetPolicy {
+	// Read the same scopes as admission, without creating, charging, or
+	// refreshing counters. Degrade is a single preference across all matches.
+	pub(crate) fn prefers_cheaper(
+		&self,
+		policy: &KubernetesBudgets,
+		fields: &LoggingFields,
+		req: &crate::http::Request,
+	) -> bool {
+		if !self.xds_postgres
+			|| policy.disabled
+			|| policy.using_rls()
+			|| !policy
+				.attributes
+				.entries
+				.iter()
+				.any(|e| e.on_budget_exceeded == BudgetExceededAction::Degrade)
+		{
+			return false;
+		}
+		let Ok(groups) = policy
+			.attributes
+			.match_scopes(Some((policy, fields)), req, None)
+		else {
+			return false;
+		};
+		let now = Utc::now();
+		groups.iter().any(|g| {
+			let budget = &g.budgets[0];
+			budget.on_budget_exceeded == BudgetExceededAction::Degrade
+				&& self.counters.get(&g.id(budget)).is_some_and(|counter| {
+					counter.window_start <= now
+						&& now < counter.window_end
+						&& counter.amount >= budget.limit.amount.decimal()
+				})
+		})
+	}
+
 	// Wildcards produce one counter per resolved scope. Do not collapse
 	// those independent limits or expose scope values through this list.
 	pub(super) fn register_fixed(&self, attrs: &AttributeBudgets) -> anyhow::Result<()> {
@@ -707,6 +756,72 @@ mod tests {
 		}
 		assert!(restarted.status(None).unwrap().budgets.is_empty());
 	}
+	#[test]
+	fn kubernetes_budget_preference_is_read_only_and_pre_route() {
+		use crate::llm::model_router::OriginalModel;
+		use crate::types::proto::agent::{BudgetEnforcement, budget_enforcement::Entry};
+		let fields = crate::config::standard_attributes(None).unwrap();
+		let rule = |name: &str, key: &str, value: &str, action: &str| Entry {
+			name: format!("ns/b/{name}"),
+			subject: [(key.to_owned(), value.to_owned())].into(),
+			amount: 5,
+			limit_unit: "Tokens".into(),
+			window_unit: "Day".into(),
+			alignment: "Fixed".into(),
+			on_exceeded: action.into(),
+			block_unresolved: true,
+			..Default::default()
+		};
+		let snapshot = |entries| {
+			KubernetesBudgets::compile(&BudgetEnforcement {
+				entries,
+				..Default::default()
+			})
+		};
+		for key in ["provider", "model"] {
+			assert!(snapshot(vec![rule("invalid", key, "*", "Degrade")]).is_err());
+		}
+		let native = snapshot(vec![
+			rule("a", "requestedModel", "smart", "Degrade"),
+			rule("b", "requestedModel", "smart", "Degrade"),
+			rule("c", "model", "premium", "Block"),
+			rule("d", "provider", "openai", "Audit"),
+		])
+		.unwrap();
+		let policy = BudgetPolicy::new(true);
+		let mut req = crate::http::Request::default();
+		req.extensions_mut().insert(OriginalModel("smart".into()));
+		assert!(!policy.prefers_cheaper(&native, &fields, &req));
+		assert!(policy.counters.is_empty());
+		let groups = native
+			.attributes
+			.matches(Some((&native, &fields)), &req, "premium", "openai")
+			.unwrap();
+		assert_eq!(groups.len(), 4);
+		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(5);
+		for g in &groups {
+			policy.register_scope(g).unwrap();
+			policy.settle(g, &usage);
+		}
+		assert!(policy.prefers_cheaper(&native, &fields, &req));
+		assert_eq!(
+			groups
+				.iter()
+				.filter(|g| policy.check(g).unwrap().is_some())
+				.count(),
+			1
+		);
+		assert!(policy.counters.iter().all(|c| c.amount == Decimal::from(5)));
+		req.extensions_mut().insert(OriginalModel("other".into()));
+		assert!(!policy.prefers_cheaper(&native, &fields, &req));
+		req.extensions_mut().insert(OriginalModel("smart".into()));
+		for mut c in policy.counters.iter_mut() {
+			c.window_end = Utc::now();
+		}
+		assert!(!policy.prefers_cheaper(&native, &fields, &req));
+	}
+
 	#[test]
 	fn kubernetes_budget_layers_share_only_matching_counters() {
 		use crate::types::proto::agent::{BudgetEnforcement, budget_enforcement::Entry};

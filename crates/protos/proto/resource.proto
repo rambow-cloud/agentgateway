@@ -2642,7 +2642,19 @@ message ModelRoute {
       optional string fallback_route = 9;
     }
 
+    // Ordered from lowest cost to highest capability. The only supported
+    // preference is Top. Budget degradation can lower it by one tier.
+    message Auto {
+      message Target {
+        string model = 1;
+        optional string route = 2;
+        bool invalid = 3;
+      }
+      repeated Target targets = 1;
+    }
+
     oneof routing {
+      Auto auto = 5;
       Weighted weighted = 1;
       Conditional conditional = 2;
       Failover failover = 3;

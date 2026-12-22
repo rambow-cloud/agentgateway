@@ -19879,6 +19879,7 @@ type ModelRoute_VirtualModel struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Routing:
 	//
+	//	*ModelRoute_VirtualModel_Auto_
 	//	*ModelRoute_VirtualModel_Weighted_
 	//	*ModelRoute_VirtualModel_Conditional_
 	//	*ModelRoute_VirtualModel_Failover_
@@ -19925,6 +19926,15 @@ func (x *ModelRoute_VirtualModel) GetRouting() isModelRoute_VirtualModel_Routing
 	return nil
 }
 
+func (x *ModelRoute_VirtualModel) GetAuto() *ModelRoute_VirtualModel_Auto {
+	if x != nil {
+		if x, ok := x.Routing.(*ModelRoute_VirtualModel_Auto_); ok {
+			return x.Auto
+		}
+	}
+	return nil
+}
+
 func (x *ModelRoute_VirtualModel) GetWeighted() *ModelRoute_VirtualModel_Weighted {
 	if x != nil {
 		if x, ok := x.Routing.(*ModelRoute_VirtualModel_Weighted_); ok {
@@ -19965,6 +19975,10 @@ type isModelRoute_VirtualModel_Routing interface {
 	isModelRoute_VirtualModel_Routing()
 }
 
+type ModelRoute_VirtualModel_Auto_ struct {
+	Auto *ModelRoute_VirtualModel_Auto `protobuf:"bytes,5,opt,name=auto,proto3,oneof"`
+}
+
 type ModelRoute_VirtualModel_Weighted_ struct {
 	Weighted *ModelRoute_VirtualModel_Weighted `protobuf:"bytes,1,opt,name=weighted,proto3,oneof"`
 }
@@ -19980,6 +19994,8 @@ type ModelRoute_VirtualModel_Failover_ struct {
 type ModelRoute_VirtualModel_Callout_ struct {
 	Callout *ModelRoute_VirtualModel_Callout `protobuf:"bytes,4,opt,name=callout,proto3,oneof"`
 }
+
+func (*ModelRoute_VirtualModel_Auto_) isModelRoute_VirtualModel_Routing() {}
 
 func (*ModelRoute_VirtualModel_Weighted_) isModelRoute_VirtualModel_Routing() {}
 
@@ -20326,6 +20342,52 @@ func (x *ModelRoute_VirtualModel_Callout) GetFallbackRoute() string {
 	return ""
 }
 
+// Ordered from lowest cost to highest capability. The only supported
+// preference is Top. Budget degradation can lower it by one tier.
+type ModelRoute_VirtualModel_Auto struct {
+	state         protoimpl.MessageState                 `protogen:"open.v1"`
+	Targets       []*ModelRoute_VirtualModel_Auto_Target `protobuf:"bytes,1,rep,name=targets,proto3" json:"targets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ModelRoute_VirtualModel_Auto) Reset() {
+	*x = ModelRoute_VirtualModel_Auto{}
+	mi := &file_resource_proto_msgTypes[240]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ModelRoute_VirtualModel_Auto) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ModelRoute_VirtualModel_Auto) ProtoMessage() {}
+
+func (x *ModelRoute_VirtualModel_Auto) ProtoReflect() protoreflect.Message {
+	mi := &file_resource_proto_msgTypes[240]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ModelRoute_VirtualModel_Auto.ProtoReflect.Descriptor instead.
+func (*ModelRoute_VirtualModel_Auto) Descriptor() ([]byte, []int) {
+	return file_resource_proto_rawDescGZIP(), []int{74, 1, 4}
+}
+
+func (x *ModelRoute_VirtualModel_Auto) GetTargets() []*ModelRoute_VirtualModel_Auto_Target {
+	if x != nil {
+		return x.Targets
+	}
+	return nil
+}
+
 type ModelRoute_VirtualModel_Weighted_Target struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Concrete model name selected by this virtual model target.
@@ -20353,7 +20415,7 @@ type ModelRoute_VirtualModel_Weighted_Target struct {
 
 func (x *ModelRoute_VirtualModel_Weighted_Target) Reset() {
 	*x = ModelRoute_VirtualModel_Weighted_Target{}
-	mi := &file_resource_proto_msgTypes[240]
+	mi := &file_resource_proto_msgTypes[241]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20365,7 +20427,7 @@ func (x *ModelRoute_VirtualModel_Weighted_Target) String() string {
 func (*ModelRoute_VirtualModel_Weighted_Target) ProtoMessage() {}
 
 func (x *ModelRoute_VirtualModel_Weighted_Target) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[240]
+	mi := &file_resource_proto_msgTypes[241]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20429,7 +20491,7 @@ type ModelRoute_VirtualModel_Conditional_Target struct {
 
 func (x *ModelRoute_VirtualModel_Conditional_Target) Reset() {
 	*x = ModelRoute_VirtualModel_Conditional_Target{}
-	mi := &file_resource_proto_msgTypes[241]
+	mi := &file_resource_proto_msgTypes[242]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20441,7 +20503,7 @@ func (x *ModelRoute_VirtualModel_Conditional_Target) String() string {
 func (*ModelRoute_VirtualModel_Conditional_Target) ProtoMessage() {}
 
 func (x *ModelRoute_VirtualModel_Conditional_Target) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[241]
+	mi := &file_resource_proto_msgTypes[242]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20485,6 +20547,66 @@ func (x *ModelRoute_VirtualModel_Conditional_Target) GetRoute() string {
 	return ""
 }
 
+type ModelRoute_VirtualModel_Auto_Target struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Model         string                 `protobuf:"bytes,1,opt,name=model,proto3" json:"model,omitempty"`
+	Route         *string                `protobuf:"bytes,2,opt,name=route,proto3,oneof" json:"route,omitempty"`
+	Invalid       bool                   `protobuf:"varint,3,opt,name=invalid,proto3" json:"invalid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ModelRoute_VirtualModel_Auto_Target) Reset() {
+	*x = ModelRoute_VirtualModel_Auto_Target{}
+	mi := &file_resource_proto_msgTypes[245]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ModelRoute_VirtualModel_Auto_Target) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ModelRoute_VirtualModel_Auto_Target) ProtoMessage() {}
+
+func (x *ModelRoute_VirtualModel_Auto_Target) ProtoReflect() protoreflect.Message {
+	mi := &file_resource_proto_msgTypes[245]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ModelRoute_VirtualModel_Auto_Target.ProtoReflect.Descriptor instead.
+func (*ModelRoute_VirtualModel_Auto_Target) Descriptor() ([]byte, []int) {
+	return file_resource_proto_rawDescGZIP(), []int{74, 1, 4, 0}
+}
+
+func (x *ModelRoute_VirtualModel_Auto_Target) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *ModelRoute_VirtualModel_Auto_Target) GetRoute() string {
+	if x != nil && x.Route != nil {
+		return *x.Route
+	}
+	return ""
+}
+
+func (x *ModelRoute_VirtualModel_Auto_Target) GetInvalid() bool {
+	if x != nil {
+		return x.Invalid
+	}
+	return false
+}
+
 type TrafficRoleBindings_Binding struct {
 	state         protoimpl.MessageState         `protogen:"open.v1"`
 	Roles         []string                       `protobuf:"bytes,1,rep,name=roles,proto3" json:"roles,omitempty"`
@@ -20495,7 +20617,7 @@ type TrafficRoleBindings_Binding struct {
 
 func (x *TrafficRoleBindings_Binding) Reset() {
 	*x = TrafficRoleBindings_Binding{}
-	mi := &file_resource_proto_msgTypes[245]
+	mi := &file_resource_proto_msgTypes[247]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20507,7 +20629,7 @@ func (x *TrafficRoleBindings_Binding) String() string {
 func (*TrafficRoleBindings_Binding) ProtoMessage() {}
 
 func (x *TrafficRoleBindings_Binding) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[245]
+	mi := &file_resource_proto_msgTypes[247]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20546,7 +20668,7 @@ type TrafficRoleBindings_Subject struct {
 
 func (x *TrafficRoleBindings_Subject) Reset() {
 	*x = TrafficRoleBindings_Subject{}
-	mi := &file_resource_proto_msgTypes[246]
+	mi := &file_resource_proto_msgTypes[248]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20558,7 +20680,7 @@ func (x *TrafficRoleBindings_Subject) String() string {
 func (*TrafficRoleBindings_Subject) ProtoMessage() {}
 
 func (x *TrafficRoleBindings_Subject) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[246]
+	mi := &file_resource_proto_msgTypes[248]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20590,7 +20712,7 @@ type TrafficRoleBindings_Values struct {
 
 func (x *TrafficRoleBindings_Values) Reset() {
 	*x = TrafficRoleBindings_Values{}
-	mi := &file_resource_proto_msgTypes[247]
+	mi := &file_resource_proto_msgTypes[249]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20602,7 +20724,7 @@ func (x *TrafficRoleBindings_Values) String() string {
 func (*TrafficRoleBindings_Values) ProtoMessage() {}
 
 func (x *TrafficRoleBindings_Values) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[247]
+	mi := &file_resource_proto_msgTypes[249]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20645,7 +20767,7 @@ type BudgetEnforcement_Entry struct {
 
 func (x *BudgetEnforcement_Entry) Reset() {
 	*x = BudgetEnforcement_Entry{}
-	mi := &file_resource_proto_msgTypes[249]
+	mi := &file_resource_proto_msgTypes[251]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20657,7 +20779,7 @@ func (x *BudgetEnforcement_Entry) String() string {
 func (*BudgetEnforcement_Entry) ProtoMessage() {}
 
 func (x *BudgetEnforcement_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[249]
+	mi := &file_resource_proto_msgTypes[251]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20753,7 +20875,7 @@ type BudgetEnforcement_RateLimitService struct {
 
 func (x *BudgetEnforcement_RateLimitService) Reset() {
 	*x = BudgetEnforcement_RateLimitService{}
-	mi := &file_resource_proto_msgTypes[250]
+	mi := &file_resource_proto_msgTypes[252]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20765,7 +20887,7 @@ func (x *BudgetEnforcement_RateLimitService) String() string {
 func (*BudgetEnforcement_RateLimitService) ProtoMessage() {}
 
 func (x *BudgetEnforcement_RateLimitService) ProtoReflect() protoreflect.Message {
-	mi := &file_resource_proto_msgTypes[250]
+	mi := &file_resource_proto_msgTypes[252]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22537,7 +22659,7 @@ const file_resource_proto_rawDesc = "" +
 	"\x06source\x18\x01 \x01(\v20.agentgateway.dev.resource.AuthorizationLocationR\x06source\x12\x1d\n" +
 	"\n" +
 	"token_type\x18\x02 \x01(\tR\ttokenTypeB\x14\n" +
-	"\x12_translation_error\"\x99\x16\n" +
+	"\x12_translation_error\"\xaa\x18\n" +
 	"\n" +
 	"ModelRoute\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12!\n" +
@@ -22551,8 +22673,9 @@ const file_resource_proto_rawDesc = "" +
 	"\n" +
 	"router_key\x18\t \x01(\tR\trouterKey\x1a\x1d\n" +
 	"\x05Match\x12\x14\n" +
-	"\x05model\x18\x01 \x01(\tR\x05model\x1a\xcd\r\n" +
-	"\fVirtualModel\x12Y\n" +
+	"\x05model\x18\x01 \x01(\tR\x05model\x1a\xde\x0f\n" +
+	"\fVirtualModel\x12M\n" +
+	"\x04auto\x18\x05 \x01(\v27.agentgateway.dev.resource.ModelRoute.VirtualModel.AutoH\x00R\x04auto\x12Y\n" +
 	"\bweighted\x18\x01 \x01(\v2;.agentgateway.dev.resource.ModelRoute.VirtualModel.WeightedH\x00R\bweighted\x12b\n" +
 	"\vconditional\x18\x02 \x01(\v2>.agentgateway.dev.resource.ModelRoute.VirtualModel.ConditionalH\x00R\vconditional\x12Y\n" +
 	"\bfailover\x18\x03 \x01(\v2;.agentgateway.dev.resource.ModelRoute.VirtualModel.FailoverH\x00R\bfailover\x12V\n" +
@@ -22595,7 +22718,14 @@ const file_resource_proto_rawDesc = "" +
 	"\x05_pathB\a\n" +
 	"\x05_bodyB\x11\n" +
 	"\x0f_fallback_modelB\x11\n" +
-	"\x0f_fallback_routeB\t\n" +
+	"\x0f_fallback_route\x1a\xbf\x01\n" +
+	"\x04Auto\x12X\n" +
+	"\atargets\x18\x01 \x03(\v2>.agentgateway.dev.resource.ModelRoute.VirtualModel.Auto.TargetR\atargets\x1a]\n" +
+	"\x06Target\x12\x14\n" +
+	"\x05model\x18\x01 \x01(\tR\x05model\x12\x19\n" +
+	"\x05route\x18\x02 \x01(\tH\x00R\x05route\x88\x01\x01\x12\x18\n" +
+	"\ainvalid\x18\x03 \x01(\bR\ainvalidB\b\n" +
+	"\x06_routeB\t\n" +
 	"\arouting\x1a\x82\x04\n" +
 	"\rConcreteModel\x12n\n" +
 	"\x10model_visibility\x18\x01 \x01(\x0e2C.agentgateway.dev.resource.ModelRoute.ConcreteModel.ModelVisibilityR\x0fmodelVisibility\x12E\n" +
@@ -22688,7 +22818,7 @@ func file_resource_proto_rawDescGZIP() []byte {
 }
 
 var file_resource_proto_enumTypes = make([]protoimpl.EnumInfo, 64)
-var file_resource_proto_msgTypes = make([]protoimpl.MessageInfo, 252)
+var file_resource_proto_msgTypes = make([]protoimpl.MessageInfo, 254)
 var file_resource_proto_goTypes = []any{
 	(Protocol)(0),                                               // 0: agentgateway.dev.resource.Protocol
 	(JwtSigningAlg)(0),                                          // 1: agentgateway.dev.resource.JwtSigningAlg
@@ -22994,24 +23124,26 @@ var file_resource_proto_goTypes = []any{
 	(*ModelRoute_VirtualModel_Conditional)(nil),        // 301: agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional
 	(*ModelRoute_VirtualModel_Failover)(nil),           // 302: agentgateway.dev.resource.ModelRoute.VirtualModel.Failover
 	(*ModelRoute_VirtualModel_Callout)(nil),            // 303: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout
-	(*ModelRoute_VirtualModel_Weighted_Target)(nil),    // 304: agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted.Target
-	(*ModelRoute_VirtualModel_Conditional_Target)(nil), // 305: agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional.Target
-	nil,                                 // 306: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.HeadersEntry
-	nil,                                 // 307: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.TransformationEntry
-	nil,                                 // 308: agentgateway.dev.resource.TrafficRoleBindings.ExpressionsEntry
-	(*TrafficRoleBindings_Binding)(nil), // 309: agentgateway.dev.resource.TrafficRoleBindings.Binding
-	(*TrafficRoleBindings_Subject)(nil), // 310: agentgateway.dev.resource.TrafficRoleBindings.Subject
-	(*TrafficRoleBindings_Values)(nil),  // 311: agentgateway.dev.resource.TrafficRoleBindings.Values
-	nil,                                 // 312: agentgateway.dev.resource.TrafficRoleBindings.Subject.DimensionsEntry
-	(*BudgetEnforcement_Entry)(nil),     // 313: agentgateway.dev.resource.BudgetEnforcement.Entry
-	(*BudgetEnforcement_RateLimitService)(nil), // 314: agentgateway.dev.resource.BudgetEnforcement.RateLimitService
-	nil,                                    // 315: agentgateway.dev.resource.BudgetEnforcement.Entry.SubjectEntry
-	(*workloadapi.Workload)(nil),           // 316: istio.workload.Workload
-	(*workloadapi.Service)(nil),            // 317: istio.workload.Service
-	(*workloadapi.NamespacedHostname)(nil), // 318: istio.workload.NamespacedHostname
-	(*durationpb.Duration)(nil),            // 319: google.protobuf.Duration
-	(*structpb.Value)(nil),                 // 320: google.protobuf.Value
-	(*structpb.Struct)(nil),                // 321: google.protobuf.Struct
+	(*ModelRoute_VirtualModel_Auto)(nil),               // 304: agentgateway.dev.resource.ModelRoute.VirtualModel.Auto
+	(*ModelRoute_VirtualModel_Weighted_Target)(nil),    // 305: agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted.Target
+	(*ModelRoute_VirtualModel_Conditional_Target)(nil), // 306: agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional.Target
+	nil, // 307: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.HeadersEntry
+	nil, // 308: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.TransformationEntry
+	(*ModelRoute_VirtualModel_Auto_Target)(nil), // 309: agentgateway.dev.resource.ModelRoute.VirtualModel.Auto.Target
+	nil,                                 // 310: agentgateway.dev.resource.TrafficRoleBindings.ExpressionsEntry
+	(*TrafficRoleBindings_Binding)(nil), // 311: agentgateway.dev.resource.TrafficRoleBindings.Binding
+	(*TrafficRoleBindings_Subject)(nil), // 312: agentgateway.dev.resource.TrafficRoleBindings.Subject
+	(*TrafficRoleBindings_Values)(nil),  // 313: agentgateway.dev.resource.TrafficRoleBindings.Values
+	nil,                                 // 314: agentgateway.dev.resource.TrafficRoleBindings.Subject.DimensionsEntry
+	(*BudgetEnforcement_Entry)(nil),     // 315: agentgateway.dev.resource.BudgetEnforcement.Entry
+	(*BudgetEnforcement_RateLimitService)(nil), // 316: agentgateway.dev.resource.BudgetEnforcement.RateLimitService
+	nil,                                    // 317: agentgateway.dev.resource.BudgetEnforcement.Entry.SubjectEntry
+	(*workloadapi.Workload)(nil),           // 318: istio.workload.Workload
+	(*workloadapi.Service)(nil),            // 319: istio.workload.Service
+	(*workloadapi.NamespacedHostname)(nil), // 320: istio.workload.NamespacedHostname
+	(*durationpb.Duration)(nil),            // 321: google.protobuf.Duration
+	(*structpb.Value)(nil),                 // 322: google.protobuf.Value
+	(*structpb.Struct)(nil),                // 323: google.protobuf.Struct
 }
 var file_resource_proto_depIdxs = []int32{
 	65,  // 0: agentgateway.dev.resource.Resource.bind:type_name -> agentgateway.dev.resource.Bind
@@ -23020,8 +23152,8 @@ var file_resource_proto_depIdxs = []int32{
 	78,  // 3: agentgateway.dev.resource.Resource.backend:type_name -> agentgateway.dev.resource.Backend
 	77,  // 4: agentgateway.dev.resource.Resource.policy:type_name -> agentgateway.dev.resource.Policy
 	73,  // 5: agentgateway.dev.resource.Resource.tcp_route:type_name -> agentgateway.dev.resource.TCPRoute
-	316, // 6: agentgateway.dev.resource.Resource.workload:type_name -> istio.workload.Workload
-	317, // 7: agentgateway.dev.resource.Resource.service:type_name -> istio.workload.Service
+	318, // 6: agentgateway.dev.resource.Resource.workload:type_name -> istio.workload.Workload
+	319, // 7: agentgateway.dev.resource.Resource.service:type_name -> istio.workload.Service
 	72,  // 8: agentgateway.dev.resource.Resource.route_group:type_name -> agentgateway.dev.resource.RouteGroup
 	138, // 9: agentgateway.dev.resource.Resource.model_route:type_name -> agentgateway.dev.resource.ModelRoute
 	74,  // 10: agentgateway.dev.resource.Resource.udp_route:type_name -> agentgateway.dev.resource.UDPRoute
@@ -23033,12 +23165,12 @@ var file_resource_proto_depIdxs = []int32{
 	0,   // 16: agentgateway.dev.resource.Listener.protocol:type_name -> agentgateway.dev.resource.Protocol
 	81,  // 17: agentgateway.dev.resource.Listener.tls:type_name -> agentgateway.dev.resource.TLSConfig
 	122, // 18: agentgateway.dev.resource.Listener.traffic_policies:type_name -> agentgateway.dev.resource.TrafficPolicySpec
-	318, // 19: agentgateway.dev.resource.Route.service_key:type_name -> istio.workload.NamespacedHostname
+	320, // 19: agentgateway.dev.resource.Route.service_key:type_name -> istio.workload.NamespacedHostname
 	66,  // 20: agentgateway.dev.resource.Route.name:type_name -> agentgateway.dev.resource.RouteName
 	104, // 21: agentgateway.dev.resource.Route.matches:type_name -> agentgateway.dev.resource.RouteMatch
 	117, // 22: agentgateway.dev.resource.Route.backends:type_name -> agentgateway.dev.resource.RouteBackend
 	122, // 23: agentgateway.dev.resource.Route.traffic_policies:type_name -> agentgateway.dev.resource.TrafficPolicySpec
-	318, // 24: agentgateway.dev.resource.TCPRoute.service_key:type_name -> istio.workload.NamespacedHostname
+	320, // 24: agentgateway.dev.resource.TCPRoute.service_key:type_name -> istio.workload.NamespacedHostname
 	66,  // 25: agentgateway.dev.resource.TCPRoute.name:type_name -> agentgateway.dev.resource.RouteName
 	117, // 26: agentgateway.dev.resource.TCPRoute.backends:type_name -> agentgateway.dev.resource.RouteBackend
 	66,  // 27: agentgateway.dev.resource.UDPRoute.name:type_name -> agentgateway.dev.resource.RouteName
@@ -23071,10 +23203,10 @@ var file_resource_proto_depIdxs = []int32{
 	8,   // 54: agentgateway.dev.resource.TLSConfig.mtls_mode:type_name -> agentgateway.dev.resource.TLSConfig.MTLSMode
 	10,  // 55: agentgateway.dev.resource.TLSConfig.key_exchange_groups:type_name -> agentgateway.dev.resource.TLSConfig.KeyExchangeGroup
 	6,   // 56: agentgateway.dev.resource.TLSConfig.certificate_source:type_name -> agentgateway.dev.resource.TLSConfig.CertificateSource
-	319, // 57: agentgateway.dev.resource.Timeout.request:type_name -> google.protobuf.Duration
-	319, // 58: agentgateway.dev.resource.Timeout.backend_request:type_name -> google.protobuf.Duration
-	319, // 59: agentgateway.dev.resource.Timeout.response_idle:type_name -> google.protobuf.Duration
-	319, // 60: agentgateway.dev.resource.Retry.backoff:type_name -> google.protobuf.Duration
+	321, // 57: agentgateway.dev.resource.Timeout.request:type_name -> google.protobuf.Duration
+	321, // 58: agentgateway.dev.resource.Timeout.backend_request:type_name -> google.protobuf.Duration
+	321, // 59: agentgateway.dev.resource.Timeout.response_idle:type_name -> google.protobuf.Duration
+	321, // 60: agentgateway.dev.resource.Retry.backoff:type_name -> google.protobuf.Duration
 	88,  // 61: agentgateway.dev.resource.BackendAuthPolicy.passthrough:type_name -> agentgateway.dev.resource.Passthrough
 	89,  // 62: agentgateway.dev.resource.BackendAuthPolicy.key:type_name -> agentgateway.dev.resource.Key
 	91,  // 63: agentgateway.dev.resource.BackendAuthPolicy.gcp:type_name -> agentgateway.dev.resource.Gcp
@@ -23094,7 +23226,7 @@ var file_resource_proto_depIdxs = []int32{
 	87,  // 77: agentgateway.dev.resource.Key.authorization_location:type_name -> agentgateway.dev.resource.AuthorizationLocation
 	1,   // 78: agentgateway.dev.resource.JwtSign.alg:type_name -> agentgateway.dev.resource.JwtSigningAlg
 	148, // 79: agentgateway.dev.resource.JwtSign.claims:type_name -> agentgateway.dev.resource.JwtSign.ClaimsEntry
-	319, // 80: agentgateway.dev.resource.JwtSign.ttl:type_name -> google.protobuf.Duration
+	321, // 80: agentgateway.dev.resource.JwtSign.ttl:type_name -> google.protobuf.Duration
 	87,  // 81: agentgateway.dev.resource.JwtSign.authorization_location:type_name -> agentgateway.dev.resource.AuthorizationLocation
 	149, // 82: agentgateway.dev.resource.JwtSign.claim_expressions:type_name -> agentgateway.dev.resource.JwtSign.ClaimExpressionsEntry
 	150, // 83: agentgateway.dev.resource.Gcp.access_token:type_name -> agentgateway.dev.resource.Gcp.AccessToken
@@ -23114,7 +23246,7 @@ var file_resource_proto_depIdxs = []int32{
 	108, // 97: agentgateway.dev.resource.RouteMatch.headers:type_name -> agentgateway.dev.resource.HeaderMatch
 	107, // 98: agentgateway.dev.resource.RouteMatch.method:type_name -> agentgateway.dev.resource.MethodMatch
 	106, // 99: agentgateway.dev.resource.RouteMatch.query_params:type_name -> agentgateway.dev.resource.QueryMatch
-	319, // 100: agentgateway.dev.resource.CORS.max_age:type_name -> google.protobuf.Duration
+	321, // 100: agentgateway.dev.resource.CORS.max_age:type_name -> google.protobuf.Duration
 	111, // 101: agentgateway.dev.resource.DirectResponse.headers:type_name -> agentgateway.dev.resource.ExpressionHeader
 	116, // 102: agentgateway.dev.resource.HeaderModifier.add:type_name -> agentgateway.dev.resource.Header
 	116, // 103: agentgateway.dev.resource.HeaderModifier.set:type_name -> agentgateway.dev.resource.Header
@@ -23126,8 +23258,8 @@ var file_resource_proto_depIdxs = []int32{
 	155, // 109: agentgateway.dev.resource.PolicyTarget.backend:type_name -> agentgateway.dev.resource.PolicyTarget.BackendTarget
 	154, // 110: agentgateway.dev.resource.PolicyTarget.service:type_name -> agentgateway.dev.resource.PolicyTarget.ServiceTarget
 	158, // 111: agentgateway.dev.resource.PolicyTarget.listener_set:type_name -> agentgateway.dev.resource.PolicyTarget.ListenerSetTarget
-	319, // 112: agentgateway.dev.resource.KeepaliveConfig.time:type_name -> google.protobuf.Duration
-	319, // 113: agentgateway.dev.resource.KeepaliveConfig.interval:type_name -> google.protobuf.Duration
+	321, // 112: agentgateway.dev.resource.KeepaliveConfig.time:type_name -> google.protobuf.Duration
+	321, // 113: agentgateway.dev.resource.KeepaliveConfig.interval:type_name -> google.protobuf.Duration
 	161, // 114: agentgateway.dev.resource.FrontendPolicySpec.tcp:type_name -> agentgateway.dev.resource.FrontendPolicySpec.TCP
 	160, // 115: agentgateway.dev.resource.FrontendPolicySpec.tls:type_name -> agentgateway.dev.resource.FrontendPolicySpec.TLS
 	159, // 116: agentgateway.dev.resource.FrontendPolicySpec.http:type_name -> agentgateway.dev.resource.FrontendPolicySpec.HTTP
@@ -23192,11 +23324,11 @@ var file_resource_proto_depIdxs = []int32{
 	56,  // 175: agentgateway.dev.resource.MCPBackend.stateful_mode:type_name -> agentgateway.dev.resource.MCPBackend.StatefulMode
 	57,  // 176: agentgateway.dev.resource.MCPBackend.prefix_mode:type_name -> agentgateway.dev.resource.MCPBackend.PrefixMode
 	58,  // 177: agentgateway.dev.resource.MCPBackend.failure_mode:type_name -> agentgateway.dev.resource.MCPBackend.FailureMode
-	319, // 178: agentgateway.dev.resource.MCPBackend.sse_keep_alive:type_name -> google.protobuf.Duration
+	321, // 178: agentgateway.dev.resource.MCPBackend.sse_keep_alive:type_name -> google.protobuf.Duration
 	132, // 179: agentgateway.dev.resource.MCPTarget.backend:type_name -> agentgateway.dev.resource.BackendReference
 	59,  // 180: agentgateway.dev.resource.MCPTarget.protocol:type_name -> agentgateway.dev.resource.MCPTarget.Protocol
 	131, // 181: agentgateway.dev.resource.MCPTarget.list_cache:type_name -> agentgateway.dev.resource.MCPListCache
-	319, // 182: agentgateway.dev.resource.MCPListCache.ttl:type_name -> google.protobuf.Duration
+	321, // 182: agentgateway.dev.resource.MCPListCache.ttl:type_name -> google.protobuf.Duration
 	285, // 183: agentgateway.dev.resource.BackendReference.service:type_name -> agentgateway.dev.resource.BackendReference.Service
 	286, // 184: agentgateway.dev.resource.BackendReference.inline:type_name -> agentgateway.dev.resource.BackendReference.Inline
 	60,  // 185: agentgateway.dev.resource.OAuthClientAuth.method:type_name -> agentgateway.dev.resource.OAuthClientAuth.Method
@@ -23226,19 +23358,19 @@ var file_resource_proto_depIdxs = []int32{
 	299, // 209: agentgateway.dev.resource.ModelRoute.concrete_model:type_name -> agentgateway.dev.resource.ModelRoute.ConcreteModel
 	224, // 210: agentgateway.dev.resource.ModelRoute.ai_policy:type_name -> agentgateway.dev.resource.BackendPolicySpec.Ai
 	181, // 211: agentgateway.dev.resource.ModelRoute.authorization:type_name -> agentgateway.dev.resource.TrafficPolicySpec.RBAC
-	308, // 212: agentgateway.dev.resource.TrafficRoleBindings.expressions:type_name -> agentgateway.dev.resource.TrafficRoleBindings.ExpressionsEntry
-	309, // 213: agentgateway.dev.resource.TrafficRoleBindings.bindings:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Binding
-	313, // 214: agentgateway.dev.resource.BudgetEnforcement.entries:type_name -> agentgateway.dev.resource.BudgetEnforcement.Entry
-	314, // 215: agentgateway.dev.resource.BudgetEnforcement.rls:type_name -> agentgateway.dev.resource.BudgetEnforcement.RateLimitService
-	320, // 216: agentgateway.dev.resource.JwtSign.ClaimsEntry.value:type_name -> google.protobuf.Value
+	310, // 212: agentgateway.dev.resource.TrafficRoleBindings.expressions:type_name -> agentgateway.dev.resource.TrafficRoleBindings.ExpressionsEntry
+	311, // 213: agentgateway.dev.resource.TrafficRoleBindings.bindings:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Binding
+	315, // 214: agentgateway.dev.resource.BudgetEnforcement.entries:type_name -> agentgateway.dev.resource.BudgetEnforcement.Entry
+	316, // 215: agentgateway.dev.resource.BudgetEnforcement.rls:type_name -> agentgateway.dev.resource.BudgetEnforcement.RateLimitService
+	322, // 216: agentgateway.dev.resource.JwtSign.ClaimsEntry.value:type_name -> google.protobuf.Value
 	132, // 217: agentgateway.dev.resource.RequestMirrors.Mirror.backend:type_name -> agentgateway.dev.resource.BackendReference
-	319, // 218: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http1_idle_timeout:type_name -> google.protobuf.Duration
-	319, // 219: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http2_keepalive_interval:type_name -> google.protobuf.Duration
-	319, // 220: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http2_keepalive_timeout:type_name -> google.protobuf.Duration
-	319, // 221: agentgateway.dev.resource.FrontendPolicySpec.HTTP.max_connection_duration:type_name -> google.protobuf.Duration
+	321, // 218: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http1_idle_timeout:type_name -> google.protobuf.Duration
+	321, // 219: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http2_keepalive_interval:type_name -> google.protobuf.Duration
+	321, // 220: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http2_keepalive_timeout:type_name -> google.protobuf.Duration
+	321, // 221: agentgateway.dev.resource.FrontendPolicySpec.HTTP.max_connection_duration:type_name -> google.protobuf.Duration
 	11,  // 222: agentgateway.dev.resource.FrontendPolicySpec.HTTP.http1_header_case:type_name -> agentgateway.dev.resource.FrontendPolicySpec.HTTP.HTTPHeaderCase
 	12,  // 223: agentgateway.dev.resource.FrontendPolicySpec.HTTP.normalize:type_name -> agentgateway.dev.resource.FrontendPolicySpec.HTTP.Normalize
-	319, // 224: agentgateway.dev.resource.FrontendPolicySpec.TLS.handshake_timeout:type_name -> google.protobuf.Duration
+	321, // 224: agentgateway.dev.resource.FrontendPolicySpec.TLS.handshake_timeout:type_name -> google.protobuf.Duration
 	133, // 225: agentgateway.dev.resource.FrontendPolicySpec.TLS.alpn:type_name -> agentgateway.dev.resource.Alpn
 	9,   // 226: agentgateway.dev.resource.FrontendPolicySpec.TLS.cipher_suites:type_name -> agentgateway.dev.resource.TLSConfig.CipherSuite
 	7,   // 227: agentgateway.dev.resource.FrontendPolicySpec.TLS.min_version:type_name -> agentgateway.dev.resource.TLSConfig.TLSVersion
@@ -23266,14 +23398,14 @@ var file_resource_proto_depIdxs = []int32{
 	14,  // 249: agentgateway.dev.resource.FrontendPolicySpec.Logging.OtlpAccessLog.protocol:type_name -> agentgateway.dev.resource.FrontendPolicySpec.Logging.OtlpAccessLog.Protocol
 	171, // 250: agentgateway.dev.resource.FrontendPolicySpec.Logging.OtlpAccessLog.fields:type_name -> agentgateway.dev.resource.FrontendPolicySpec.Logging.Fields
 	164, // 251: agentgateway.dev.resource.FrontendPolicySpec.Logging.OtlpAccessLog.export:type_name -> agentgateway.dev.resource.FrontendPolicySpec.OtlpExport
-	319, // 252: agentgateway.dev.resource.FrontendPolicySpec.OtlpExport.Batch.interval:type_name -> google.protobuf.Duration
+	321, // 252: agentgateway.dev.resource.FrontendPolicySpec.OtlpExport.Batch.interval:type_name -> google.protobuf.Duration
 	175, // 253: agentgateway.dev.resource.FrontendPolicySpec.Metrics.Fields.add:type_name -> agentgateway.dev.resource.FrontendPolicySpec.Metrics.Field
 	195, // 254: agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.descriptors:type_name -> agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.Descriptor
 	132, // 255: agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.target:type_name -> agentgateway.dev.resource.BackendReference
 	21,  // 256: agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.failure_mode:type_name -> agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.FailureMode
 	123, // 257: agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.inline_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
 	197, // 258: agentgateway.dev.resource.TrafficPolicySpec.ConcurrencyLimit.rules:type_name -> agentgateway.dev.resource.TrafficPolicySpec.ConcurrencyLimit.Rule
-	319, // 259: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.fill_interval:type_name -> google.protobuf.Duration
+	321, // 259: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.fill_interval:type_name -> google.protobuf.Duration
 	22,  // 260: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.type:type_name -> agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.Type
 	198, // 261: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.rules:type_name -> agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.Rule
 	132, // 262: agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.target:type_name -> agentgateway.dev.resource.BackendReference
@@ -23290,7 +23422,7 @@ var file_resource_proto_depIdxs = []int32{
 	207, // 273: agentgateway.dev.resource.TrafficPolicySpec.JWT.mcp:type_name -> agentgateway.dev.resource.TrafficPolicySpec.JWT.MCP
 	87,  // 274: agentgateway.dev.resource.TrafficPolicySpec.JWT.authorization_location:type_name -> agentgateway.dev.resource.AuthorizationLocation
 	25,  // 275: agentgateway.dev.resource.TrafficPolicySpec.Oidc.token_endpoint_auth:type_name -> agentgateway.dev.resource.TrafficPolicySpec.Oidc.TokenEndpointAuth
-	319, // 276: agentgateway.dev.resource.TrafficPolicySpec.Oidc.session_ttl:type_name -> google.protobuf.Duration
+	321, // 276: agentgateway.dev.resource.TrafficPolicySpec.Oidc.session_ttl:type_name -> google.protobuf.Duration
 	208, // 277: agentgateway.dev.resource.TrafficPolicySpec.Oidc.login:type_name -> agentgateway.dev.resource.TrafficPolicySpec.Oidc.Endpoint
 	208, // 278: agentgateway.dev.resource.TrafficPolicySpec.Oidc.logout:type_name -> agentgateway.dev.resource.TrafficPolicySpec.Oidc.Endpoint
 	26,  // 279: agentgateway.dev.resource.TrafficPolicySpec.Oidc.credentials:type_name -> agentgateway.dev.resource.TrafficPolicySpec.Oidc.Credentials
@@ -23317,7 +23449,7 @@ var file_resource_proto_depIdxs = []int32{
 	223, // 300: agentgateway.dev.resource.TrafficPolicySpec.Compression.request:type_name -> agentgateway.dev.resource.TrafficPolicySpec.Compression.Request
 	196, // 301: agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.Descriptor.entries:type_name -> agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.Entry
 	20,  // 302: agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.Descriptor.type:type_name -> agentgateway.dev.resource.TrafficPolicySpec.RemoteRateLimit.Type
-	319, // 303: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.Rule.fill_interval:type_name -> google.protobuf.Duration
+	321, // 303: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.Rule.fill_interval:type_name -> google.protobuf.Duration
 	22,  // 304: agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.Rule.type:type_name -> agentgateway.dev.resource.TrafficPolicySpec.LocalRateLimit.Type
 	203, // 305: agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.GRPCProtocol.context:type_name -> agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.GRPCProtocol.ContextEntry
 	204, // 306: agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.GRPCProtocol.metadata:type_name -> agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.GRPCProtocol.MetadataEntry
@@ -23325,7 +23457,7 @@ var file_resource_proto_depIdxs = []int32{
 	206, // 308: agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.HTTPProtocol.metadata:type_name -> agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.HTTPProtocol.MetadataEntry
 	47,  // 309: agentgateway.dev.resource.TrafficPolicySpec.JWT.MCP.provider:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.McpIDP
 	261, // 310: agentgateway.dev.resource.TrafficPolicySpec.JWT.MCP.resource_metadata:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.ResourceMetadata
-	321, // 311: agentgateway.dev.resource.TrafficPolicySpec.APIKey.User.metadata:type_name -> google.protobuf.Struct
+	323, // 311: agentgateway.dev.resource.TrafficPolicySpec.APIKey.User.metadata:type_name -> google.protobuf.Struct
 	188, // 312: agentgateway.dev.resource.TrafficPolicySpec.TransformationPolicy.Transform.set:type_name -> agentgateway.dev.resource.TrafficPolicySpec.HeaderTransformation
 	188, // 313: agentgateway.dev.resource.TrafficPolicySpec.TransformationPolicy.Transform.add:type_name -> agentgateway.dev.resource.TrafficPolicySpec.HeaderTransformation
 	189, // 314: agentgateway.dev.resource.TrafficPolicySpec.TransformationPolicy.Transform.body:type_name -> agentgateway.dev.resource.TrafficPolicySpec.BodyTransformation
@@ -23354,20 +23486,20 @@ var file_resource_proto_depIdxs = []int32{
 	256, // 337: agentgateway.dev.resource.BackendPolicySpec.Ai.routes:type_name -> agentgateway.dev.resource.BackendPolicySpec.Ai.RoutesEntry
 	132, // 338: agentgateway.dev.resource.BackendPolicySpec.InferenceRouting.endpoint_picker:type_name -> agentgateway.dev.resource.BackendReference
 	42,  // 339: agentgateway.dev.resource.BackendPolicySpec.InferenceRouting.failure_mode:type_name -> agentgateway.dev.resource.BackendPolicySpec.InferenceRouting.FailureMode
-	319, // 340: agentgateway.dev.resource.BackendPolicySpec.Eviction.duration:type_name -> google.protobuf.Duration
+	321, // 340: agentgateway.dev.resource.BackendPolicySpec.Eviction.duration:type_name -> google.protobuf.Duration
 	228, // 341: agentgateway.dev.resource.BackendPolicySpec.Health.eviction:type_name -> agentgateway.dev.resource.BackendPolicySpec.Eviction
 	43,  // 342: agentgateway.dev.resource.BackendPolicySpec.BackendTLS.verification:type_name -> agentgateway.dev.resource.BackendPolicySpec.BackendTLS.VerificationMode
 	133, // 343: agentgateway.dev.resource.BackendPolicySpec.BackendTLS.alpn:type_name -> agentgateway.dev.resource.Alpn
 	10,  // 344: agentgateway.dev.resource.BackendPolicySpec.BackendTLS.key_exchange_groups:type_name -> agentgateway.dev.resource.TLSConfig.KeyExchangeGroup
 	44,  // 345: agentgateway.dev.resource.BackendPolicySpec.BackendTLS.certificate_source:type_name -> agentgateway.dev.resource.BackendPolicySpec.BackendTLS.CertificateSource
 	45,  // 346: agentgateway.dev.resource.BackendPolicySpec.BackendHTTP.version:type_name -> agentgateway.dev.resource.BackendPolicySpec.BackendHTTP.HttpVersion
-	319, // 347: agentgateway.dev.resource.BackendPolicySpec.BackendHTTP.request_timeout:type_name -> google.protobuf.Duration
-	319, // 348: agentgateway.dev.resource.BackendPolicySpec.BackendHTTP.max_connection_duration:type_name -> google.protobuf.Duration
+	321, // 347: agentgateway.dev.resource.BackendPolicySpec.BackendHTTP.request_timeout:type_name -> google.protobuf.Duration
+	321, // 348: agentgateway.dev.resource.BackendPolicySpec.BackendHTTP.max_connection_duration:type_name -> google.protobuf.Duration
 	132, // 349: agentgateway.dev.resource.BackendPolicySpec.BackendTunnel.proxy:type_name -> agentgateway.dev.resource.BackendReference
 	123, // 350: agentgateway.dev.resource.BackendPolicySpec.BackendTunnel.inline_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
 	46,  // 351: agentgateway.dev.resource.BackendPolicySpec.BackendTunnel.mode:type_name -> agentgateway.dev.resource.BackendPolicySpec.BackendTunnel.Mode
 	119, // 352: agentgateway.dev.resource.BackendPolicySpec.BackendTCP.keepalive:type_name -> agentgateway.dev.resource.KeepaliveConfig
-	319, // 353: agentgateway.dev.resource.BackendPolicySpec.BackendTCP.connect_timeout:type_name -> google.protobuf.Duration
+	321, // 353: agentgateway.dev.resource.BackendPolicySpec.BackendTCP.connect_timeout:type_name -> google.protobuf.Duration
 	139, // 354: agentgateway.dev.resource.BackendPolicySpec.McpAuthorization.role_bindings:type_name -> agentgateway.dev.resource.TrafficRoleBindings
 	47,  // 355: agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.provider:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.McpIDP
 	261, // 356: agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.resource_metadata:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.ResourceMetadata
@@ -23426,7 +23558,7 @@ var file_resource_proto_depIdxs = []int32{
 	39,  // 409: agentgateway.dev.resource.BackendPolicySpec.Ai.RoutesEntry.value:type_name -> agentgateway.dev.resource.BackendPolicySpec.Ai.RouteType
 	260, // 410: agentgateway.dev.resource.BackendPolicySpec.Ai.AzureContentSafety.AnalyzeText.category_thresholds:type_name -> agentgateway.dev.resource.BackendPolicySpec.Ai.AzureContentSafety.AnalyzeText.CategoryThresholds
 	262, // 411: agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.ResourceMetadata.extra:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.ResourceMetadata.ExtraEntry
-	320, // 412: agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.ResourceMetadata.ExtraEntry.value:type_name -> google.protobuf.Value
+	322, // 412: agentgateway.dev.resource.BackendPolicySpec.McpAuthentication.ResourceMetadata.ExtraEntry.value:type_name -> google.protobuf.Value
 	132, // 413: agentgateway.dev.resource.BackendPolicySpec.McpGuardrails.Remote.target:type_name -> agentgateway.dev.resource.BackendReference
 	50,  // 414: agentgateway.dev.resource.BackendPolicySpec.McpGuardrails.Remote.failure_mode:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpGuardrails.FailureMode
 	266, // 415: agentgateway.dev.resource.BackendPolicySpec.McpGuardrails.Remote.metadata:type_name -> agentgateway.dev.resource.BackendPolicySpec.McpGuardrails.Remote.MetadataEntry
@@ -23464,36 +23596,38 @@ var file_resource_proto_depIdxs = []int32{
 	87,  // 447: agentgateway.dev.resource.OAuthTokenExchange.TokenSpec.source:type_name -> agentgateway.dev.resource.AuthorizationLocation
 	87,  // 448: agentgateway.dev.resource.OAuthTokenExchange.ActorToken.source:type_name -> agentgateway.dev.resource.AuthorizationLocation
 	292, // 449: agentgateway.dev.resource.OAuthTokenExchange.TokenCache.in_memory:type_name -> agentgateway.dev.resource.OAuthTokenExchange.TokenCache.InMemory
-	319, // 450: agentgateway.dev.resource.OAuthTokenExchange.TokenCache.InMemory.default_ttl:type_name -> google.protobuf.Duration
+	321, // 450: agentgateway.dev.resource.OAuthTokenExchange.TokenCache.InMemory.default_ttl:type_name -> google.protobuf.Duration
 	132, // 451: agentgateway.dev.resource.CrossAppAccessAuth.Endpoint.token_endpoint:type_name -> agentgateway.dev.resource.BackendReference
 	134, // 452: agentgateway.dev.resource.CrossAppAccessAuth.Endpoint.client_auth:type_name -> agentgateway.dev.resource.OAuthClientAuth
 	123, // 453: agentgateway.dev.resource.CrossAppAccessAuth.Endpoint.inline_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
 	87,  // 454: agentgateway.dev.resource.CrossAppAccessAuth.SubjectToken.source:type_name -> agentgateway.dev.resource.AuthorizationLocation
-	300, // 455: agentgateway.dev.resource.ModelRoute.VirtualModel.weighted:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted
-	301, // 456: agentgateway.dev.resource.ModelRoute.VirtualModel.conditional:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional
-	302, // 457: agentgateway.dev.resource.ModelRoute.VirtualModel.failover:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Failover
-	303, // 458: agentgateway.dev.resource.ModelRoute.VirtualModel.callout:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Callout
-	63,  // 459: agentgateway.dev.resource.ModelRoute.ConcreteModel.model_visibility:type_name -> agentgateway.dev.resource.ModelRoute.ConcreteModel.ModelVisibility
-	132, // 460: agentgateway.dev.resource.ModelRoute.ConcreteModel.backend:type_name -> agentgateway.dev.resource.BackendReference
-	123, // 461: agentgateway.dev.resource.ModelRoute.ConcreteModel.backend_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
-	280, // 462: agentgateway.dev.resource.ModelRoute.ConcreteModel.discovery_provider_config:type_name -> agentgateway.dev.resource.AIBackend.Provider
-	304, // 463: agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted.targets:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted.Target
-	305, // 464: agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional.targets:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional.Target
-	132, // 465: agentgateway.dev.resource.ModelRoute.VirtualModel.Failover.backend:type_name -> agentgateway.dev.resource.BackendReference
-	132, // 466: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.target:type_name -> agentgateway.dev.resource.BackendReference
-	123, // 467: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.inline_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
-	306, // 468: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.headers:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.HeadersEntry
-	307, // 469: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.transformation:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.TransformationEntry
-	200, // 470: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.cache:type_name -> agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.Cache
-	310, // 471: agentgateway.dev.resource.TrafficRoleBindings.Binding.subjects:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Subject
-	312, // 472: agentgateway.dev.resource.TrafficRoleBindings.Subject.dimensions:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Subject.DimensionsEntry
-	311, // 473: agentgateway.dev.resource.TrafficRoleBindings.Subject.DimensionsEntry.value:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Values
-	315, // 474: agentgateway.dev.resource.BudgetEnforcement.Entry.subject:type_name -> agentgateway.dev.resource.BudgetEnforcement.Entry.SubjectEntry
-	475, // [475:475] is the sub-list for method output_type
-	475, // [475:475] is the sub-list for method input_type
-	475, // [475:475] is the sub-list for extension type_name
-	475, // [475:475] is the sub-list for extension extendee
-	0,   // [0:475] is the sub-list for field type_name
+	304, // 455: agentgateway.dev.resource.ModelRoute.VirtualModel.auto:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Auto
+	300, // 456: agentgateway.dev.resource.ModelRoute.VirtualModel.weighted:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted
+	301, // 457: agentgateway.dev.resource.ModelRoute.VirtualModel.conditional:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional
+	302, // 458: agentgateway.dev.resource.ModelRoute.VirtualModel.failover:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Failover
+	303, // 459: agentgateway.dev.resource.ModelRoute.VirtualModel.callout:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Callout
+	63,  // 460: agentgateway.dev.resource.ModelRoute.ConcreteModel.model_visibility:type_name -> agentgateway.dev.resource.ModelRoute.ConcreteModel.ModelVisibility
+	132, // 461: agentgateway.dev.resource.ModelRoute.ConcreteModel.backend:type_name -> agentgateway.dev.resource.BackendReference
+	123, // 462: agentgateway.dev.resource.ModelRoute.ConcreteModel.backend_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
+	280, // 463: agentgateway.dev.resource.ModelRoute.ConcreteModel.discovery_provider_config:type_name -> agentgateway.dev.resource.AIBackend.Provider
+	305, // 464: agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted.targets:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Weighted.Target
+	306, // 465: agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional.targets:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Conditional.Target
+	132, // 466: agentgateway.dev.resource.ModelRoute.VirtualModel.Failover.backend:type_name -> agentgateway.dev.resource.BackendReference
+	132, // 467: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.target:type_name -> agentgateway.dev.resource.BackendReference
+	123, // 468: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.inline_policies:type_name -> agentgateway.dev.resource.BackendPolicySpec
+	307, // 469: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.headers:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.HeadersEntry
+	308, // 470: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.transformation:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.TransformationEntry
+	200, // 471: agentgateway.dev.resource.ModelRoute.VirtualModel.Callout.cache:type_name -> agentgateway.dev.resource.TrafficPolicySpec.ExternalAuth.Cache
+	309, // 472: agentgateway.dev.resource.ModelRoute.VirtualModel.Auto.targets:type_name -> agentgateway.dev.resource.ModelRoute.VirtualModel.Auto.Target
+	312, // 473: agentgateway.dev.resource.TrafficRoleBindings.Binding.subjects:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Subject
+	314, // 474: agentgateway.dev.resource.TrafficRoleBindings.Subject.dimensions:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Subject.DimensionsEntry
+	313, // 475: agentgateway.dev.resource.TrafficRoleBindings.Subject.DimensionsEntry.value:type_name -> agentgateway.dev.resource.TrafficRoleBindings.Values
+	317, // 476: agentgateway.dev.resource.BudgetEnforcement.Entry.subject:type_name -> agentgateway.dev.resource.BudgetEnforcement.Entry.SubjectEntry
+	477, // [477:477] is the sub-list for method output_type
+	477, // [477:477] is the sub-list for method input_type
+	477, // [477:477] is the sub-list for extension type_name
+	477, // [477:477] is the sub-list for extension extendee
+	0,   // [0:477] is the sub-list for field type_name
 }
 
 func init() { file_resource_proto_init() }
@@ -23804,6 +23938,7 @@ func file_resource_proto_init() {
 	file_resource_proto_msgTypes[228].OneofWrappers = []any{}
 	file_resource_proto_msgTypes[231].OneofWrappers = []any{}
 	file_resource_proto_msgTypes[234].OneofWrappers = []any{
+		(*ModelRoute_VirtualModel_Auto_)(nil),
 		(*ModelRoute_VirtualModel_Weighted_)(nil),
 		(*ModelRoute_VirtualModel_Conditional_)(nil),
 		(*ModelRoute_VirtualModel_Failover_)(nil),
@@ -23811,16 +23946,17 @@ func file_resource_proto_init() {
 	}
 	file_resource_proto_msgTypes[235].OneofWrappers = []any{}
 	file_resource_proto_msgTypes[239].OneofWrappers = []any{}
-	file_resource_proto_msgTypes[240].OneofWrappers = []any{}
 	file_resource_proto_msgTypes[241].OneofWrappers = []any{}
-	file_resource_proto_msgTypes[249].OneofWrappers = []any{}
+	file_resource_proto_msgTypes[242].OneofWrappers = []any{}
+	file_resource_proto_msgTypes[245].OneofWrappers = []any{}
+	file_resource_proto_msgTypes[251].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_resource_proto_rawDesc), len(file_resource_proto_rawDesc)),
 			NumEnums:      64,
-			NumMessages:   252,
+			NumMessages:   254,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -182,9 +182,12 @@ impl KubernetesBudgets {
 		let binding = self.rls.as_ref()?;
 		let matches = self
 			.attributes
-			.resolve(Some((self, fields)), req, model, provider, |e, s| {
-				Rule::new(binding, e, s)
-			})
+			.resolve(
+				Some((self, fields)),
+				req,
+				Some((model, provider)),
+				|e, s| Rule::new(binding, e, s),
+			)
 			.ok()?;
 		let mut grouped: BTreeMap<&str, Vec<Rule>> = BTreeMap::new();
 		for rule in matches {
