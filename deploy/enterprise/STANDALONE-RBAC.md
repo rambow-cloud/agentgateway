@@ -50,4 +50,4 @@ export AGW_TEST_BROWSER=1 AGW_SCREENSHOTS="$(mktemp -d)"
 python3 examples/standalone-rbac/verify.py --owners
 ```
 
-分别用 self-service、viewer 和 admin 验证权限。自助用户从 Virtual Keys 选择 New key，签发本人 LLM 密钥。编辑时在 Key value 旁选择 Edit 并填入替换值，保存后旧值失效。按键值计数的预算在轮换时重新开始，参见[官方轮换说明](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/virtual-keys/)。请勿上传凭据、数据库连接或展示明文的截图。
+分别用 self-service、viewer 和 admin 验证权限。自助用户从 Virtual Keys 选择 New key，签发本人 LLM 密钥。编辑时在 Key value 旁选择 Edit 并填入替换值，保存后旧值失效。[官方说明](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/virtual-keys/)描述按键值重新计数。当前仓库带 agentgateway.dev/id 的键按稳定 ID 保留原用量，只有缺少 ID 的键才按值重新计数。不要依赖轮换清空额度。请勿上传凭据、数据库连接或展示明文的截图。
