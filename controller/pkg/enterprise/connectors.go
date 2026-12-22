@@ -68,7 +68,9 @@ func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 	case 1:
 		// EnterpriseIdentityConfig.trust can accept agent tokens that must
 		// never authenticate to the management API.
-		token, _ = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			token = raw
+		}
 	}
 	if token == "" || strings.ContainsAny(token, " \t,") {
 		http.Error(w, "Bearer token required", http.StatusUnauthorized)

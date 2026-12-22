@@ -18,7 +18,7 @@ func TestConnectorAPI(t *testing.T) {
 	if id.connectors.host != "gateway-identity.shared.svc:7778" {
 		t.Fatal(id.connectors.host)
 	}
-	handler, err := NewUI(fstest.MapFS{"index.html": {}}, API{Identity: id})
+	handler, err := NewUI(fstest.MapFS{"index.html": {}}, API{Identity: id, Operator: Operator{Namespace: "red"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,12 +26,14 @@ func TestConnectorAPI(t *testing.T) {
 	alice := p.sign(fields{"sub": "a", "aud": []string{"agentgateway-connectors", "account"}})
 	bob := p.sign(fields{"sub": "b", "aud": "agentgateway-connectors"})
 	other := p.sign(fields{"aud": "wrong"})
-	r := httptest.NewRequest("GET", "/api/runtime", nil)
-	r.Header.Set("Authorization", "Bearer "+alice)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, r)
-	if w.Code != 403 {
-		t.Fatal("management API accepted a connector token")
+	for code, token := range map[int]string{403: alice, 200: p.sign(fields{"sub": "a", "aud": "browser"})} {
+		r := httptest.NewRequest("GET", "/api/runtime", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("management API: expected %d got %d", code, w.Code)
+		}
 	}
 	id.browser.sessions.Add("cookie", browserSession{connectorToken: alice, expires: time.Now().Add(time.Minute)})
 	calls := 0
@@ -93,6 +95,13 @@ func TestConnectorAPI(t *testing.T) {
 			t.Fatalf("%s %d", path, w.Code)
 		}
 		return body
+	}
+	r := httptest.NewRequest("DELETE", "/api/connectors/v1/grants/"+grant, nil)
+	r.Header.Set("Authorization", alice)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatal("accepted a bare credential")
 	}
 	check("DELETE", "grants/"+grant, "", 401)
 	check("GET", "grants", "invalid token", 401)
