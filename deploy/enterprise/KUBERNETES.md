@@ -591,6 +591,22 @@ ui:
 
 启用 Connectors 时，K8s Playground 对可用的单后端 MCP 路由请求协议 `2025-11-25`，也接受网关协商为 `2025-03-26`。未声明 `elicitation.url`，按[官方 MCP 客户端说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/about/#mcp-client)处理初始化的 `instructions` 和工具返回的文本授权提示。只有目标属于当前后端、同时出现在登录用户的目标清单中时，才显示本站 Connectors 链接。提示不代表实际授权状态。确认浏览器登录身份与路由令牌的用户一致，在企业环境完成授权后手动重新连接，工具不会自动重试。此流程与旧 STS Elicitations 分开。
 
+按[官方会话说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/about/#after-connect)，有状态目标在授权后可能对旧会话返回 404 `session not found`。撤销后，代理缓存最多延迟五分钟。若旧会话返回 HTTP 500 且 JSON-RPC 报错 `-32603` 和 `failed to send message`，Playground 也会清除会话。点击 Connect 刷新工具列表，再决定是否重试原操作。
+
+#### 在本机复测两名用户的授权隔离
+
+安装 UI 依赖和 Playwright Chromium 后，在仓库根目录执行以下命令。测试使用本地 TLS OIDC 测试服务和模拟的 Identity Service，预置同一目标的两份授权，无需集群或真实 GitHub 凭据。
+
+```bash
+(cd ui && pnpm build)
+export AGW_TEST_BROWSER=1 AGW_UI_DIST="$PWD/ui/dist"
+export AGW_SCREENSHOTS="$(mktemp -d)"
+go test -count=1 -run '^TestConnectorSessions$' ./controller/pkg/enterprise
+ls "$AGW_SCREENSHOTS"
+```
+
+两个独立的 Chromium 会话通过 PKCE 登录后应高亮同一目标。Bob 尝试撤销 Alice 的授权应返回 403，Alice 使用自己的 Bearer 令牌连续撤销两次均返回 204。对照 `alice-before.png`、`alice-after.png` 和对应的 `bob-*.png`，只有 Alice 变为 Not authorized。该用例不覆盖浏览器向上游申请新授权的过程。
+
 ### 连接器管理员 API
 
 使用[官方管理 API](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/connectors/use/#admin)。沿用上述开关和 Identity Service，不增加管理员页面。必须显式携带短期 Bearer 令牌，不能使用浏览器 Cookie。先调用 `GET /api/connectors/v1/me` 确认 `admin` 为 true。实际权限由 Identity Service 按 EnterpriseIdentityConfig 的 `spec.trust.admins` 验证，带有 `act` 声明的委托令牌不能用于管理员操作。UI 全局角色不会自动授予此权限。

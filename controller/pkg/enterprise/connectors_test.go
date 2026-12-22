@@ -256,3 +256,58 @@ func TestConnectorAdmin(t *testing.T) {
 		}
 	}
 }
+
+// Exercise PKCE and the cookie-to-bearer handoff together. The fixture starts
+// with independent, existing grants for the same target, as in the revoke guide.
+func TestConnectorSessions(t *testing.T) {
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		t.Skip("requires UI and Playwright")
+	}
+	t.Setenv("PRODUCT_AGENTGATEWAY_FEATURES_CONNECTORS_ENABLED", "true")
+	t.Setenv("AGENTGATEWAY_IDENTITY_SERVICE", "gateway-identity")
+	p, id := testIdentity(t)
+	const grantID = "01a19d25-6e06-7501-a464-3c8ebe2f27f9"
+	const audience = "solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/ai-platform/dev-tools/github"
+	var revoked atomic.Bool
+	id.connectors.transport = rateTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		token, err := id.accessToken(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if err != nil || len(token.Audience) != 1 || token.Audience[0] != "api" ||
+			(token.Subject != "user-alice" && token.Subject != "user-bob") || r.Header.Get("Cookie") != "" {
+			t.Error("expected the signed user's access token only")
+			w.WriteHeader(401)
+			return w.Result(), nil
+		}
+		target := fields{"namespace": "ai-platform", "name": "dev-tools", "kind": "EnterpriseAgentgatewayBackend", "section": "github"}
+		status := "authorized"
+		if token.Subject == "user-alice" && revoked.Load() {
+			status = "revoked"
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /connectors/v1/targets":
+			respond(w, []fields{{"target": target, "audience": audience, "connector": fields{"displayName": "GitHub"}, "grant": fields{"status": status}}})
+		case "GET /connectors/v1/grants":
+			respond(w, []fields{{"target": target, "audience": audience, "status": status}})
+		case "DELETE /connectors/v1/grants/" + grantID:
+			if token.Subject != "user-alice" {
+				w.WriteHeader(403)
+			} else {
+				revoked.Store(true)
+				w.WriteHeader(204)
+			}
+		default:
+			t.Error("unexpected connector request")
+			w.WriteHeader(404)
+		}
+		return w.Result(), nil
+	})
+	ui, err := NewUI(os.DirFS(os.Getenv("AGW_UI_DIST")), API{Identity: id, Operator: Operator{Namespace: "red"}})
+	check(t, err)
+	srv := httptest.NewTLSServer(ui)
+	defer srv.Close()
+	cmd := exec.CommandContext(t.Context(), "node", "connector-sessions.cjs", srv.URL, p.URL, audience, grantID)
+	cmd.Env = append(os.Environ(), "ALICE_FIXTURE="+p.sign(fields{"sub": "user-alice"}), "BOB_FIXTURE="+p.sign(fields{"sub": "user-bob"}))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
