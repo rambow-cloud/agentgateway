@@ -75,6 +75,11 @@ func TestEnterpriseContracts(t *testing.T) {
 				err = c.Patch(t.Context(), obj, client.RawPatch(types.ApplyPatchType, patch),
 					client.FieldOwner("contract-test"), client.DryRunAll, client.FieldValidation("Strict"))
 				if invalid {
+					// SSA rejects a string in a boolean field while constructing
+					// the typed patch, before normal admission validation.
+					if tc.file == "parameters" && err != nil && strings.Contains(err.Error(), ".spec.sharedExtensions.ratelimiter.enabled: expected boolean") {
+						continue
+					}
 					if !apierrors.IsInvalid(err) {
 						t.Fatalf("expected validation error, got %v", err)
 					}
