@@ -52,6 +52,7 @@ export interface RuntimeInfo {
 			telemetry?: boolean;
 			catalog?: boolean;
 			costManagement?: boolean;
+			costManagementWrites?: boolean;
 			playground?: boolean;
 			configuration?: boolean;
 		};

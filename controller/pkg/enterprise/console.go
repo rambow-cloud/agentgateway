@@ -57,7 +57,8 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 		"governance": fields{"namespace": a.Namespace, "user": user, "permissions": permissions},
 		"features": fields{
 			"telemetry": false, "costManagement": a.CostManagement,
-			"catalog": false, "configuration": false,
+			"costManagementWrites": a.CostManagement && !a.DisableCostWrites,
+			"catalog":              false, "configuration": false,
 			"playground": a.Playground != "" && permissions["llm.model"] != nil,
 		},
 	}

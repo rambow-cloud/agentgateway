@@ -115,7 +115,8 @@ function columns(kind: Kind): TableColumnsType<Resource> {
 }
 
 export function GovernancePanel({ kind }: { kind: Kind }) {
-	const session = useRuntimeInfo().data?.ui.governance;
+	const ui = useRuntimeInfo().data?.ui;
+	const session = ui?.governance;
 	if (!session) return null;
 	if (!session.permissions[kind])
 		return (
@@ -123,7 +124,18 @@ export function GovernancePanel({ kind }: { kind: Kind }) {
 				This feature is disabled or your account lacks permission.
 			</StatusBanner>
 		);
-	return <ResourcePanel key={JSON.stringify(session)} kind={kind} session={session} />;
+	const readOnly =
+		(kind === 'budgets' || kind === 'roles') && ui.features?.costManagementWrites === false;
+	return (
+		<>
+			{readOnly && (
+				<StatusBanner state="info" title="Read-only mode">
+					Cost management writes are disabled.
+				</StatusBanner>
+			)}
+			<ResourcePanel key={JSON.stringify(session)} kind={kind} session={session} />
+		</>
+	);
 }
 function ResourcePanel({ kind, session }: { kind: Kind; session: Session }) {
 	const { namespace, user } = session;

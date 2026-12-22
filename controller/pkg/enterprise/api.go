@@ -26,12 +26,13 @@ var kinds = map[string]string{"roles": "RoleBinding", "budgets": "Budget", "poli
 // narrow its authority, but cannot pick a different namespace in a request.
 type API struct {
 	Operator
-	Identity       *Identity
-	browserSession bool
-	Reviews        kubernetes.Interface
-	Audience       string
-	CostManagement bool
-	Playground     string
+	Identity          *Identity
+	browserSession    bool
+	Reviews           kubernetes.Interface
+	Audience          string
+	CostManagement    bool
+	DisableCostWrites bool
+	Playground        string
 }
 
 func gitOps(o *object) bool {
@@ -90,7 +91,7 @@ func (a API) permissions(ctx context.Context, token string) (string, permissionC
 		if err != nil {
 			return "", nil
 		}
-		return sub.user, sub.coarse(a.CostManagement, a.Identity.writes)
+		return sub.user, sub.coarse(a.CostManagement, !a.DisableCostWrites)
 	}
 	if a.Audience == "" {
 		return "", nil
@@ -109,7 +110,7 @@ func (a API) permissions(ctx context.Context, token string) (string, permissionC
 		return "", nil
 	}
 	return user.Username, func(kind, verb, name string) bool {
-		if (kind == "roles" || kind == "budgets") && !a.CostManagement {
+		if (kind == "roles" || kind == "budgets") && (!a.CostManagement || (a.DisableCostWrites && verb != "get" && verb != "list")) {
 			return false
 		}
 		if (kind == "access" && verb != "list" && verb != "get") || (kind == "budgets" && verb == "update") {
@@ -159,7 +160,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !found {
 			return
 		}
-		user, allowed = session.user, session.coarse(a.CostManagement, a.Identity.writes)
+		user, allowed = session.user, session.coarse(a.CostManagement, !a.DisableCostWrites)
 		a.browserSession = true
 	}
 	if allowed == nil {

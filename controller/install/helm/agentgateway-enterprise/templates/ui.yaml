@@ -155,9 +155,12 @@ spec:
           value: {{ required "ui.rbac.subjectMapping.groupsClaim is required" $ui.rbac.subjectMapping.groupsClaim | quote }}
         - name: RBAC_CONFIG_MAP_NAME
           value: {{ default "enterprise-agentgateway-ui" $ui.nameOverride }}-rbac-config
+        {{- end }}
+        {{- if not (kindIs "bool" $features.costManagementWrites) }}
+        {{- fail "ui.features.costManagementWrites must be a boolean" }}
+        {{- end }}
         - name: AGENTGATEWAY_COST_WRITES_ENABLED
           value: {{ $features.costManagementWrites | quote }}
-        {{- end }}
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:

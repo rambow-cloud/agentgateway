@@ -148,7 +148,7 @@ func testIdentity(t *testing.T) (*testIssuer, *Identity) {
 	for k, v := range map[string]string{"KAGENT_ENTERPRISE_UI_OIDC_ISSUER": p.URL, "KAGENT_ENTERPRISE_UI_OIDC_CLIENT_ID": "backend", "KAGENT_ENTERPRISE_UI_OIDC_UI_CLIENT_ID": "browser", "KAGENT_ENTERPRISE_UI_OIDC_AUDIENCE": "api", "MANAGEMENT_RBAC_USER_CLAIM": "preferred_username", "MANAGEMENT_RBAC_GROUPS_CLAIM": "Groups", "MANAGEMENT_RBAC_MODE": "coarse", "RBAC_CONFIG_MAP_NAME": "roles", "ADDITIONAL_OIDC_SCOPES": "groups"} {
 		t.Setenv(k, v)
 	}
-	cfg, _ := json.Marshal(roleMapping{RoleMapper: groupMapper, RoleMappings: map[string]string{"readers": "global.Reader"}})
+	cfg, _ := json.Marshal(roleMapping{RoleMapper: groupMapper, RoleMappings: map[string]string{"readers": "global.Reader", "writers": "global.Writer", "admins": "global.Admin"}})
 	k := fake.NewClientset(&core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "roles", Namespace: "red"}, Data: map[string]string{"config": string(cfg)}})
 	secret := filepath.Join(t.TempDir(), "secret")
 	if _, err := loadIdentity(t.Context(), k, "red", secret, p.Client()); err == nil {
@@ -232,6 +232,81 @@ func TestLogin(t *testing.T) {
 		defer srv.Close()
 		cmd := exec.CommandContext(t.Context(), "node", "login.cjs", srv.URL)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+}
+
+func TestCostAccess(t *testing.T) {
+	issuer, id := testIdentity(t)
+	lists := map[schema.GroupVersionResource]string{}
+	for _, gvr := range resources {
+		lists[gvr] = "ResourceList"
+	}
+	api := API{Identity: id, Operator: Operator{Namespace: "red", Client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists)}}
+	for kind, spec := range map[string]fields{
+		"budgets": {"limit": fields{"amount": int64(100000), "unit": "Tokens"}, "window": fields{"unit": "Month", "timeZone": "UTC", "alignment": "Calendar"}, "reserve": int64(1000), "onBudgetExceeded": "Block"},
+		"roles":   {"roles": []any{"developer"}, "subjects": []any{fields{"virtualKey": "design-key", "user": "alice"}}},
+	} {
+		obj := &object{Object: fields{"apiVersion": Group + "/" + Version, "kind": "EnterpriseAgentgateway" + kinds[kind], "spec": spec}}
+		obj.SetName("design-" + kind)
+		obj.SetNamespace("red")
+		if _, err := api.namespaced(resources[kind]).Create(t.Context(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var origins []string
+	for _, tc := range []struct {
+		group             string
+		enabled, readOnly bool
+		budgets, keys     string
+	}{
+		{"readers", true, false, "view", ""},
+		{"writers", true, false, "manage", ""},
+		{"admins", true, false, "manage", "manage"},
+		{"admins", true, true, "view", "view"},
+		{"admins", false, false, "", ""},
+	} {
+		api.CostManagement = tc.enabled
+		api.DisableCostWrites = tc.readOnly
+		token := issuer.sign(fields{"preferred_username": tc.group, "Groups": []string{tc.group}})
+		user, allowed := api.permissions(t.Context(), token)
+		if user != tc.group || allowed == nil || allowed("access", "list", "") {
+			t.Fatal(tc)
+		}
+		for resource, level := range map[string]string{"budgets": tc.budgets, "roles": tc.keys} {
+			for _, verb := range []string{"get", "list", "create", "delete"} {
+				want := level == "manage" || (level == "view" && (verb == "get" || verb == "list"))
+				if allowed(resource, verb, "test") != want {
+					t.Fatal(tc, resource, verb)
+				}
+			}
+			if level != "manage" {
+				r := httptest.NewRequest("POST", "/api/"+resource+"/test", nil)
+				r.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				api.ServeHTTP(w, r)
+				if w.Code != http.StatusForbidden {
+					t.Fatal(tc, resource, w.Code)
+				}
+			}
+		}
+		if os.Getenv("AGW_TEST_BROWSER") == "1" {
+			ui, err := NewUI(os.DirFS(os.Getenv("AGW_UI_DIST")), api)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Local signed fixtures exercise the real bearer authorization path.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("Authorization", "Bearer "+token)
+				ui.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			origins = append(origins, server.URL)
+		}
+	}
+	if len(origins) > 0 {
+		if out, err := exec.CommandContext(t.Context(), "node", append([]string{"cost-access.cjs"}, origins...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}

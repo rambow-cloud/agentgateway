@@ -58,7 +58,11 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 	if err != nil {
 		return err
 	}
-	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{Operator: operator, Reviews: reviews, Identity: identity, Audience: audience, CostManagement: costs, Playground: playground})
+	writes, configured := os.LookupEnv("AGENTGATEWAY_COST_WRITES_ENABLED")
+	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{
+		Operator: operator, Reviews: reviews, Identity: identity, Audience: audience, Playground: playground,
+		CostManagement: costs, DisableCostWrites: configured && writes != "true",
+	})
 	if err != nil {
 		return err
 	}

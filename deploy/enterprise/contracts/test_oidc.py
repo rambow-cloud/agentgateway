@@ -78,3 +78,10 @@ class OIDC(unittest.TestCase):
         docs = render()
         self.assertIn("tokenreviews", str(resource(docs, "ClusterRole", "default-test-ui")))
         self.assertNotIn("KAGENT_ENTERPRISE_UI_OIDC_ISSUER", str(docs))
+        for issuer in ["", "https://id.example"]:
+            docs = render("--set", "ui.features.costManagementWrites=false,ui.oidc.issuer=" + issuer)
+            pod = resource(docs, "Deployment", "test-ui")["spec"]["template"]["spec"]
+            self.assertIn({"name": "AGENTGATEWAY_COST_WRITES_ENABLED", "value": "false"},
+                          pod["containers"][0]["env"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            render("--set-string", "ui.features.costManagementWrites=false")

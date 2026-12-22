@@ -104,6 +104,10 @@ kubectl -n "$NS" rollout status deploy/access-ui
 - **空 issuer 差异**。原版会启动仅供演示的 [autoAuth](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/)。此版本保留旧代理路径，避免现有集群升级时改变认证方式。回退前先恢复代理、TokenReview 及原有授权，确认入口不会绕过代理。
 - Standalone 保持 [ui.policies.oidc](contracts/standalone.yaml)，使用独立的回调配置和管理 API 身份验证，不需要集群 Secret。
 
+### 成本功能与权限
+
+在 [UI 功能开关](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/setup/) 中，`ui.features.costManagement` 默认关闭。开启后，Reader 可以查看预算，Writer 可以新建或删除 UI 管理的预算，Admin 还可查看、新建或删除虚拟密钥绑定。旧版 Budget 的校验要求 spec 不可变，更新与维度管理仍待官方 CRD 迁移。设置 `ui.features.costManagementWrites=false` 后，预算和密钥保持可读，服务端拒绝所有相关写入。该开关同样约束旧代理下的用户，不能扩大已有权限。
+
 ### 保留旧版身份代理
 
 先升级管理授权 CRD，再给需要看清单的组配置 `inventory: list` 及相应原生资源的 `list` 权限，参见[授权样例](../../examples/kubernetes-enterprise/resources.yaml)。Helm 不会自动更新已安装的 CRD。原生 list 权限允许用户通过 kubectl 读取完整对象，请只授权给受信任的组。工作负载凭据应使用 Secret 引用。
