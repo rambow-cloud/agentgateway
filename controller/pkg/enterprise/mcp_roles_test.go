@@ -34,7 +34,7 @@ func checkMCPRoles(t *testing.T, auth *api.Policy, allow, revoked *api.TrafficRo
 	defer upstream.Close()
 	rule := func(grants *api.TrafficRoleBindings) *api.Resource {
 		r := &api.Resource{}
-		check(t, protojson.Unmarshal([]byte(`{"policy":{"key":"mcp-roles","target":{"backend":{"kind":"EnterpriseAgentgatewayBackend","namespace":"red","name":"tools"}},"backend":{"mcpAuthorization":{"allow":["ent.has_role('ai-user')"],"deny":["mcp.tool.name == 'hidden'"]}}}}`), r))
+		check(t, protojson.Unmarshal([]byte(`{"policy":{"key":"mcp-roles","target":{"backend":{"kind":"EnterpriseAgentgatewayBackend","namespace":"red","name":"tools"}},"backend":{"mcpAuthorization":{"allow":["true"],"require":["ent.has_role('ai-user')"],"deny":["mcp.tool.name == 'hidden'"]}}}}`), r))
 		r.GetPolicy().GetBackend().GetMcpAuthorization().RoleBindings = grants
 		return r
 	}

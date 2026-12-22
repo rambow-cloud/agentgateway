@@ -125,13 +125,16 @@ func TestTrafficRoleDelivery(t *testing.T) {
 	check(t, bindings.Delete(ctx, binding.GetName(), metav1.DeleteOptions{}))
 	after, revoked := wait(0)
 	auth := &api.Policy{}
-	check(t, protojson.Unmarshal([]byte(`{"key":"auth","name":{"kind":"AgentgatewayPolicy","namespace":"red","name":"auth"},"traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[{"key":"test-virtual-key","metadata":{"group":"platform"}}]}}}`), auth))
+	check(t, protojson.Unmarshal([]byte(`{"key":"auth","name":{"kind":"AgentgatewayPolicy","namespace":"red","name":"auth"},"traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[{"key":"test-virtual-key","metadata":{"group":"platform"}},{"key":"test-virtual-key-admin","metadata":{"group":"global.Admin","roles":["global.Admin"]}}]}}}`), auth))
 	modelRoute := func(rule *api.TrafficPolicySpec_RBAC) string {
 		raw, err := protojson.Marshal(rule)
 		check(t, err)
 		return fmt.Sprintf(`{"modelRoute":{"key":"red/mini","listenerKey":"red/ingress.http","routerKey":"red/router","match":{"model":"gpt-4o-mini"},"authorization":%s,"concreteModel":{"modelVisibility":"PUBLIC","backend":{"backend":"red/model"}}}}`, raw)
 	}
 	runProxy(t, []*api.Policy{auth}, nil, false, func(p proxyProbe) {
+		// A management role label does not grant the ai-user traffic role.
+		require.Equal(t, 403, p.post("test-virtual-key-admin"))
+		require.Zero(t, p.calls.Load())
 		require.Equal(t, 200, p.post("test-virtual-key"))
 		for _, rule := range []*api.TrafficPolicySpec_RBAC{revoked, allow} {
 			r := &api.Resource{}
