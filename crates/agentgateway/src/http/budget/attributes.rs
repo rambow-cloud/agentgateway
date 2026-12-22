@@ -9,6 +9,7 @@ use crate::proxy::ProxyResponseReason;
 use crate::telemetry::log::{LoggingFields, RequestLog};
 
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub(crate) struct AttributeBudget {
 	#[serde(default)]
 	subject: BTreeMap<String, String>,
@@ -23,7 +24,7 @@ pub(crate) struct AttributeBudget {
 }
 
 #[apply(schema_de!)]
-#[derive(Default, Copy)]
+#[derive(Default, Copy, PartialEq)]
 pub(crate) enum UnresolvedSubjectAction {
 	#[default]
 	#[serde(rename = "Allow")]
@@ -203,16 +204,21 @@ impl BudgetPolicy {
 		Ok(())
 	}
 
-	pub(crate) fn attribute_status(&self, resource: &serde_json::Value) -> Option<BudgetStatus> {
-		let entry: AttributeBudget = serde_json::from_value(resource.clone()).ok()?;
+	pub(crate) fn attribute_status(
+		&self,
+		resource: &serde_json::Value,
+		exact: Option<&str>,
+	) -> Option<BudgetStatus> {
+		// Disk contents may be ahead of the last successfully applied revision.
+		let mut entry: AttributeBudget = serde_json::from_value(resource.clone()).ok()?;
+		if let Some(text) = exact {
+			entry.limit.amount = BudgetAmount(Decimal::from_str_exact(text).ok()?);
+		}
 		if entry.subject.values().any(|v| v == "*") {
 			return None;
 		}
 		let attrs = self.attributes.load();
-		let active = attrs
-			.entries
-			.iter()
-			.find(|e| e.name == entry.name && e.subject == entry.subject)?;
+		let active = attrs.entries.iter().find(|e| **e == entry)?;
 		let scope = serde_json::to_string(&(&active.name, &active.subject)).ok()?;
 		let counter = self.counters.get(&attribute_id(&scope))?;
 		Self::snapshot(&counter, Utc::now())
@@ -344,14 +350,25 @@ mod tests {
 		}
 		policy.flush().await.unwrap();
 		let global = serde_json::json!({"name":"global","limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Audit"});
-		assert!(idle.attribute_status(&global).is_none());
+		assert!(idle.attribute_status(&global, None).is_none());
 		idle.register_fixed(&attrs).unwrap();
-		assert_eq!(idle.attribute_status(&global).unwrap().usage.used, "0");
+		assert_eq!(
+			idle.attribute_status(&global, None).unwrap().usage.used,
+			"0"
+		);
 		idle.flush().await.unwrap();
-		assert!(idle.attribute_status(&global).unwrap().usage.exceeded);
+		assert!(idle.attribute_status(&global, None).unwrap().usage.exceeded);
+		let mut changed = global.clone();
+		changed["limit"]["amount"] = serde_json::json!(100);
+		assert!(idle.attribute_status(&changed, None).is_none());
+		assert!(
+			idle
+				.attribute_status(&global, Some("1.000000001"))
+				.is_none()
+		);
 		for team in ["A", "*"] {
 			let value = serde_json::json!({"name":"team","subject":{"model":"mini","team":team,"provider":"openai"},"limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Block"});
-			assert!(idle.attribute_status(&value).is_none());
+			assert!(idle.attribute_status(&value, None).is_none());
 		}
 		idle.register_scope(&matched[1]).unwrap();
 		assert!(idle.check(&matched[1]).unwrap().is_some());

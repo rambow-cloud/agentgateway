@@ -1142,7 +1142,10 @@ async fn list_resources(
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& let ResourceValue::Json(value) = &row.value
 		{
-			row.budget_status = app.state.budget_policy.attribute_status(value);
+			row.budget_status = app
+				.state
+				.budget_policy
+				.attribute_status(value, precise.get(&row.id).map(String::as_str));
 		}
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& matches!(row.source, ConfigResourceSource::File)

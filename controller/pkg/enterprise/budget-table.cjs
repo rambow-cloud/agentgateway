@@ -55,6 +55,30 @@ async function run() {
 			await input.fill("no-such-budget");
 			await expect(page.getByText("No matching budgets")).toBeVisible();
 			await snap("search");
+			if (mode === "standalone") {
+				const list = "**/api/config/resources/llm.budget";
+				await page.route(list, (route) =>
+					route.fulfill({
+						json: {
+							resources: [
+								{
+									id: "invalid",
+									value: {
+										name: "invalid",
+										limit: { amount: 10, unit: "Tokens" },
+									},
+								},
+							],
+						},
+					}),
+				);
+				await expect(page.getByText("Could not load budgets")).toBeVisible({
+					timeout: 15000,
+				});
+				await page.unroute(list);
+				await page.getByRole("button", { name: "Retry" }).click();
+				await expect(page.getByText("No matching budgets")).toBeVisible();
+			}
 			expect(errors).toEqual([]);
 			await page.close();
 		}

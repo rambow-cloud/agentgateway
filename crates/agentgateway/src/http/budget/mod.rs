@@ -185,6 +185,7 @@ impl Budget {
 }
 
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub struct BudgetLimit {
 	pub unit: BudgetLimitUnit,
 	pub amount: BudgetAmount,
@@ -270,6 +271,7 @@ impl BudgetLimitUnit {
 }
 
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub struct BudgetWindow {
 	/// Duration of the fixed usage window, for example `1h`, `24h`, or `30d`.
 	/// Windows are aligned to the Unix epoch rather than starting with the first request: `1h`
@@ -281,7 +283,7 @@ pub struct BudgetWindow {
 }
 
 #[apply(schema_de!)]
-#[derive(Copy)]
+#[derive(Copy, PartialEq)]
 pub enum BudgetExceededAction {
 	#[serde(rename = "Audit")]
 	Audit,

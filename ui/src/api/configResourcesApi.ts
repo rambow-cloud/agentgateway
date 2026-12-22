@@ -1,6 +1,6 @@
 import { requestJson, requestText } from '@/api/base';
-import type { BudgetStatus } from '@/api/budgetsApi';
 import { requestConfigWrite } from '@/api/configApi';
+import { type BudgetEntry, type BudgetMetadata, validateBudgetRows } from '@/budgetRows';
 import type { LocalAttachedRoute, LocalAttachedTCPRoute, LocalUIConfig } from '@/gateway-config';
 import type {
 	LlmConfig,
@@ -48,19 +48,6 @@ export type TrafficGatewayResource = TrafficGateway & { name: string };
 export type TrafficRouteResource = LocalAttachedRoute & { name: string };
 export type TrafficTcpRouteResource = LocalAttachedTCPRoute & { name: string };
 
-export interface BudgetEntry {
-	name: string;
-	subject?: Record<string, string>;
-	limit: { amount: string; unit: 'USD' | 'Tokens' };
-	window?: {
-		rolling?: string;
-		unit?: 'Day' | 'Week' | 'Month' | 'Year';
-		alignment?: 'Calendar' | 'Fixed';
-		timeZone?: string;
-	};
-	onBudgetExceeded: 'Audit' | 'Block' | 'Degrade';
-}
-
 export type ConfigResourceValue<K extends ConfigResourceKind> = K extends 'llm.budget'
 	? BudgetEntry | { budgets: BudgetEntry[] }
 	: K extends 'modelCatalog'
@@ -91,16 +78,13 @@ export type ConfigResourceValue<K extends ConfigResourceKind> = K extends 'llm.b
 														? unknown
 														: never;
 
-export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKind> {
+export interface ConfigResource<K extends ConfigResourceKind = ConfigResourceKind>
+	extends BudgetMetadata {
 	kind: K;
 	id: string;
 	uid?: string;
 	resourceVersion?: string;
 	playgroundPaths?: string[];
-	partial?: boolean;
-	enforced?: 'True' | 'False' | 'Unknown';
-	reason?: string;
-	budgetStatus?: BudgetStatus;
 	cluster?: string;
 	namespace?: string;
 	apiVersion?: string;
@@ -135,14 +119,17 @@ export function listConfigResourcesByKind<K extends ConfigResourceKind>(kind: K)
 	const path = `/api/config/resources/${encodeURIComponent(kind)}`;
 	if (kind === 'llm.budget') {
 		// Preserve literal nanodollars and 64-bit integers in the presentation model.
-		return requestText(path).then(
-			(text): ConfigResourcesResponse<K> =>
-				JSON.parse(text, (key: string, value: unknown, context?: { source: string }) =>
+		return requestText(path).then((text): ConfigResourcesResponse<K> => {
+			const data: ConfigResourcesResponse<'llm.budget'> = JSON.parse(
+				text,
+				(key: string, value: unknown, context?: { source: string }) =>
 					key === 'amount' && typeof value === 'number'
 						? (context?.source ?? (Number.isSafeInteger(value) ? String(value) : '—'))
 						: value
-				)
-		);
+			);
+			validateBudgetRows(data.resources);
+			return data as ConfigResourcesResponse<K>;
+		});
 	}
 	return requestJson<ConfigResourcesResponse<K>>(path);
 }

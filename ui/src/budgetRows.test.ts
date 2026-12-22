@@ -7,7 +7,8 @@ import {
 	budgetPeriod,
 	budgetState,
 	entries,
-	filterBudgets
+	filterBudgets,
+	validateBudgetRows
 } from '#budgetRows.ts';
 
 const entry = {
@@ -56,4 +57,17 @@ test('shows both resource shapes, exact amounts, rolling and calendar resets', (
 		}),
 		'Calendar month · Asia/Shanghai'
 	);
+});
+
+test('invalid edits do not reach table renderers', () => {
+	validateBudgetRows([base]);
+	for (const change of [
+		{ onBudgetExceeded: undefined },
+		{ limit: null },
+		{ subject: { user: {} } }
+	]) {
+		assert.throws(() =>
+			validateBudgetRows([{ ...base, value: { ...entry, ...change } } as unknown as BudgetRow])
+		);
+	}
 });
