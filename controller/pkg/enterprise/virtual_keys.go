@@ -21,6 +21,7 @@ import (
 const keySetLabel = "agentgateway.solo.io/virtual-key-set"
 
 type keyChange struct {
+	Actor     string            `json:"actor,omitempty"`
 	Cluster   string            `json:"cluster"`
 	Namespace string            `json:"namespace"`
 	KeySet    string            `json:"keySet"`
@@ -111,7 +112,7 @@ func (a *API) listVirtualKeys(ctx context.Context, w http.ResponseWriter, g gran
 			}
 		}
 	}
-	respond(w, fields{"items": rows, "cluster": a.Identity.cluster, "partial": partial || a.partialGrants, "writable": !a.DisableCostWrites})
+	respond(w, fields{"items": rows, "cluster": a.Identity.cluster, "partial": partial || a.partialGrants, "writable": !a.DisableCostWrites && a.Identity.cluster != "", "user": a.caller.user, "fine": a.Identity.fine})
 }
 
 func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *http.Request) {
@@ -150,7 +151,7 @@ func (a *API) virtualKeyRequest(ctx context.Context, w http.ResponseWriter, r *h
 		http.Error(w, "Invalid namespace, key set or key ID", 400)
 		return
 	}
-	if change.Cluster == "" || change.Cluster != a.Identity.cluster || !(slices.Contains(a.Identity.namespaces, metav1.NamespaceAll) || slices.Contains(a.Identity.namespaces, ns)) {
+	if (change.Actor != "" && change.Actor != a.caller.user) || change.Cluster == "" || change.Cluster != a.Identity.cluster || !(slices.Contains(a.Identity.namespaces, metav1.NamespaceAll) || slices.Contains(a.Identity.namespaces, ns)) {
 		deny()
 		return
 	}

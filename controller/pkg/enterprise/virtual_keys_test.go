@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,6 +67,9 @@ func TestVirtualKeySets(t *testing.T) {
 	require.Equal(t, "llm-keys", first.GetLabels()[keySetLabel])
 	call("root", "admins", "POST", alice, "", 409)
 	wrong := alice
+	wrong.Actor = "another"
+	call("root", "admins", "POST", wrong, "", 403)
+	wrong = alice
 	wrong.Namespace = "team-b"
 	call("root", "admins", "POST", wrong, "", 403)
 	wrong = alice
@@ -143,4 +148,34 @@ func TestVirtualKeySets(t *testing.T) {
 	require.NotContains(t, external, "clear-")
 	a.CostManagement = false
 	call("alice", "engineering", "GET", keyChange{}, "", 403)
+}
+
+func TestVirtualKeyBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		t.Skip("set AGW_TEST_BROWSER=1")
+	}
+	issuer, id := testIdentity(t)
+	id.namespaces = []string{"team-a"}
+	id.cluster = "local"
+	a := API{Operator: Operator{Client: contractCluster(t), Namespace: "team-a"}, Identity: id, CostManagement: true}
+	data := fields{}
+	for name, group := range map[string]string{"carol": "finance", "dave": "engineering"} {
+		entry, err := json.Marshal(fields{"key": "test-only-" + name, "metadata": fields{"id": name, "user": name + "@example.com", "group": group}})
+		check(t, err)
+		data[name] = string(entry)
+	}
+	_, err := a.namespaced(secrets).Create(t.Context(), &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "metadata": fields{"name": "cost-demo-virtual-keys", "labels": fields{keySetLabel: "demo"}}, "type": "Opaque", "stringData": data}}, metav1.CreateOptions{})
+	check(t, err)
+	origin := func(api API, user, group string) string {
+		return bearerUI(t, api, issuer.sign(fields{"preferred_username": user, "Groups": []string{group}}))
+	}
+	ro, self := a, a
+	ro.DisableCostWrites = true
+	fine := *id
+	fine.fine = true
+	self.Identity = &fine
+	out, err := exec.CommandContext(t.Context(), "node", "virtual-keys.cjs", origin(a, "admin", "admins"), origin(ro, "admin", "admins"), origin(self, "carol@example.com", "finance")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 }
