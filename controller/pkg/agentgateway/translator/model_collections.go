@@ -190,6 +190,11 @@ func backendRefToTypedNamespacedName(namespace string, ref *agentgateway.LocalBa
 // policy behavior; models populate its generated LLM router backend.
 func extractModelParentReferenceInfo(ctx RouteContext, model *agentgateway.AgentgatewayModel) []RouteParentReference {
 	parents := extractParentReferenceInfo(ctx, model)
+	// Invalid models stay out of the routing index. Resolve their parents
+	// directly so managed listeners still receive current diagnostics.
+	if modelGVK(model) == plugins.EnterpriseModelGVK && model.Spec.Provider == nil && model.Spec.VirtualModel == nil {
+		parents = resolveParentReferenceInfo(ctx, ctx.RouteParents, model)
+	}
 	cloned := false
 	for _, ref := range model.Spec.ParentRefs {
 		if NormalizeReference(ref.Group, ref.Kind, wellknown.GatewayGVK.GroupKind()) != wellknown.HTTPRouteGVK.GroupKind() {

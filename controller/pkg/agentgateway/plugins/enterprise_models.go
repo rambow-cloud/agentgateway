@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/google/cel-go/common/ast"
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/kubetypes"
@@ -50,6 +51,21 @@ func ProjectModel(raw *nativeObject) (*agentgateway.AgentgatewayModel, *AutoRout
 		return m, nil, false
 	}
 	m.Spec = spec.AgentgatewayModelSpec
+	// Only traffic-policy authorization receives a role-binding snapshot.
+	// A model Deny expression evaluated without one could silently allow.
+	if policies := m.Spec.Policies; policies != nil && policies.Authorization != nil {
+		for _, expr := range policies.Authorization.Policy.MatchExpressions {
+			parsed, issues := celEnv.Parse(string(expr))
+			if issues.Err() != nil {
+				return m, nil, false
+			}
+			needsRoles := false
+			ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(func(node ast.Expr) { needsRoles = needsRoles || roleCall(node) }))
+			if needsRoles {
+				return m, nil, false
+			}
+		}
+	}
 	if spec.Virtual == nil {
 		return m, nil, m.Spec.Provider != nil
 	}

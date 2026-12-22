@@ -101,16 +101,21 @@ type roleReferences struct {
 	dynamic bool
 }
 
+func roleCall(expr ast.Expr) bool {
+	if expr.Kind() != ast.CallKind {
+		return false
+	}
+	call := expr.AsCall()
+	return call.FunctionName() == "has_role" && call.IsMemberFunction() && call.Target().Kind() == ast.IdentKind && call.Target().AsIdent() == "ent"
+}
+
 // Track literal ent.has_role arguments separately from computed expressions.
 // A quoted "*" is just a role name, never a request for the full catalog.
 func (refs *roleReferences) inspect(expr ast.Expr) {
-	if expr.Kind() != ast.CallKind {
+	if !roleCall(expr) {
 		return
 	}
 	call := expr.AsCall()
-	if call.FunctionName() != "has_role" || !call.IsMemberFunction() || call.Target().Kind() != ast.IdentKind || call.Target().AsIdent() != "ent" {
-		return
-	}
 	for _, arg := range call.Args() {
 		if arg.Kind() != ast.LiteralKind {
 			refs.dynamic = true
