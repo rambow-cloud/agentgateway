@@ -23,6 +23,21 @@ class Contracts(unittest.TestCase):
                          and d["metadata"]["name"] == expected["metadata"]["name"]]
             self.assertIsNone(first_diff([expected], installed, kind))
 
+    def test_identity(self):
+        required = dict(self.crds)
+        obj = required.pop("EnterpriseIdentityConfig")
+        compare(required.values(), self.crds)
+        with self.assertRaisesRegex(ValueError, "Missing CRDs.*EnterpriseIdentityConfig"):
+            compare(required.values(), self.crds, identity=True)
+        wrong = json.loads(json.dumps(obj))
+        wrong["spec"]["names"]["kind"] = "WrongIdentity"
+        for identity, candidates in [(False, required), (True, self.crds)]:
+            with self.assertRaisesRegex(ValueError, r"EnterpriseIdentityConfig.spec.names.kind"):
+                compare([*candidates.values(), wrong], self.crds, identity=identity)
+        altered = {**obj, "spec": {**obj["spec"], "scope": "Cluster"}}
+        with self.assertRaisesRegex(ValueError, r"EnterpriseIdentityConfig.spec.scope"):
+            compare([*required.values(), altered], self.crds)
+
     def test_drift(self):
         role = self.crds["EnterpriseAgentgatewayRoleBinding"]
         altered = {**role, "spec": {**role["spec"], "scope": "Namespaced"}}

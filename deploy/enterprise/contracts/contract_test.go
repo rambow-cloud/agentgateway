@@ -48,6 +48,8 @@ func TestEnterpriseContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ file, valid, invalid string }{
+		{"identity", "name: default", "name: other"},
+		{"identity", "audiences: [agentgateway-connectors]", "audiences: []"},
 		{"budget", "unit: Day", "unit: Day\n      alignment: Calendar"},
 		{"parameters", "enabled: true", "enabled: invalid"},
 		{"model-auto", "select: Top", "select: Bottom"},

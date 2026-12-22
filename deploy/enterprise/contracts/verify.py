@@ -31,14 +31,19 @@ def documents(raw):
     return [obj for obj in yaml.load_all(raw, Loader=yaml.CSafeLoader) if obj]
 
 
-def compare(objects, reference=None):
+def compare(objects, reference=None, *, identity=False):
+    specs = LOCK["spec"] | LOCK["optionalSpec"]
+    names = {crd["metadata"]["name"]: kind for kind, crd in (reference or {}).items()}
     found = {}
     for obj in objects:
         if obj["kind"] != "CustomResourceDefinition":
             continue
         spec = obj["spec"]
         kind = spec["names"]["kind"]
-        if kind not in LOCK["spec"]:
+        expected = names.get(obj["metadata"]["name"])
+        if expected and kind != expected:
+            raise ValueError(f"{expected}.spec.names.kind: got {kind}")
+        if kind not in specs:
             continue
         if obj.get("apiVersion") != "apiextensions.k8s.io/v1":
             raise ValueError(f"{kind}.apiVersion must be apiextensions.k8s.io/v1")
@@ -48,9 +53,9 @@ def compare(objects, reference=None):
             diff = first_diff(reference[kind]["spec"], spec, kind + ".spec")
             if diff:
                 raise ValueError(f"CRD mismatch at {diff}")
-        verify(kind, canonical(spec), LOCK["spec"][kind])
+        verify(kind, canonical(spec), specs[kind])
         found[kind] = obj
-    missing = LOCK["spec"].keys() - found.keys()
+    missing = (specs if identity else LOCK["spec"]).keys() - found.keys()
     if missing:
         raise ValueError(f"Missing CRDs: {sorted(missing)}")
     return found
@@ -112,7 +117,10 @@ def build(root, cache):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(archive.extractfile(member).read())
 
-    crds = compare(render(charts[CHART + "-crds"]))
+    chart = charts[CHART + "-crds"]
+    if compare(render(chart)).keys() & LOCK["optionalSpec"].keys():
+        raise ValueError("Identity CRD must be opt-in")
+    crds = compare(render(chart, "--set", "installIdentityConfigCRD=true"), identity=True)
     (root / "crds").mkdir()
     for kind, obj in crds.items():
         (root / "crds" / (kind + ".json")).write_bytes(canonical(obj))
@@ -146,9 +154,12 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for the reference bundle")
     parser.add_argument("--cache", type=Path, required=True, help="download cache")
     parser.add_argument("--compare", type=Path, help="rendered candidate CRDs (multi-document YAML)")
+    parser.add_argument("--identity", action="store_true", help="require Identity CRD in --compare")
     parser.add_argument("--render", nargs=2, metavar=("CASE", "FILE"),
                         help="compare an equivalent Helm render with a pinned case")
     args = parser.parse_args()
+    if args.identity and not args.compare:
+        parser.error("--identity requires --compare")
     if args.output.exists():
         parser.error("choose a new output directory")
     args.cache.mkdir(parents=True, exist_ok=True)
@@ -165,7 +176,7 @@ def main():
             if diff:
                 raise ValueError(f"{path}: render mismatch at {diff}")
         if args.compare:
-            compare(documents(args.compare.read_bytes()), crds)
+            compare(documents(args.compare.read_bytes()), crds, identity=args.identity)
         root.rename(args.output)
     print(f"{LOCK['version']}: verified {len(cases)} renders and {len(crds)} reference CRDs")
     if args.compare:

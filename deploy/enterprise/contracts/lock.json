@@ -6,6 +6,9 @@
     "enterprise-agentgateway-standalone": "cd8f8faa6686a5126af18ddaaaf5a92f029911c661e5a5dd3d7d28ae45370f0e"
   },
   "config.json": "e35a1ea80a398d76c1cc7953ca5de3910a64dc19b60ec417414a95eeb262094d",
+  "optionalSpec": {
+    "EnterpriseIdentityConfig": "3a84853f79a1e632b329a2ebd1d28dc0b13be8f4fe713dd826711f9696e00f69"
+  },
   "spec": {
     "EnterpriseAgentgatewayBudget": "7d2afbc2d4a9871fc8e8cae7544813b0cacc667b838bd8c7839966cda1bfd85c",
     "EnterpriseAgentgatewayPolicy": "7ecb54f0664614d3640128651972a971b90ea8b56dabe093af78f64df8756cdb",

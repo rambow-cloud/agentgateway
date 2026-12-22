@@ -10,7 +10,7 @@ python3 -m unittest discover -s deploy/enterprise/contracts
 go test -v -count=1 ./deploy/enterprise/contracts
 ```
 
-如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或十一种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
+如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或十二种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
 
 - 原始 values.yaml 按 Chart 路径保存，包含 UI 子 Chart。仅渲染测试文件里的占位值，无真实凭据。主 Chart 各场景都引用外部授权 Secret，未启动商业版或安装控制器。
 - kubernetes 和 standalone 保存默认清单。kubernetes-oidc 使用[双客户端](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/generic-oidc/)及 [Postgres 预算配置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/)并开启成本管理。standalone-oidc 挂载[独立 UI 配置](https://docs.solo.io/agentgateway/standalone/latest/documentation/setup/ui/secure-ui/)。JSON 保留挂载、环境变量和配置内容，Secret 的 data、stringData 仅保留键。禁止将生产输入放进样例。
@@ -20,7 +20,7 @@ go test -v -count=1 ./deploy/enterprise/contracts
 
 默认运行只验证上游基线。对照本地候选时，在生成新目录的命令后追加以下参数，首个差异路径会显示在错误消息中。
 
-- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。十一种资源必须齐全且唯一，旧的 enterprise.agentgateway.dev 组会失败。
+- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。十一种默认资源必须齐全且唯一。可选的 EnterpriseIdentityConfig 一旦出现就校验完整 spec。启用连接器时追加 `--identity` 要求第十二种也齐全。旧的 enterprise.agentgateway.dev 组会失败。
 - `--render kubernetes-oidc candidate.yaml` 输入等价的完整 Helm 清单。使用相同 release enterprise-agentgateway、Namespace agentgateway-system 与样例覆盖，顺序也参与对照。Secret 值不参与比较。
 
 验证器不写入现有集群，不会迁移或接管已安装的资源。删除本次创建的本地基准目录即可清理。
@@ -187,3 +187,17 @@ AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controll
 每次推理返回 110 tokens。两个 Degrade 和一个 Audit 的阈值均为 100，Block 为 220。Auto 在第二次请求从 premium 降至 standard，直连连续两次保留 gpt-4o-mini。两组的第三次请求均返回 429，上游未收到请求。
 
 重试用例以 gpt-4o-mini 为客户端模型，先向 OpenAI 格式的 primary 发起请求。上游返回 503，代理切换到 secondary 的 backup 后成功。预算同时匹配 requestedModel、model 和 provider。检查管理端状态，只有最终条目扣除 110 tokens，后续无效密钥返回 401，超限返回 429，两次都不增加用量。
+
+## 校验可选的 Identity Service 资源
+
+按[官方安装说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/identity-service/setup/)在官方 CRD Chart 设置 `installIdentityConfigCRD=true`，升级时始终保留该值，以免 Helm 删除 CRD 和已有配置。未启用时默认不安装。这里独立验证两种渲染结果，不会更改集群或部署 Identity Service。
+
+```bash
+cache="$HOME/.cache/agw-contracts"
+out="$(mktemp -d)"
+helm template enterprise-agentgateway "$cache/enterprise-agentgateway-crds-v2026.12.2.tgz" \
+  --namespace agentgateway-system --set installIdentityConfigCRD=true > "$out/crds.yaml"
+python3 deploy/enterprise/contracts/verify.py "$out/reference" --cache "$cache" --compare "$out/crds.yaml" --identity
+```
+
+[samples/identity.yaml](samples/identity.yaml) 使用 `enterpriseagentgateway.solo.io/v1alpha1`，在服务安装空间内命名为 `default`。先替换示例域名、发行方、JWKS、受众和管理员声明。核对外部服务使用的 PostgreSQL 与 KEK Secret 引用，备份加密密钥和数据库。不要在样例中提交任何凭据。登录身份与上游 OAuth 授权独立。契约测试只向隔离的 API Server 提交样例，验证名称及非空受众约束，不会连接外部服务。
