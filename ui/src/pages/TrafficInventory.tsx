@@ -188,7 +188,7 @@ export function mcpRouteId(route: ConfigResource, backend: ConfigResource) {
 		!backend.uid ||
 		!backend.resourceVersion ||
 		backend.resourceKind !== 'EnterpriseAgentgatewayBackend' ||
-		(backend.value as { type?: string }).type !== 'entMcp'
+		!['entMcp', 'mcp'].includes((backend.value as { type?: string }).type ?? '')
 	)
 		return;
 	const entries = rules(route);

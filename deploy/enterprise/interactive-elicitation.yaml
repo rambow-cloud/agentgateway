@@ -1,0 +1,62 @@
+# https://docs.solo.io/agentgateway/kubernetes/latest/documentation/mcp/elicitation/interactive/github/
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayBackend
+metadata:
+  name: github-mcp
+  namespace: interactive-elicitation
+spec:
+  mcp:
+    targets:
+      - name: github
+        static:
+          host: api.githubcopilot.com
+          port: 443
+          path: /mcp/
+          policies:
+            tls:
+              sni: api.githubcopilot.com
+---
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayPolicy
+metadata:
+  name: github-interactive
+  namespace: interactive-elicitation
+spec:
+  targetRefs:
+    - group: enterpriseagentgateway.solo.io
+      kind: EnterpriseAgentgatewayBackend
+      name: github-mcp
+  backend:
+    entElicitation:
+      interactive:
+        oauth:
+          clientId: "${GITHUB_CLIENT_ID}"
+          clientSecretRef:
+            name: github-oauth-client
+          scopes:
+            - read:user
+          redirectUri: http://localhost:8090/elicitations
+          authorizeUrl: https://github.com/login/oauth/authorize
+          accessTokenUrl: https://github.com/login/oauth/access_token
+    entTokenExchange:
+      solo:
+        elicitation: {}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: github-interactive
+  namespace: interactive-elicitation
+spec:
+  parentRefs:
+    - name: agentgateway-proxy
+      namespace: agentgateway-system
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /mcp/github
+      backendRefs:
+        - group: enterpriseagentgateway.solo.io
+          kind: EnterpriseAgentgatewayBackend
+          name: github-mcp
