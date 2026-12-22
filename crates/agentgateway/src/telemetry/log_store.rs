@@ -501,6 +501,9 @@ pub struct GetRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnalyticsSummaryRequest {
+	/// Mandatory visibility filters also applied to suggestions, independent of chart selections.
+	#[serde(skip)]
+	pub(crate) scope: LogFilters,
 	/// The range to summarize. `to` defaults to now, and `from` to 24 hours before `to`.
 	#[serde(default)]
 	pub time_range: Option<TimeRange>,

@@ -183,7 +183,9 @@ impl SqliteLogStore {
 			.map(|row| row_to_analytics_bucket(row, from, bucket_seconds, &request))
 			.collect::<Result<Vec<_>, _>>()?;
 		let groups = groups_from_buckets(&buckets);
-		let filter_options = self.analytics_filter_options(&time_range).await?;
+		let filter_options = self
+			.analytics_filter_options(&time_range, &request.scope)
+			.await?;
 		Ok(AnalyticsSummaryResponse {
 			time_range,
 			bucket_seconds,
@@ -196,6 +198,7 @@ impl SqliteLogStore {
 	async fn analytics_filter_options(
 		&self,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
 		let mut options = analytics_filter_option_map();
 		self
@@ -204,19 +207,29 @@ impl SqliteLogStore {
 				"requestModel",
 				"gen_ai_request_model",
 				time_range,
+				scope,
 			)
 			.await?;
 		self
-			.push_distinct_column_options(&mut options, "provider", "gen_ai_provider_name", time_range)
+			.push_distinct_column_options(
+				&mut options,
+				"provider",
+				"gen_ai_provider_name",
+				time_range,
+				scope,
+			)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "agentgateway.user", time_range)
+			.push_distinct_attribute_options(&mut options, "agentgateway.user", time_range, scope)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "agentgateway.group", time_range)
+			.push_distinct_attribute_options(&mut options, "agentgateway.group", time_range, scope)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "user_agent.name", time_range)
+			.push_distinct_attribute_options(&mut options, "user_agent.name", time_range, scope)
+			.await?;
+		self
+			.push_distinct_attribute_options(&mut options, "agw.api_key.name", time_range, scope)
 			.await?;
 		for values in options.values_mut() {
 			values.sort();
@@ -230,6 +243,7 @@ impl SqliteLogStore {
 		key: &str,
 		column: &'static str,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<()> {
 		let mut qb = QueryBuilder::<Sqlite>::new("SELECT DISTINCT ");
 		qb.push(column);
@@ -243,7 +257,7 @@ impl SqliteLogStore {
 		qb.push(" IS NOT NULL AND ");
 		qb.push(column);
 		qb.push(" != ''");
-		push_filters(&mut qb, Some(time_range), &LogFilters::default());
+		push_filters(&mut qb, Some(time_range), scope);
 		qb.push(" ORDER BY value LIMIT ");
 		qb.push_bind(ANALYTICS_FILTER_OPTION_LIMIT);
 		for row in qb.build().fetch_all(&self.pool).await? {
@@ -257,16 +271,17 @@ impl SqliteLogStore {
 		options: &mut std::collections::BTreeMap<String, Vec<String>>,
 		key: &str,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<()> {
 		if let Some(column) = promoted_attribute_column(key) {
 			return self
-				.push_distinct_column_options(options, key, column, time_range)
+				.push_distinct_column_options(options, key, column, time_range, scope)
 				.await;
 		}
 		let mut qb = QueryBuilder::<Sqlite>::new("SELECT DISTINCT CAST(");
 		push_attr_extract_query(&mut qb, key);
 		qb.push(" AS TEXT) AS value FROM request_logs WHERE 1=1");
-		push_filters(&mut qb, Some(time_range), &LogFilters::default());
+		push_filters(&mut qb, Some(time_range), scope);
 		qb.push(" ORDER BY value LIMIT ");
 		qb.push_bind(ANALYTICS_FILTER_OPTION_LIMIT);
 		for row in qb.build().fetch_all(&self.pool).await? {
@@ -310,6 +325,7 @@ fn analytics_filter_option_map() -> std::collections::BTreeMap<String, Vec<Strin
 		("agentgateway.user".to_string(), Vec::new()),
 		("agentgateway.group".to_string(), Vec::new()),
 		("user_agent.name".to_string(), Vec::new()),
+		("agw.api_key.name".to_string(), Vec::new()),
 	]
 	.into()
 }
@@ -652,6 +668,31 @@ INSERT INTO request_logs VALUES (
 			"includeDistributions": true,
 			"bucketSeconds": 1,
 		}))?;
+		// Chart selections must not hide other available options, but owner
+		// restrictions always apply to distinct values.
+		sqlx::query("UPDATE request_logs SET agentgateway_user=id, agentgateway_group=id, user_agent_name=id, gen_ai_provider_name=id")
+			.execute(&store.pool).await?;
+		let mut scoped = request.clone();
+		scoped
+			.scope
+			.attributes
+			.insert("agentgateway.user".into(), json!("new"));
+		scoped
+			.filters
+			.attributes
+			.clone_from(&scoped.scope.attributes);
+		scoped.filters.provider.push("old".into());
+		let own = store.analytics_summary(scoped).await?;
+		assert!(own.buckets.is_empty());
+		for key in [
+			"agentgateway.user",
+			"agentgateway.group",
+			"user_agent.name",
+			"provider",
+		] {
+			assert_eq!(own.filter_options[key], ["new"]);
+		}
+		assert!(serde_json::from_value::<AnalyticsSummaryRequest>(json!({"scope":{}})).is_err());
 		let summary = store.analytics_summary(request.clone()).await?;
 		assert_eq!(summary.buckets.len(), 2);
 		assert_eq!(

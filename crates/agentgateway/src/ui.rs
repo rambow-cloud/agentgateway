@@ -2216,7 +2216,11 @@ async fn analytics_summary(
 	Extension(auth): Extension<AuthorizationContext>,
 	Json(mut request): Json<crate::telemetry::log_store::AnalyticsSummaryRequest>,
 ) -> Result<Json<crate::telemetry::log_store::AnalyticsSummaryResponse>, ErrorResponse> {
-	auth.limit_logs("analytics", &mut request.filters)?;
+	auth.limit_logs("analytics", &mut request.scope)?;
+	request
+		.filters
+		.attributes
+		.extend(request.scope.attributes.clone());
 	crate::telemetry::log_store::analytics_summary(request)
 		.await
 		.map(Json)
