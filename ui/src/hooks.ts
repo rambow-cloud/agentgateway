@@ -384,13 +384,23 @@ export function useMcpClientAuth(endpoint: McpServerEndpoint | undefined) {
 }
 
 export function useBudgetStatus(options?: { enabled?: boolean }) {
-	return useQuery({
-		queryKey: ['budgetStatus'],
+	const runtime = useRuntimeInfo({ watchAccess: true });
+	const access = accessScope(runtime.data);
+	const enabled = runtime.isSuccess && (options?.enabled ?? true);
+	const status = useQuery({
+		queryKey: ['budgetStatus', access],
 		queryFn: getBudgetStatus,
-		enabled: options?.enabled ?? true,
-		refetchInterval: 15_000,
+		enabled,
+		gcTime: access ? 0 : undefined,
+		refetchOnWindowFocus: access ? 'always' : false,
+		refetchInterval: 15000,
 		retry: false
 	});
+	return {
+		isLoading: status.isLoading,
+		error: status.error,
+		data: enabled && status.isSuccess ? status.data : undefined
+	};
 }
 
 export function useConfigDumpMode() {

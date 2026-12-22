@@ -538,7 +538,9 @@ function KeysEditor() {
 					key={keyDrawer}
 					initial={current?.value ?? newVirtualKey()}
 					config={diffConfig.data}
-					databaseConfigured={Boolean(runtime.data?.config?.database)}
+					databaseConfigured={
+						runtime.data?.ui.features?.budgetDatabase ?? Boolean(runtime.data?.config?.database)
+					}
 					modelSuggestions={modelSuggestions}
 					previousId={current?.id}
 					llmOnly={llmOnly}

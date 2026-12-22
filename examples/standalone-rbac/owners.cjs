@@ -54,6 +54,11 @@ async function run() {
 				await page.goto(origin + "/ui/access/api-keys");
 				await button("New key").click();
 				await page.getByLabel("Name", { exact: true }).first().fill("project");
+				await page.getByRole("button", { name: /^Budgets/ }).click();
+				await expect(
+					page.getByText("No budgets configured. Usage is unlimited."),
+				).toBeVisible();
+				await expect(page.getByText("Database required")).toHaveCount(0);
 				await snap("create");
 				await button("Save key").click();
 				await expect(
