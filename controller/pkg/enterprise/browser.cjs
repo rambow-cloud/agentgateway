@@ -83,6 +83,28 @@ async function run() {
 			if (folder === "kubernetes" && label === "Models")
 				await expect(row("internal-mini")).toBeVisible();
 			await snap(folder + "/" + label.toLowerCase());
+			if (label === "Gateways") {
+				await expect(by("link", "Configure")).toHaveCount(
+					folder === "standalone" ? 1 : 0,
+				);
+				const search = field("Search gateways");
+				await search.fill("ingress");
+				await click("Collapse sidebar");
+				await expect(nav).toBeHidden();
+				await expect(by("button", "Expand sidebar")).toBeFocused();
+				await snap(folder + "/collapsed");
+				await page.setViewportSize({ width: 390, height: 844 });
+				await expect(by("button", "Expand sidebar")).toBeHidden();
+				await click("Gateways");
+				await expect(by("link", "Routes")).toBeVisible();
+				await snap(folder + "/mobile-menu");
+				await page.keyboard.press("Escape");
+				await page.setViewportSize({ width: 1360, height: 1000 });
+				await by("button", "Expand sidebar").press("Enter");
+				await expect(nav).toBeVisible();
+				await expect(search).toHaveValue("ingress");
+				await search.clear();
+			}
 			if (label === "Destinations") {
 				await field("Search destinations").fill("chat-provider");
 				await expect(by("cell", "chat")).toBeVisible();

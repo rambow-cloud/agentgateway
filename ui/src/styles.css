@@ -253,7 +253,7 @@ a {
 }
 
 .nav-list .ant-menu-item-group-title {
-	padding: 9px 8px 2px;
+	padding: 14px 12px 5px;
 	font-size: 11px;
 	line-height: normal;
 	font-weight: 700;
@@ -265,8 +265,54 @@ a {
 	background: color-mix(in srgb, var(--primary) 18%, transparent);
 }
 
-.nav-list .ant-menu-item-selected {
+@media (min-width: 981px) {
+	.sidebar-collapsed .sidebar {
+		display: none;
+	}
+
+	.app-shell.sidebar-collapsed .main-area {
+		margin-left: 0;
+	}
+
+	.app-shell .sidebar {
+		border-radius: 0 16px 16px 0;
+		background: linear-gradient(160deg, var(--bg), color-mix(in srgb, #6847fa 5%, var(--bg)));
+	}
+
+	.nav-list .ant-menu-item {
+		height: 38px;
+		border-radius: 24px;
+		color: var(--text);
+	}
+
+	.nav-list .ant-menu-item-selected {
+		background: color-mix(in srgb, #6847fa 20%, transparent);
+		font-weight: 500;
+	}
+
+	.app-shell .content {
+		padding: 8px 20px 24px;
+	}
+}
+
+.section-bar {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 8px 20px;
+}
+
+.section-bar > a {
+	margin-left: auto;
+}
+
+.section-bar > :is(h1, span) {
+	font-size: 14px;
+	line-height: 1.2;
 	font-weight: 500;
+	margin: 0;
+	border-left: 1px solid var(--line-strong);
+	padding-left: 14px;
 }
 
 .sidebar-links {
@@ -6228,6 +6274,24 @@ textarea {
 }
 
 @media (max-width: 980px) {
+	.section-bar {
+		display: none;
+	}
+
+	.section-bar:has(h1) {
+		display: flex;
+		padding: 16px 16px 0;
+	}
+
+	.section-bar .ant-btn {
+		display: none;
+	}
+
+	.section-bar > h1 {
+		padding-left: 0;
+		border: 0;
+	}
+
 	.app-shell .sidebar {
 		position: sticky;
 		top: 0;
@@ -7617,6 +7681,47 @@ textarea {
 
 .client-section[open] > summary::before {
 	transform: rotate(45deg);
+}
+
+.panel.inventory-list {
+	background: transparent;
+	border: 0;
+	padding: 0;
+	box-shadow: none;
+}
+
+.inventory-list .key-toolbar {
+	margin: 0 0 16px;
+}
+
+.inventory-list .ant-input-affix-wrapper {
+	border-radius: 24px;
+	background: transparent;
+}
+
+.panel.inventory-list > .ant-table-wrapper {
+	margin: 0;
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	overflow: hidden;
+}
+
+.inventory-list .ant-table-wrapper .ant-table-thead > tr > th {
+	font-size: 13px;
+	font-weight: 500;
+	text-transform: none;
+	letter-spacing: normal;
+	background: var(--bg);
+}
+
+.inventory-list .ant-table-wrapper .ant-table-tbody > tr > td {
+	padding-block: 14px;
+	background: var(--bg);
+	color: var(--muted);
+}
+
+.inventory-list .ant-tag {
+	border-radius: 20px;
 }
 
 .ant-btn.inventory-name {

@@ -342,13 +342,15 @@ function Resources({
 	}
 
 	return (
-		<Panel>
+		<Panel className={state && 'inventory-list'}>
 			{warning}
 			<div className="key-toolbar" style={warning ? { marginTop: 12 } : undefined}>
-				<Space>
-					<strong>{title}</strong>
-					<Tag>{rows.length}</Tag>
-				</Space>
+				{!state && (
+					<Space>
+						<strong>{title}</strong>
+						<Tag>{rows.length}</Tag>
+					</Space>
+				)}
 				{preview ? (
 					<Link
 						to="/inventory/$collection"
@@ -360,7 +362,7 @@ function Resources({
 					<Space wrap>
 						<Input
 							prefix={<Search size={16} />}
-							placeholder={`Search ${title.toLowerCase()}`}
+							placeholder={`Search ${title.toLowerCase()}...`}
 							aria-label={`Search ${title.toLowerCase()}`}
 							value={search}
 							onChange={e =>
@@ -417,6 +419,8 @@ function Resources({
 						? [
 								{
 									title: 'Status',
+									sorter: (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+										(a.info?.status ?? 'Pending').localeCompare(b.info?.status ?? 'Pending'),
 									render: (_: unknown, r: (typeof rows)[number]) => (
 										<TrafficStatus status={r.info?.status ?? 'Pending'} />
 									)
@@ -498,14 +502,6 @@ export function InventoryPage() {
 	if (!item) return <StatusBanner state="warn" title="Unknown collection" />;
 	return (
 		<div className="page-stack">
-			<PageHeader
-				title={item.label}
-				actions={
-					runtime.data?.ui.configStoreMode !== 'readOnly' && (
-						<Link to={item.configure}>Configure</Link>
-					)
-				}
-			/>
 			<Resources key={item.kind} kind={item.kind} title={item.label} state={state} />
 		</div>
 	);

@@ -311,6 +311,10 @@ test('externally managed baseline cannot be overridden by keyboard shortcuts', a
 test('read-only hybrid replica keeps the database resource view', async ({ page }) => {
 	const gateway = await mockGateway(page, {});
 	gateway.useHybridStore({ configReadOnly: true, fileReadOnly: true });
+	await page.goto('/inventory/gateways');
+	await expect(page.getByText('Read-only mode', { exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Gateways' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Configure' })).toHaveCount(0);
 	await page.goto('/raw-config');
 	await expect(page.getByText('Read-only mode', { exact: true })).toBeVisible();
 	await page.getByRole('tab', { name: 'Database' }).click();

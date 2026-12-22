@@ -1,14 +1,6 @@
-.dimension-page h1 {
-	display: flex;
-	align-items: center;
-	gap: 14px;
-	margin: 0 0 8px;
-	font-size: 14px;
-}
 .dimension-page .page-header h2 {
 	font-size: 16px;
 }
-.dimension-page h1,
 .dimension-page .page-header h2,
 .dimension-section h2,
 .dimension-summary strong {
