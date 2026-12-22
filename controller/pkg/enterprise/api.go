@@ -193,6 +193,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.virtualKeyRequest(ctx, w, r)
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/inventory/route-stats" {
+		a.routeStats(ctx, w, r, allowed)
+		return
+	}
 	if r.URL.Path == "/api/logs/search" || r.URL.Path == "/api/logs/get" {
 		a.traces(ctx, w, r, r.URL.Path == "/api/logs/get")
 		return
