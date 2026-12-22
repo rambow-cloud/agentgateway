@@ -1,0 +1,299 @@
+# Generated from enterprise-agentgateway-crds v2026.12.2. Verify against deploy/enterprise/contracts/lock.json.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.0
+  labels:
+    app: gloo
+    app.kubernetes.io/name: enterpriseagentgatewaybudget
+  name: enterpriseagentgatewaybudgets.enterpriseagentgateway.solo.io
+spec:
+  group: enterpriseagentgateway.solo.io
+  names:
+    categories:
+    - enterpriseagentgateway
+    - eagw
+    kind: EnterpriseAgentgatewayBudget
+    listKind: EnterpriseAgentgatewayBudgetList
+    plural: enterpriseagentgatewaybudgets
+    shortNames:
+    - eagbud
+    singular: enterpriseagentgatewaybudget
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - description: Solo Enterprise for agentgateway budget acceptance status
+      jsonPath: .status.conditions[?(@.type=='Accepted')].status
+      name: Accepted
+      type: string
+    - description: Solo Enterprise for agentgateway budget enforcement status
+      jsonPath: .status.conditions[?(@.type=='Enforced')].status
+      name: Enforced
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              budgets:
+                items:
+                  properties:
+                    limit:
+                      properties:
+                        amount:
+                          format: int64
+                          minimum: 1
+                          type: integer
+                        unit:
+                          enum:
+                          - Tokens
+                          - USD
+                          type: string
+                      required:
+                      - amount
+                      - unit
+                      type: object
+                      x-kubernetes-validations:
+                      - message: USD budget amount must be at most 18446744073709 whole dollars
+                        rule: self.unit != 'USD' || self.amount <= 18446744073709
+                      - message: token budget amount must be at most 4294967295 tokens
+                        rule: self.unit != 'Tokens' || self.amount <= 4294967295
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: budget entry name must start with a letter or digit and contain only letters, digits,
+                          and hyphens
+                        rule: self.matches('^[a-zA-Z0-9][a-zA-Z0-9-]*$')
+                    notifications:
+                      items:
+                        properties:
+                          channels:
+                            items:
+                              properties:
+                                body:
+                                  maxLength: 16384
+                                  minLength: 1
+                                  type: string
+                                headers:
+                                  items:
+                                    properties:
+                                      name:
+                                        maxLength: 256
+                                        minLength: 1
+                                        pattern: ^:?[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
+                                        type: string
+                                        x-kubernetes-validations:
+                                        - message: pseudo-headers must be one of :authority, :method, :path, :scheme,
+                                            or :status
+                                          rule: '!self.startsWith('':'') || self in ['':authority'', '':method'',
+                                            '':path'', '':scheme'', '':status'']'
+                                      value:
+                                        maxLength: 16384
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - name
+                                    - value
+                                    type: object
+                                  maxItems: 20
+                                  type: array
+                                  x-kubernetes-list-map-keys:
+                                  - name
+                                  x-kubernetes-list-type: map
+                                  x-kubernetes-validations:
+                                  - message: the only supported pseudo-headers are :path and :method
+                                    rule: self.all(h, !h.name.startsWith(':') || h.name == ':path' || h.name ==
+                                      ':method')
+                                secretRef:
+                                  properties:
+                                    group:
+                                      type: string
+                                    key:
+                                      maxLength: 253
+                                      minLength: 1
+                                      type: string
+                                    kind:
+                                      type: string
+                                    name:
+                                      maxLength: 253
+                                      minLength: 1
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                  x-kubernetes-validations:
+                                  - message: custom credential refs must set both group and kind
+                                    rule: '(!has(self.group) || size(self.group) == 0) ? (!has(self.kind) || size(self.kind)
+                                      == 0 || self.kind == ''Secret'') : (has(self.kind) && size(self.kind) > 0)'
+                                type:
+                                  enum:
+                                  - Slack
+                                  - Webhook
+                                  type: string
+                                url:
+                                  maxLength: 2048
+                                  minLength: 1
+                                  pattern: ^https?://
+                                  type: string
+                              required:
+                              - type
+                              - url
+                              type: object
+                              x-kubernetes-validations:
+                              - message: secretRef.key is required when secretRef is set
+                                rule: '!has(self.secretRef) || has(self.secretRef.key)'
+                            maxItems: 10
+                            minItems: 1
+                            type: array
+                          thresholdPercent:
+                            format: int32
+                            maximum: 100
+                            minimum: 1
+                            type: integer
+                        required:
+                        - channels
+                        type: object
+                      maxItems: 10
+                      type: array
+                    onBudgetExceeded:
+                      enum:
+                      - Audit
+                      - Block
+                      - Degrade
+                      type: string
+                    onUnresolvedSubject:
+                      enum:
+                      - Allow
+                      - Block
+                      type: string
+                    subject:
+                      additionalProperties:
+                        maxLength: 256
+                        type: string
+                      maxProperties: 16
+                      type: object
+                      x-kubernetes-validations:
+                      - message: subject dimension keys must not contain '|', '^', '`' or equal '<missing>'
+                        rule: self.all(k, !k.contains('|') && !k.contains('^') && !k.contains('`') && k != '<missing>')
+                      - message: subject dimension values must not contain '|', '^', '`' or equal '<missing>'
+                        rule: self.all(k, !self[k].contains('|') && !self[k].contains('^') && !self[k].contains('`')
+                          && self[k] != '<missing>')
+                    window:
+                      properties:
+                        alignment:
+                          enum:
+                          - Calendar
+                          - Fixed
+                          type: string
+                        timeZone:
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^(UTC|[A-Za-z_]+/[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)?)$
+                          type: string
+                        unit:
+                          enum:
+                          - Day
+                          - Month
+                          - Week
+                          - Year
+                          type: string
+                      required:
+                      - unit
+                      type: object
+                      x-kubernetes-validations:
+                      - message: timeZone may only be set when alignment is Calendar
+                        rule: '!has(self.timeZone) || (has(self.alignment) && self.alignment == ''Calendar'')'
+                      - message: alignment Calendar is only supported with unit Month or Year
+                        rule: '!has(self.alignment) || self.alignment != ''Calendar'' || self.unit == ''Month''
+                          || self.unit == ''Year'''
+                  required:
+                  - limit
+                  - name
+                  - onBudgetExceeded
+                  - window
+                  type: object
+                  x-kubernetes-validations:
+                  - message: Degrade cannot match model or provider before routing; use requestedModel to match
+                      the requested model
+                    rule: self.onBudgetExceeded != 'Degrade' || !has(self.subject) || (!('model' in self.subject)
+                      && !('provider' in self.subject))
+                maxItems: 64
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            required:
+            - budgets
+            type: object
+            x-kubernetes-validations:
+            - message: budget entry names must be unique within one EnterpriseAgentgatewayBudget
+              rule: self.budgets.all(b1, self.budgets.exists_one(b2, b1.name == b2.name))
+            - message: budget entries must not have duplicate (subject, unit, window) combinations
+              rule: 'self.budgets.all(b1, self.budgets.filter(b2, b2.limit.unit == b1.limit.unit && b2.window.unit
+                == b1.window.unit && (has(b1.window.alignment) ? b1.window.alignment : ''Fixed'') == (has(b2.window.alignment)
+                ? b2.window.alignment : ''Fixed'') && (has(b1.subject) ? b1.subject : {}) == (has(b2.subject) ?
+                b2.subject : {})).size() == 1)'
+          status:
+            properties:
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

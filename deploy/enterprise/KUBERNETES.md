@@ -276,3 +276,21 @@ kubectl -n "$NS" get cm ingress -o go-template='{{index .data "config.yaml"}}' |
 使用本仓库构建的控制器和代理。列表会整段替换，因此示例保留 virtualKey。控制器将表达式合入每个托管网关的 config.yaml。网关参数 `spec.rawConfig.config.standardAttributes.user: jwt.email` 仅覆盖 user。单独修改系统维度不改变 Pod 模板校验和，等待 kubelet 刷新挂载文件，代理会重新解析。同一 ConfigMap 更新时，语法错误会记录诊断并保留进程内上次有效的维度。冷启动或删除重建时，若存在维度配置但从未读取到有效版本，会暂停下发并报告 DeploymentFailed，修复后恢复。检查网关配置并验证实际流量后再启用依赖新字段的策略。分离安装时 Helm 不负责删除单独应用的清单。
 
 Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costCenter: jwt.costCenter`，详见[官方标准属性](https://docs.solo.io/agentgateway/standalone/latest/documentation/configuration/security/authorization/role-based/about/)。它有自己的默认身份解析顺序。
+
+## 安装多条目预算 CRD
+
+新安装的企业 Chart 同时携带 [Solo v2026.12.2 多条目预算](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/) 与现有单额度资源。两者使用不同 API 组。始终用完整资源名，避免 kubectl 选择错误的同名 Kind。Helm 升级不会更新 crds 目录中的对象。在现有集群先核对版本和所有者，不要覆盖其他控制器管理的 CRD。
+
+```bash
+budget=enterpriseagentgatewaybudgets.enterpriseagentgateway.solo.io
+kubectl get crd "$budget"
+# 仅在返回 NotFound 时安装
+kubectl create -f controller/install/helm/agentgateway-enterprise/crds/enterpriseagentgateway.solo.io_enterpriseagentgatewaybudgets.yaml
+kubectl wait --for=condition=Established crd/"$budget" --timeout=60s
+# 指定一个已有的测试命名空间进行校验
+sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contracts/samples/budget.yaml |
+  kubectl apply --server-side --dry-run=server --validate=strict -f -
+kubectl get "$budget" -n "$NS" -o yaml
+```
+
+[契约测试](contracts/README.md)逐字段核对安装对象与上游 Chart，在临时 API Server 创建、修改预算并重启回读。此步骤只提供存储和校验。已有的 enterprise.agentgateway.dev 执行链不会读取这个组。请保留旧预算，在验证策略挂载、扣费与超额行为后再迁移。
