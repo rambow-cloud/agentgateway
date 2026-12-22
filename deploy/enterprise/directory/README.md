@@ -37,7 +37,7 @@ psql -X -v ON_ERROR_STOP=1 -f down.sql
 psql -X -v ON_ERROR_STOP=1 -c "SELECT uid, revision, deleted_at FROM agw_config_resources WHERE kind='rbac.directory' AND id='default'"
 ```
 
-回滚会移除同步触发器、函数和当前关系表，保留源记录及历史表。再次执行 up.sql 会按最新源记录恢复。停用期间的中间版本不会补录。用 `./test.sh` 在无外部网络的临时 PostgreSQL 17 容器中重放旧结构、失败回滚、更新和删除，不使用当前连接。
+回滚会移除同步触发器、函数和当前关系表，保留源记录、IdP 资料及历史表。再次执行 up.sql 会按最新源记录恢复。停用期间的中间版本不会补录。用 `./test.sh` 在无外部网络的临时 PostgreSQL 17 容器中重放旧结构、失败回滚、更新和删除，不使用当前连接。
 
 ## 让两种部署读取同一目录
 
@@ -71,3 +71,29 @@ ui:
 cargo test --locked -p agentgateway --lib -- scoped_directory_page
 go test ./controller/pkg/enterprise -run TestScopedDirectory
 ```
+
+## 历史账号与 IdP 资料核对
+
+这是项目扩展。身份键是受信任的 `issuer` 和不可变的 `subject`，后者必须等于现有用户 ID。不同发行方使用独立配置库或 schema。登录名、邮箱和目录显示名均不能决定身份。仅用于已经存在的账号。如果旧系统只保存了邮箱，先在 IdP 核对原始 subject，不允许根据同名资料自动合并。此流程不迁移 ID，不会赋予新账号历史成员资格。
+
+执行上面的升级后，由受信的独立资料管理员从 IdP 获取稳定标识。这里的 externalId 是该发行方范围内唯一且不可重新分配的人员标识，与组织级 SCIM externalId 的作用域不同。只授予资料管理员 `GRANT EXECUTE ON FUNCTION agw_directory_profile(text,jsonb,jsonb) TO profile_operator`，不要将该权限授给 UI 或只读目录账号。要求数据库 schema 仅受信任的迁移账号可写。
+
+在独立的 `psql -X -v ON_ERROR_STOP=1` 会话中预览。以下为测试样例，实际运行应使用受保护的参数传入，避免把个人资料写入历史命令和日志。
+
+```sql
+\set profile '{"issuer":"https://idp.example","subject":"u","externalId":"123","userName":"alice","email":"a@example.com"}'
+SELECT agw_directory_profile(current_schema(), :'profile'::jsonb) AS preview \gset
+SELECT jsonb_pretty(:'preview'::jsonb);
+```
+
+对照目录实例、版本、停用标志、原资料和新资料。邮箱可选，省略会清除已有邮箱。重建目录后，若显示 `rebindFrom`，需另外核实旧目录实例和该身份的连续性。旧确认失效，原 externalId 不可更换，旧邮箱不会自动沿用。保持自动提交，人工核对无误后在同一会话单独确认。
+
+```sql
+SELECT agw_directory_profile(current_schema(), :'profile'::jsonb, :'preview'::jsonb);
+\unset preview
+\unset profile
+```
+
+- 预览不写入资料。确认会重新核对输入和目录版本，任一变化必须重新预览。一次只更新一个用户。外部标识不符时中止并人工排查，不通过重命名或解除停用来解决冲突。
+- 资料表记录最后确认的数据库会话用户、时间、版本和关联的源目录版本。更新资料不会修改配置源、登录、角色、账本或密钥归属。它也不会将目录显示名改成 IdP 登录名。
+- 回滚时撤下函数，保留资料和历史供审计。按个人信息保留策略限制表及备份的访问。新目录不会按旧目录的资料重新授予访问权。

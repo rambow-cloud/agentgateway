@@ -8,6 +8,7 @@ DECLARE
     page jsonb;
 BEGIN
     ASSERT NOT has_table_privilege('agw_directory_history','SELECT');
+    ASSERT NOT has_function_privilege('agw_directory_profile(text,jsonb,jsonb)','EXECUTE');
     ASSERT agw_directory_page(current_schema(),'wrong','u','members','','','',25,0) IS NULL;
     ASSERT agw_directory_page(current_schema(),'https://idp.example','v','members','','','',25,0) IS NULL;
     ASSERT agw_directory_page('second','https://idp.example','u','members','','','',25,0) IS NULL;
