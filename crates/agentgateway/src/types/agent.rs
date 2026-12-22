@@ -848,6 +848,9 @@ pub type ListenerKey = Strng;
 
 #[apply(schema_ser_schema!)]
 pub struct Route {
+	/// Controller-provided HTTPRoute identity, outside the user configuration.
+	#[serde(skip)]
+	pub resource_uid: Option<Strng>,
 	// Internal name
 	pub key: RouteKey,
 	/// Service this route targets (set when parentRef is a Service).
@@ -3743,6 +3746,7 @@ mod tests {
 			hostnames: hostnames.into_iter().map(strng::new).collect(),
 			matches,
 			backends: vec![],
+			resource_uid: None,
 			llm_router: None,
 			inline_policies: vec![],
 		}

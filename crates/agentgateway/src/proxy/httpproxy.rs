@@ -301,7 +301,14 @@ async fn apply_request_policies(
 		&& l.meter.is_none()
 	{
 		if let Some(meter) = &c.inputs.cfg.metering {
-			l.meter = Some(Box::pin(meter.begin_ai(req.extensions(), l.route_name.as_ref())).await?);
+			l.meter = Some(
+				Box::pin(meter.begin_ai(
+					req.extensions(),
+					l.route_name.as_ref(),
+					l.route_uid.as_deref(),
+				))
+				.await?,
+			);
 		} else if c.inputs.cfg.xds.address.is_some()
 			&& req
 				.extensions()
@@ -1061,6 +1068,7 @@ impl HTTPProxy {
 			.clone();
 		let path_match = selected_route_chain.path_match.clone();
 		log.route_name = Some(selected_route.name.clone());
+		log.route_uid = selected_route.resource_uid.clone();
 		// Record the matched path for tracing/logging span names
 		log.path_match = Some(match &path_match {
 			PathMatch::Exact(p) => p.clone(),
@@ -5958,6 +5966,7 @@ mod route_chain_tests {
 				target,
 				inline_policies: Vec::new(),
 			}],
+			resource_uid: None,
 			llm_router: None,
 			inline_policies: Vec::new(),
 		}
@@ -5982,6 +5991,7 @@ mod route_chain_tests {
 				query: Vec::new(),
 			}],
 			backends: Vec::new(),
+			resource_uid: None,
 			llm_router: None,
 			inline_policies: Vec::new(),
 		}

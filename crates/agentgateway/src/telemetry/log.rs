@@ -1254,6 +1254,7 @@ impl RequestLog {
 			endpoint: None,
 			bind_name: None,
 			listener_name: None,
+			route_uid: None,
 			route_name: None,
 			backend_info: None,
 			backend_protocol: None,
@@ -1519,6 +1520,7 @@ pub struct RequestLog {
 	pub bind_name: Option<BindKey>,
 	pub listener_name: Option<ListenerName>,
 	pub route_name: Option<RouteName>,
+	pub(crate) route_uid: Option<Strng>,
 	pub backend_info: Option<BackendInfo>,
 	pub backend_protocol: Option<cel::BackendProtocol>,
 

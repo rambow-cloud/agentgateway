@@ -4260,6 +4260,7 @@ mod connect_authority_mutation {
 				method: None,
 				query: vec![],
 			}],
+			resource_uid: None,
 			llm_router: None,
 			inline_policies: Default::default(),
 			backends: vec![RouteBackendReference {

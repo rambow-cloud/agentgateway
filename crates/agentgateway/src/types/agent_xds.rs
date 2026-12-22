@@ -1827,6 +1827,7 @@ impl Route {
 				.iter()
 				.map(|backend| route_backend_reference_from_proto(backend, diagnostics))
 				.collect::<Result<Vec<_>, _>>()?,
+			resource_uid: (!s.resource_uid.is_empty()).then(|| strng::new(&s.resource_uid)),
 			llm_router: None,
 			inline_policies: s
 				.traffic_policies
