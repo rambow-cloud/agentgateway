@@ -10,7 +10,11 @@
     "EnterpriseAgentgatewayBudget": "7d2afbc2d4a9871fc8e8cae7544813b0cacc667b838bd8c7839966cda1bfd85c",
     "EnterpriseAgentgatewayPolicy": "7ecb54f0664614d3640128651972a971b90ea8b56dabe093af78f64df8756cdb",
     "EnterpriseAgentgatewayRoleBinding": "6b6293bc2c517f02493e3bf42d833e7dd583e572f2b2822c2600f17e9c53c13b",
-    "EnterpriseAgentgatewayRBACPolicy": "de21cfad553977ed397acebae8be147290cac498484d169a46b1afb3194c4f34"
+    "EnterpriseAgentgatewayRBACPolicy": "de21cfad553977ed397acebae8be147290cac498484d169a46b1afb3194c4f34",
+    "AgentgatewayBackend": "7144d5d7d12b0ea351060e9e55fcefae9f977c20b007c0f3c0e17ba6fc2af02c",
+    "AgentgatewayModel": "0fdd90aecb7651a7600b221ea1ae4a576d66a456a90c039d3e03c81db5a870e4",
+    "EnterpriseAgentgatewayBackend": "c2cf1336e659fcbe96d4e37c22bd80e404faa1631ffdea042b229d008d1c8f82",
+    "EnterpriseAgentgatewayModel": "f68fecf2e4887708e438d772a2a26d9dfef2eff80b382caddf42692d76faf3f6"
   },
   "render": {
     "kubernetes": "b6e09334b4930bd0a6b4db7a83753bb82d43ea16809f2ee441cd61372e1b38db",

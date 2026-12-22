@@ -10,7 +10,7 @@ python3 -m unittest discover -s deploy/enterprise/contracts
 go test -v -count=1 ./deploy/enterprise/contracts
 ```
 
-如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或四种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
+如已有 envtest 的 kube-apiserver 和 etcd，可直接使用其目录作为 KUBEBUILDER_ASSETS。测试强制使用新建的临时集群。脚本首次拉取 3 个官方包和 config.json，后续可离线复用缓存。包、schema、渲染结果或八种完整 CRD spec 的摘要发生变化都会失败。latest 变更时请用已核验的缓存复现，并单独评审升级。使用新的输出目录，保留先前的基准。
 
 - 原始 values.yaml 按 Chart 路径保存，包含 UI 子 Chart。仅渲染测试文件里的占位值，无真实凭据。主 Chart 两种场景都引用外部授权 Secret，未启动商业版或安装控制器。
 - kubernetes 和 standalone 保存默认清单。kubernetes-oidc 使用[双客户端](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/generic-oidc/)及 [Postgres 预算配置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/setup/)并开启成本管理。standalone-oidc 挂载[独立 UI 配置](https://docs.solo.io/agentgateway/standalone/latest/documentation/setup/ui/secure-ui/)。JSON 保留挂载、环境变量和配置内容，Secret 的 data、stringData 仅保留键。禁止将生产输入放进样例。
@@ -18,7 +18,7 @@ go test -v -count=1 ./deploy/enterprise/contracts
 
 默认运行只验证上游基线。对照本地候选时，在生成新目录的命令后追加以下参数，首个差异路径会显示在错误消息中。
 
-- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。四种资源必须齐全且唯一，旧的 enterprise.agentgateway.dev 组会失败。
+- `--compare candidate-crds.yaml` 输入渲染出的多文档 CRD 文件。八种资源必须齐全且唯一，旧的 enterprise.agentgateway.dev 组会失败。
 - `--render kubernetes-oidc candidate.yaml` 输入等价的完整 Helm 清单。使用相同 release enterprise-agentgateway、Namespace agentgateway-system 与样例覆盖，顺序也参与对照。Secret 值不参与比较。
 
 验证器不写入现有集群，不会迁移或接管已安装的资源。删除本次创建的本地基准目录即可清理。
@@ -51,3 +51,5 @@ exit "$rc"
 退出码 2 表示输入或契约异常，1 表示需要人工处理，0 仅表示快照没有旧资源。当前四类旧 spec 均存在不等价字段。报告中的引用按 kind、namespace、name 排列，Cluster 目标的 namespace 为空。每条来源记录标识、所有者、管理标签、对象指纹及目标定位，不输出原始 spec。RoleBinding 同名汇聚、已有目标、缺失引用均标为冲突。虚拟密钥摘要不能还原原始凭据，必须另行签发。旧授权依赖集群权限，禁止直接放宽为 manage。
 
 保留原控制器版本、values、源快照和账本备份。按报告顺序先与资源所有者解决命名与权限，再在隔离环境验证新凭据、角色、预算及策略引用。验证前不切流、不接管已有对象、不删除旧 CRD。若切换后发现异常，停止新写入，核对增量用量和密钥撤销记录，再将入口切回原控制器。不要用旧快照覆盖已经发生变化的账本或恢复已撤销凭据。
+
+对照清单现在也涵盖原生与企业组的 Backend、Model。四种原管理资源的迁移边界保持不变。清单读取无需安装额外控制器，请勿将对照包整体写入已有集群。

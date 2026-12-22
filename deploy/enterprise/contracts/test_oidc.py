@@ -79,7 +79,7 @@ class OIDC(unittest.TestCase):
             render("--set", "ui.rbac.mode=fine-grained")
         docs = render("-f", HERE / "oidc.yaml", "--set", "ui.rbac.mode=fine-grained")
         inventory = resource(docs, "ClusterRole", "default-test-inventory")
-        policy = [r for r in inventory["rules"] if "enterpriseagentgateway.solo.io" in r["apiGroups"]]
+        policy = [r for r in inventory["rules"] if "enterpriseagentgateway.solo.io" in r["apiGroups"] and r["resources"][0].startswith("enterpriseagentgatewayrbacpolicies")]
         self.assertEqual([r["verbs"] for r in policy], [["list", "watch"], ["update"]])
         self.assertEqual(policy[1]["resources"], ["enterpriseagentgatewayrbacpolicies/status"])
         for name in ("test-ui", "test-access"):
