@@ -518,15 +518,18 @@ ui:
         write("applySync", organization="a", batch=11)
         bind("sync-one", "developer")
         temporary = write("issueKey", user="sync-one", scope=scope("sync-one"), name="sync")
-        assert w.models(temporary["key"]) == ["team/fast"]
+        eventually(lambda: r.generation() == w.generation())
+        assert w.models(temporary["key"]) == r.models(temporary["key"]) == ["team/fast"]
         stage(page(12, 0, 2, "sync-two"))
         stage(dict(page(12, 1, 2, "sync-three"), complete=False), 422)
         write("applySync", organization="a", batch=12, status=422)
         people = request(port, scim+"Users", **service)["Resources"]
         assert {u["userName"] for u in people if u["active"]} == {"sync-one", "sync-two", "sync-three"}
         stage(page(12, 1, 2, "sync-three"))
-        write("applySync", organization="a", batch=12)
+        applied = write("applySync", organization="a", batch=12)
+        eventually(lambda: r.generation() == applied["generation"])
         w.models(temporary["key"], 401)
+        r.models(temporary["key"], 401)
         events = request(
             port, "/api/audit?resource=directorySync&organization=a", **auth("auditor")
         )["events"]
