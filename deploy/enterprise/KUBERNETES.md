@@ -318,7 +318,8 @@ OIDC 安装还需开启 `ui.features.costManagementWrites`。通过 UI 服务写
 ```bash
 kubectl create -f controller/install/helm/agentgateway-enterprise/crds/enterpriseagentgateway.solo.io_enterpriseagentgatewaypolicies.yaml
 kubectl wait --for=condition=Established crd/enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io --timeout=60s
-kubectl apply --server-side --dry-run=server --validate=strict -f deploy/enterprise/contracts/samples/policy.yaml
+sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contracts/samples/policy.yaml |
+  kubectl apply --server-side --dry-run=server --validate=strict -f -
 ```
 
 [原生示例](contracts/samples/policy.yaml)在 HTTPRoute 上显式设置空对象 `spec.traffic.entBudgetEnforcement: {}`。省略该字段表示没有配置预算执行。targetRefs 与 targetSelectors 必须二选一。默认发现策略所在命名空间的预算，Selector 只包含匹配项，All 覆盖所有命名空间。参见[跨命名空间发现](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)。成功保存仅证明 API Server 接受了策略。请勿据此认定网关已执行扣费。
