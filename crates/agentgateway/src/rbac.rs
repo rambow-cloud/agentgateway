@@ -179,8 +179,20 @@ pub(crate) struct Provisioned {
 	pub organization: String,
 	pub id: String,
 	pub external_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub emails: Vec<ScimEmail>,
 	// A group uses its server-assigned ID directly. Users have a separate OIDC subject.
 	pub subject: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScimEmail {
+	pub value: String,
+	#[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+	pub kind: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub primary: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
