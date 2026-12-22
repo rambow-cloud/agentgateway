@@ -654,6 +654,22 @@ function PlaygroundContent({
 		}
 	}
 
+	const credential = (
+		<Input
+			value={apiKey}
+			className="masked-secret-input"
+			autoComplete="off"
+			autoCorrect="off"
+			autoCapitalize="none"
+			data-1p-ignore="true"
+			data-lpignore="true"
+			data-form-type="other"
+			name="agw-playground-raw-api-key"
+			spellCheck={false}
+			onChange={event => setApiKey(event.target.value)}
+			placeholder="Optional Bearer token"
+		/>
+	);
 	const routeBar = route && (
 		<div className="key-toolbar">
 			<Space>
@@ -686,14 +702,7 @@ function PlaygroundContent({
 				{routeBar}
 				<Panel>
 					<h3>Connection Settings</h3>
-					<Field label="Bearer Token">
-						<Input.Password
-							autoComplete="off"
-							placeholder="Optional Bearer token"
-							value={apiKey}
-							onChange={e => setApiKey(e.target.value)}
-						/>
-					</Field>
+					<Field label="Bearer Token">{credential}</Field>
 					<p>
 						Connect checks route access. The gateway verifies your inference token when you send a
 						request.
@@ -928,22 +937,7 @@ function PlaygroundContent({
 									/>
 								</FieldGroup>
 								{!usingSession && !usingSaved ? (
-									<Field label="Raw API key">
-										<Input
-											value={apiKey}
-											className="masked-secret-input"
-											autoComplete="off"
-											autoCorrect="off"
-											autoCapitalize="none"
-											data-1p-ignore="true"
-											data-lpignore="true"
-											data-form-type="other"
-											name="agw-playground-raw-api-key"
-											spellCheck={false}
-											onChange={event => setApiKey(event.target.value)}
-											placeholder="Optional Bearer token"
-										/>
-									</Field>
+									<Field label="Raw API key">{credential}</Field>
 								) : (
 									<div aria-hidden="true" />
 								)}
