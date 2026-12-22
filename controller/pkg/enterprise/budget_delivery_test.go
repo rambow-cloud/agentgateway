@@ -7,6 +7,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"istio.io/istio/pkg/kube/krt"
 	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -100,6 +101,23 @@ func TestBudgetDelivery(t *testing.T) {
 	after := wait(0, false)
 	label("true")
 	wait(1, false)
+	// Delete and recreate the same key. A late delete or write against the
+	// original UID/resourceVersion must not withdraw the replacement.
+	old := b.DeepCopy()
+	uid := old.GetUID()
+	remove := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}
+	check(t, resources.Delete(ctx, b.GetName(), remove))
+	wait(0, false)
+	b.SetUID("")
+	b.SetResourceVersion("")
+	objects(b.Object["spec"].(fields), "budgets")[0]["limit"].(fields)["amount"] = int64(200)
+	b, err = resources.Create(ctx, b, metav1.CreateOptions{})
+	check(t, err)
+	require.NotEqual(t, uid, b.GetUID())
+	require.True(t, apierrors.IsConflict(resources.Delete(ctx, b.GetName(), remove)))
+	_, err = resources.Update(ctx, old, metav1.UpdateOptions{})
+	require.True(t, apierrors.IsConflict(err))
+	require.Equal(t, int64(200), wait(1, false).GetTraffic().GetBudgetEnforcement().Entries[0].Amount)
 	// One unresolved definition excludes every entry of this budget.
 	invalid := objects(b.Object["spec"].(fields), "budgets")[0]
 	b.Object["spec"].(fields)["budgets"] = []any{invalid, fields{"name": "other", "subject": fields{"dept": "sales"}, "limit": fields{"unit": "Tokens", "amount": int64(100)}, "window": fields{"unit": "Day"}, "onBudgetExceeded": "Audit"}}
