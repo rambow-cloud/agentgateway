@@ -36,7 +36,7 @@ class RLS(unittest.TestCase):
         self.assertNotIn("AGW_RLS_PORT", auto)
         local = next(d for d in docs if d["kind"] == "Role" and d["metadata"]["name"].endswith("-local"))
         self.assertEqual(next(r["verbs"] for r in local["rules"] if r["resources"] == ["networkpolicies"]),
-                         ["get", "create", "patch", "delete"])
+                         ["get", "create", "update", "delete"])
         config = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-budget-extensions"))
         self.assertEqual(set(config["data"]), {"cache.yaml", "limiter.yaml"})
         manual = render(CHART, *apis, *LOCAL)

@@ -18,7 +18,7 @@ import (
 	"github.com/agentgateway/agentgateway/controller/pkg/budgets/extensions"
 )
 
-func extensionTemplates(t *testing.T) *extensions.Templates {
+func extensionTemplates(t *testing.T, extra ...string) *extensions.Templates {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("requires helm")
@@ -27,6 +27,7 @@ func extensionTemplates(t *testing.T) *extensions.Templates {
 	for _, kind := range []string{"Parameters", "Policy", "Budget"} {
 		args = append(args, "--api-versions", "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway"+kind)
 	}
+	args = append(args, extra...)
 	out, err := exec.CommandContext(t.Context(), "helm", args...).CombinedOutput()
 	require.NoError(t, err, string(out))
 	var cm core.ConfigMap
@@ -82,6 +83,21 @@ func TestExtensionController(t *testing.T) {
 	sync()
 	require.Greater(t, get("Deployment", "rate-limiter").GetGeneration(), limiter.GetGeneration())
 	require.Equal(t, cache.GetGeneration(), get("Deployment", "ext-cache").GetGeneration())
+	defaults := c.Templates
+	c.Templates = extensionTemplates(t, "--set", "extCache.service.port=6380,rateLimiter.ports.grpc=8099")
+	before := get("Service", "ext-cache")
+	sync()
+	after := get("Service", "ext-cache")
+	require.Equal(t, before.GetUID(), after.GetUID())
+	require.Equal(t, value(before.Object, "spec", "clusterIP"), value(after.Object, "spec", "clusterIP"))
+	ports := objects(after.Object["spec"].(fields), "ports")
+	require.Len(t, ports, 1)
+	require.Equal(t, int64(6380), ports[0]["port"])
+	ports = objects(get("Service", "rate-limiter").Object["spec"].(fields), "ports")
+	require.Len(t, ports, 2)
+	require.Equal(t, int64(8099), ports[0]["port"])
+	c.Templates = defaults
+	sync()
 	external := params.DeepCopy()
 	require.NoError(t, unstructured.SetNestedMap(external.Object, fields{"redis": fields{"url": "redis.example:6379"}, "auth": fields{"secretName": "login", "usernameKey": "username"}}, "spec", "sharedExtensions", "extCache"))
 	require.ErrorContains(t, c.reconcileClass(ctx, class, external), "Redis credential unavailable")

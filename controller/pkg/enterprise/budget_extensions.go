@@ -157,19 +157,21 @@ func (c ExtensionController) reconcileClass(ctx context.Context, class, params *
 			_, err = cli.Create(ctx, obj, metav1.CreateOptions{FieldManager: extensionManager})
 		case err == nil && !extensionOwned(existing, class):
 			return fmt.Errorf("extension %s %s is not managed by this class", obj.GetKind(), name)
-		case err == nil && obj.GetKind() == "Deployment":
-			// Replace the owned Pod template atomically with the Redis endpoint.
-			// Apply can preserve old env entries owned by an earlier Create.
-			// Keep the fetched UID, resourceVersion and admission metadata.
-			existing.Object["spec"] = raw["spec"]
+		case err == nil:
+			// Apply can preserve old env entries and ports owned by an earlier
+			// Create. Replace them with the fetched UID and resourceVersion.
+			if obj.GetKind() == "Service" {
+				// Preserve the IP allocation and other API-assigned fields.
+				spec := existing.Object["spec"].(fields)
+				desired := raw["spec"].(fields)
+				spec["ports"], spec["selector"] = desired["ports"], desired["selector"]
+			} else {
+				existing.Object["spec"] = raw["spec"]
+			}
 			labels := existing.GetLabels()
 			labels["app"] = obj.GetLabels()["app"]
 			existing.SetLabels(labels)
 			_, err = cli.Update(ctx, existing, metav1.UpdateOptions{FieldManager: extensionManager})
-		case err == nil:
-			obj.SetResourceVersion(existing.GetResourceVersion())
-			obj.SetUID(existing.GetUID())
-			_, err = cli.Apply(ctx, name, obj, metav1.ApplyOptions{FieldManager: extensionManager, Force: true})
 		}
 		if err != nil {
 			return fmt.Errorf("cannot reconcile %s %s", obj.GetKind(), name)
