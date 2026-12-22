@@ -42,17 +42,8 @@ func (o BudgetStatusController) syncBudgets(ctx context.Context, resources []*ob
 		refs := selected[identityOf(b)]
 		accepted, enforced := budgetConditions(b, len(refs) > 0, missing, keys)
 		if o.RLS && len(refs) > 0 {
-			valid := enforced.Status == metav1.ConditionTrue
-			rlsCondition(b, &enforced)
-			if valid && o.limits != nil {
-				if spec := rateLimitSpec(b, expressions); spec != nil {
-					config, err := o.applyRateLimit(ctx, b, spec)
-					if err != nil {
-						failures = append(failures, err)
-					} else if enforced.Reason == "RateLimitConfigNotApplied" {
-						rateLimitState(config, &enforced)
-					}
-				}
+			if err := o.syncRateLimit(ctx, b, expressions, &enforced); err != nil {
+				failures = append(failures, err)
 			}
 		}
 		if enforced.Status == metav1.ConditionFalse {

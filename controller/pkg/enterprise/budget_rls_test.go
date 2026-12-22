@@ -2,11 +2,13 @@ package enterprise
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -23,6 +25,14 @@ func TestRateLimitNames(t *testing.T) {
 	}
 	b.SetName(strings.Repeat("x", 42) + "-end")
 	require.Empty(t, validation.IsDNS1123Subdomain(rateLimitName(b)))
+}
+
+func TestRateLimitFailure(t *testing.T) {
+	err := apierrors.NewForbidden(rateLimitConfigs.GroupResource(), "entry", errors.New("credential"))
+	message := rateLimitFailure(err)
+	require.Contains(t, message, "Forbidden (HTTP 403)")
+	require.NotContains(t, message, "credential")
+	require.Contains(t, rateLimitFailure(errRateLimitOwner), "different owner")
 }
 
 func TestRateLimitWatch(t *testing.T) {
@@ -98,15 +108,34 @@ func TestRateLimitWatch(t *testing.T) {
 	wait("RateLimitConfigPending")
 	set(c.GetGeneration(), "ACCEPTED")
 	wait("EnforcementUnavailable")
+	change := func(window fields) {
+		current, e := budgets.Get(ctx, b.GetName(), metav1.GetOptions{})
+		check(t, e)
+		for _, item := range objects(current.Object["spec"].(fields), "budgets") {
+			item["window"] = window
+		}
+		_, e = budgets.Update(ctx, current, metav1.UpdateOptions{})
+		check(t, e)
+	}
+	change(fields{"unit": "Month", "alignment": "Calendar"})
+	wait("EnforcementUnavailable")
+	require.Empty(t, get().Object["spec"].(fields)["raw"])
+	change(fields{"unit": "Day"})
+	wait("RateLimitConfigPending")
+	c = get()
+	require.Len(t, objects(c.Object["spec"].(fields)["raw"].(fields), "descriptors"), 2)
 	cancel()
 	check(t, <-done)
 	// A new budget with the same name must not claim the old UID's config.
 	store := cache.NewStore(cache.MetaNamespaceKeyFunc)
-	check(t, store.Add(c))
 	controller.limits = store
+	fresh, err := controller.applyRateLimit(t.Context(), b, nil)
+	require.NoError(t, err)
+	require.Nil(t, fresh)
+	check(t, store.Add(c))
 	replacement := b.DeepCopy()
 	replacement.SetUID("replacement")
-	_, err = controller.applyRateLimit(t.Context(), replacement, fields{})
+	_, err = controller.applyRateLimit(t.Context(), replacement, nil)
 	require.ErrorContains(t, err, "different owner")
 	current, err := configs.Get(t.Context(), c.GetName(), metav1.GetOptions{})
 	check(t, err)

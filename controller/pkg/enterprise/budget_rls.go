@@ -3,13 +3,16 @@ package enterprise
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -74,6 +77,46 @@ func rlsExpressions(cm *object) map[string]string {
 	return expr
 }
 
+var errRateLimitOwner = errors.New("RateLimitConfig is being deleted or has a different owner")
+
+func (o BudgetStatusController) syncRateLimit(ctx context.Context, b *object, expressions map[string]string, c *metav1.Condition) error {
+	valid := c.Status == metav1.ConditionTrue
+	rlsCondition(b, c)
+	if o.limits == nil {
+		return nil
+	}
+	var spec fields
+	if valid {
+		spec = rateLimitSpec(b, expressions)
+	}
+	config, err := o.applyRateLimit(ctx, b, spec)
+	if err != nil {
+		if spec != nil {
+			// An admission webhook can echo secret data. Use only the API
+			// reason and code, never the untrusted body or request headers.
+			c.Reason = "RateLimitConfigNotApplied"
+			c.Message = rateLimitFailure(err)
+		}
+		return errors.New(rateLimitFailure(err))
+	}
+	if config != nil && c.Reason == "RateLimitConfigNotApplied" {
+		rateLimitState(config, c)
+	}
+	return nil
+}
+
+func rateLimitFailure(err error) string {
+	if errors.Is(err, errRateLimitOwner) {
+		return errRateLimitOwner.Error()
+	}
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || status.Status().Code == 0 {
+		return "Could not apply RateLimitConfig. Retrying."
+	}
+	code := status.Status().Code
+	return conditionText(fmt.Sprintf("RateLimitConfig write failed: %s (HTTP %d). Retrying.", http.StatusText(int(code)), code))
+}
+
 // Never adopt an object merely because its name matches. Keep the old
 // resources during a backend migration. The API server garbage collects
 // them with the owning namespaced budget.
@@ -85,6 +128,14 @@ func (o BudgetStatusController) applyRateLimit(ctx context.Context, b *object, s
 		return nil, err
 	}
 	client := o.Client.Resource(rateLimitConfigs).Namespace(ns)
+	if spec == nil {
+		if !exists {
+			return nil, nil
+		}
+		// No longer any usable entries. Withdraw the previous descriptors
+		// without deleting the owned object or acquiring delete privileges.
+		spec = fields{"raw": fields{}}
+	}
 	if !exists {
 		desired := &object{Object: fields{"apiVersion": rateLimitConfigs.GroupVersion().String(), "kind": "RateLimitConfig", "spec": spec}}
 		desired.SetName(name)
@@ -95,7 +146,7 @@ func (o BudgetStatusController) applyRateLimit(ctx context.Context, b *object, s
 	current := cached.(*object)
 	owner := metav1.GetControllerOf(current)
 	if owner == nil || owner.UID != b.GetUID() || owner.Kind != b.GetKind() || owner.APIVersion != b.GetAPIVersion() || owner.Name != b.GetName() || current.GetDeletionTimestamp() != nil {
-		return nil, fmt.Errorf("rate limit config %s/%s is unavailable or has a different owner", ns, name)
+		return nil, errRateLimitOwner
 	}
 	if reflect.DeepEqual(current.Object["spec"], spec) {
 		return current, nil
