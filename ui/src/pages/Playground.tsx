@@ -1,4 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { Button, Checkbox, Input, Space, Tag } from 'antd';
 import {
 	Bot,
@@ -1098,6 +1099,7 @@ function ChatMessageView(props: { message: ChatMessage }) {
 }
 
 function MessageMetaChips(props: { meta: MessageMeta }) {
+	const features = useRuntimeInfo().data?.ui.features;
 	const maybeChips: Array<{
 		key: string;
 		label: string;
@@ -1145,6 +1147,11 @@ function MessageMetaChips(props: { meta: MessageMeta }) {
 					{chip.label}
 				</Tag>
 			))}
+			{features?.telemetry && features.logAccess?.logs !== false && (
+				<Link to="/llm/logs" target="_blank" rel="noopener noreferrer">
+					Tracing
+				</Link>
+			)}
 		</div>
 	);
 }

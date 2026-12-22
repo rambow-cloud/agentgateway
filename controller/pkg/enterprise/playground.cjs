@@ -98,11 +98,26 @@ async function run() {
 					page.getByText("12 tokens", { exact: true }),
 				).toBeVisible();
 				await snap("done");
+				const trace = page
+					.locator(".message-meta-chips")
+					.getByRole("link", { name: "Tracing" });
+				if (mode === "standalone" || process.env.AGW_TEST_CLICKHOUSE === "1") {
+					const [opened] = await Promise.all([
+						page.waitForEvent("popup"),
+						trace.click(),
+					]);
+					await expect(
+						opened.getByRole("searchbox", { name: "Search spans" }),
+					).toBeVisible();
+					await opened.close();
+				} else await expect(trace).toHaveCount(0);
+
 				await send("deny");
 				await expect(page.getByText(/Inference access denied/)).toBeVisible();
 				await expect(page.locator("body")).not.toContainText(
 					/private diagnostic|First response/,
 				);
+				await expect(trace).toHaveCount(0);
 				await snap("denied");
 				if (mode === "kubernetes") {
 					await send("missing");
@@ -116,6 +131,7 @@ async function run() {
 				await button("Cancel").click();
 				await expect(page.getByText("Request cancelled.")).toBeVisible();
 				await expect(page.getByText("First", { exact: true })).toHaveCount(0);
+				await expect(trace).toHaveCount(0);
 				await snap("cancel");
 				if (mode === "kubernetes") {
 					await page.route("**/api/runtime", async (route) => {
