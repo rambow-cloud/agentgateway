@@ -33,6 +33,7 @@ mod accounting;
 pub(crate) mod archive;
 mod audit;
 pub(crate) mod client_setup;
+mod dimensions;
 pub(crate) mod management;
 mod model_hints;
 mod releases;
@@ -131,6 +132,10 @@ pub fn router(
 		.route("/api/config/access/activity", get(access::activity))
 		.route("/api/config/access", get(access::list).put(access::update))
 		.route("/api/config", get(get_config).post(write_config))
+		.route(
+			"/api/config/dimensions",
+			get(dimensions::read).put(dimensions::save),
+		)
 		.route(
 			"/api/config/raw",
 			get(get_raw_config).post(write_raw_config),
@@ -594,6 +599,7 @@ struct RuntimeUiInfo {
 
 #[derive(Serialize)]
 struct RuntimeFeatures {
+	dimensions: bool,
 	telemetry: bool,
 }
 
@@ -791,6 +797,7 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			},
 			ui: RuntimeUiInfo {
 				features: RuntimeFeatures {
+					dimensions: !restricted && app.state.xds.local_config.is_some(),
 					telemetry: !restricted && crate::telemetry::log_store::enabled(),
 				},
 				audit_archive: !restricted && app.state.audit_archive.is_some(),
@@ -973,9 +980,14 @@ async fn persist_file_config(app: &App, config_json: &Value) -> Result<(), Error
 	let current = fs_err::tokio::read_to_string(&file_path)
 		.await
 		.map_err(anyhow::Error::from)?;
+	let content = render_file_config(&current, config_json)?;
+	write_validated_config(app, &file_path, content).await
+}
+
+fn render_file_config(current: &str, config_json: &Value) -> Result<String, ErrorResponse> {
 	let yaml_file_content = {
 		let mut document =
-			yaml_serde_edit::YamlObject::<Value>::parse(&current).map_err(anyhow::Error::from)?;
+			yaml_serde_edit::YamlObject::<Value>::parse(current).map_err(anyhow::Error::from)?;
 		// Attempt to edit it in place, or fallback to complete replacement
 		let content = match document.set(config_json.clone()) {
 			Ok(()) => document.get_string().to_owned(),
@@ -992,7 +1004,7 @@ async fn persist_file_config(app: &App, config_json: &Value) -> Result<(), Error
 		}
 	};
 	if current.contains("budgets") {
-		let precise = crate::http::budget::amounts::precise_limits(&current)?;
+		let precise = crate::http::budget::amounts::precise_limits(current)?;
 		if !precise.is_empty()
 			&& precise != crate::http::budget::amounts::precise_limits(&yaml_file_content)?
 		{
@@ -1002,7 +1014,7 @@ async fn persist_file_config(app: &App, config_json: &Value) -> Result<(), Error
 			));
 		}
 	}
-	write_validated_config(app, &file_path, yaml_file_content).await
+	Ok(yaml_file_content)
 }
 
 const RAW_CONFIG_CONTENT_TYPE: &str = "application/yaml";
@@ -1037,14 +1049,23 @@ async fn write_validated_config(
 	file_path: &std::path::Path,
 	yaml_file_content: String,
 ) -> Result<(), ErrorResponse> {
-	let expanded = crate::types::local::expand_env(&yaml_file_content)?;
+	validate_file_change(app, file_path, &yaml_file_content).await?;
+	commit_file(app, file_path, &yaml_file_content).await
+}
+
+async fn validate_file_change(
+	app: &App,
+	file_path: &std::path::Path,
+	yaml_file_content: &str,
+) -> Result<(), ErrorResponse> {
+	let expanded = crate::types::local::expand_env(yaml_file_content)?;
 	if app.state.storage.mode == ConfigStoreMode::Hybrid {
 		let original = fs_err::tokio::read_to_string(file_path)
 			.await
 			.map_err(anyhow::Error::from)?;
 		let expanded_original = crate::types::local::expand_env(&original)?;
 		for (current, candidate) in [
-			(&original, &yaml_file_content),
+			(&original, yaml_file_content),
 			(&expanded_original, &expanded),
 		] {
 			let old: Value = yaml::from_str(current)?;
@@ -1064,6 +1085,14 @@ async fn write_validated_config(
 		return Err(ErrorResponse::String(e.to_string()));
 	}
 
+	Ok(())
+}
+
+async fn commit_file(
+	app: &App,
+	file_path: &std::path::Path,
+	yaml_file_content: &str,
+) -> Result<(), ErrorResponse> {
 	let pending = PendingWrite::begin(app).await;
 	fs_err::tokio::write(file_path, yaml_file_content)
 		.await
@@ -1238,6 +1267,19 @@ fn check_key_subjects(
 	Ok(())
 }
 
+// Hybrid budgets can reference file-owned attributes. Serialize validation and
+// commits with changes to those attributes on this gateway.
+async fn lock_file_or_budget(
+	app: &App,
+	kind: ConfigResourceKind,
+) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+	if app.state.storage.mode == ConfigStoreMode::File || kind == ConfigResourceKind::LlmBudget {
+		Some(app.state.config_reload_status.file_write.lock().await)
+	} else {
+		None
+	}
+}
+
 async fn upsert_config_resources(
 	app: &App,
 	auth: &AuthorizationContext,
@@ -1252,8 +1294,8 @@ async fn upsert_config_resources(
 			remove_file_owned_settings(kind, &file_config, &mut resource.value)?;
 		}
 	}
+	let _writer = lock_file_or_budget(app, kind).await;
 	if app.state.storage.mode == ConfigStoreMode::File {
-		let _writer = app.state.config_reload_status.file_write.lock().await;
 		let mut prepared =
 			crate::config_store::prepare_resources(kind, request).map_err(resource_api_error)?;
 		let mut config = read_file_config(app).await?;
@@ -1408,8 +1450,8 @@ async fn update_config_resource(
 	if app.state.storage.mode == ConfigStoreMode::Hybrid && kind.settings_fields().is_some() {
 		remove_file_owned_settings(kind, &read_file_config(&app).await?, &mut resource.value)?;
 	}
+	let _writer = lock_file_or_budget(&app, kind).await;
 	if app.state.storage.mode == ConfigStoreMode::File {
-		let _writer = app.state.config_reload_status.file_write.lock().await;
 		return update_file_config_resource(&app, &auth, kind, &id, resource.value)
 			.await
 			.map(Json);
@@ -2224,7 +2266,7 @@ policies:
 		assert!(fs_err::read_to_string(path).unwrap().contains("private"));
 	}
 
-	fn test_app(read_only: bool) -> App {
+	pub(super) fn test_app(read_only: bool) -> App {
 		let mut config =
 			crate::config::parse_config("{}".to_string(), None).expect("parse default config");
 		config
@@ -2552,7 +2594,7 @@ false,
 				max_connections: None,
 			};
 			let config = serde_json::json!({
-			 "config":{"database":{"url":db.url}},
+			 "config":{"database":{"url":db.url},"standardAttributes":{"costCenter":"jwt.team"}},
 			 "llm":{"models":[{"name":"mini","provider":"openAI","params":{"model":"mini","apiKey":"fixture"}}],
 				"budgets":[{"name":"baseline","limit":{"unit":"Tokens","amount":42},"onBudgetExceeded":"Audit"}]}
 			});
@@ -2603,7 +2645,7 @@ false,
 						.unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&data).into_owned())),
 				)
 			};
-			let mut entry = serde_json::json!({"name":"team","subject":{"model":"*"},"limit":{"unit":"USD","amount":0.123456789},"onBudgetExceeded":"Block","onUnresolvedSubject":"Block"});
+			let mut entry = serde_json::json!({"name":"team","subject":{"costCenter":"*"},"limit":{"unit":"USD","amount":0.123456789},"onBudgetExceeded":"Block","onUnresolvedSubject":"Block"});
 			let create = serde_json::json!({"resources":[{"value":entry}]});
 			for (unit, amount) in [
 				("Tokens", "1000000000000000000.1"),
@@ -2648,6 +2690,23 @@ false,
 				rows.iter().find(|r| r["id"] == "team").unwrap()["value"],
 				entry
 			);
+			let (status, data) = send("GET", "/api/config/dimensions", None, Value::Null).await;
+			assert_eq!(status, StatusCode::OK, "{data}");
+			let mut changed = data["value"].clone();
+			changed["attributes"] = serde_json::json!([]);
+			for uri in [
+				"/api/config/dimensions?dryRun=All",
+				"/api/config/dimensions",
+			] {
+				let (status, result) = send(
+					"PUT",
+					uri,
+					data["resourceVersion"].as_str(),
+					changed.clone(),
+				)
+				.await;
+				assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+			}
 			entry["limit"]["amount"] = 1.into();
 			let (status, result) = send("PUT", ITEM, Some("1"), serde_json::json!({"value":entry})).await;
 			assert_eq!(status, StatusCode::OK, "{result}");

@@ -11,6 +11,7 @@ import {
 	Globe,
 	Home,
 	KeyRound,
+	ListTree,
 	LogOut,
 	Menu as MenuIcon,
 	MessageSquarePlus,
@@ -311,6 +312,8 @@ function navigationGroups(
 				label: 'Cost Management',
 				icon: Coins
 			},
+		!dumpMode &&
+			features?.dimensions && { to: '/llm/dimensions', label: 'Dimensions', icon: ListTree },
 		!dumpMode &&
 			features?.costManagement !== false &&
 			(!grants || !!grants.roles) && {

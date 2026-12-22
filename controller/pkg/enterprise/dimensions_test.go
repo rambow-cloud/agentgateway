@@ -2,6 +2,8 @@ package enterprise
 
 import (
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -82,4 +84,36 @@ func TestDimensionConfig(t *testing.T) {
 	call("writers", "PUT", original, rv, "", 200)
 	api.CostManagement = false
 	call("admins", "GET", "", "", "", 403)
+}
+
+func TestDimensionsBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		t.Skip("set AGW_TEST_BROWSER=1")
+	}
+	issuer, id := testIdentity(t)
+	id.controllerNamespace = systemNS
+	id.namespaces = []string{metav1.NamespaceAll}
+	api := API{Operator: Operator{Client: contractCluster(t), Namespace: "team-a"}, Identity: id, CostManagement: true}
+	const raw = `hierarchy:
+- id: group
+  expression: coalesce(jwt.group, apiKey.group)
+  displayName: Group
+- id: user
+  expression: coalesce(apiKey.user, jwt.sub)
+  displayName: User
+attributes:
+- id: modelFamily
+  expression: request.headers["x-model-family"]
+  displayName: Model Family
+- id: virtualKey
+  expression: apiKey.id
+  displayName: Virtual Key
+`
+	_, err := api.Client.Resource(configMaps).Namespace(systemNS).Create(t.Context(), &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: raw}}}, metav1.CreateOptions{})
+	check(t, err)
+	origin := func(role string) string { return bearerUI(t, api, issuer.sign(fields{"Groups": []string{role}})) }
+	out, err := exec.CommandContext(t.Context(), "node", "dimensions.cjs", origin("writers"), origin("readers")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 }

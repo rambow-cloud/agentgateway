@@ -50,6 +50,7 @@ export interface RuntimeInfo {
 		governance?: Session;
 		features?: {
 			telemetry?: boolean;
+			dimensions?: boolean;
 			catalog?: boolean;
 			costManagement?: boolean;
 			costManagementWrites?: boolean;

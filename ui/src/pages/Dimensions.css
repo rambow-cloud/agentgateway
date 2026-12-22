@@ -1,0 +1,100 @@
+.dimension-page h1 {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	margin: 0 0 8px;
+	font-size: 14px;
+}
+.dimension-page .page-header h2 {
+	font-size: 16px;
+}
+.dimension-page h1,
+.dimension-page .page-header h2,
+.dimension-section h2,
+.dimension-summary strong {
+	font-weight: 500;
+}
+.dimension-page fieldset,
+.dimension-section {
+	display: grid;
+	gap: 14px;
+	min-width: 0;
+	border: 0;
+	padding: 0;
+	margin: 0;
+}
+.dimension-page fieldset {
+	gap: 26px;
+}
+.dimension-section h2 {
+	font-size: 16px;
+	margin: 0;
+}
+.dimension-section p,
+.dimension-summary small {
+	color: var(--muted);
+	font-size: 14px;
+	margin: 6px 0 0;
+}
+.dimension-section header,
+.dimension-summary,
+.dimension-summary > button:first-child {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.dimension-section header {
+	justify-content: space-between;
+	flex-wrap: wrap;
+}
+.dimension-section article {
+	background: var(--surface);
+	border: 1px solid var(--line-strong);
+	border-radius: 16px;
+	box-shadow: var(--shadow);
+}
+.dimension-summary {
+	padding: 15px;
+	gap: 6px;
+}
+.dimension-summary > button:first-child {
+	flex: 1;
+	border: 0;
+	background: transparent;
+	padding: 0;
+	cursor: pointer;
+	color: inherit;
+	text-align: left;
+	font: inherit;
+	font-size: 16px;
+	gap: 18px;
+	min-height: 45px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.dimension-summary > button:first-child svg {
+	color: var(--muted);
+	border: 1px solid var(--line-strong);
+	border-radius: 8px;
+	padding: 7px;
+	flex-shrink: 0;
+}
+.dimension-summary small {
+	display: block;
+}
+.dimension-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+	gap: 15px;
+	padding: 0 20px 20px;
+}
+.dimension-fields label {
+	display: grid;
+	gap: 6px;
+}
+.dimension-fields > :last-child {
+	grid-column: 1 / -1;
+}
+.dimension-fields textarea {
+	font-family: var(--mono);
+}
