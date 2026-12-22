@@ -167,7 +167,8 @@ pub(crate) fn validate_request(source: &str, batch: bool) -> anyhow::Result<()> 
 	};
 	for (i, item) in items.iter().enumerate() {
 		anyhow::ensure!(
-			!loses_precision(item.value.amount()?)?,
+			serde_json::from_str::<BudgetAmount>(&item.value.limit.amount)?.decimal()
+				== item.value.amount()?.decimal(),
 			"resources[{i}].value.limit.amount would lose precision. Use the YAML configuration file."
 		);
 	}
@@ -178,17 +179,39 @@ pub(crate) fn validate_request(source: &str, batch: bool) -> anyhow::Result<()> 
 pub(crate) fn precise_limits(source: &str) -> anyhow::Result<HashMap<String, String>> {
 	let file: File = crate::yaml::from_str(source)?;
 	let mut limits = HashMap::new();
-	for entry in file.llm.unwrap_or_default().budgets {
+	let parsed: serde_json::Value = crate::yaml::from_str(source)?;
+	for (i, entry) in file.llm.unwrap_or_default().budgets.into_iter().enumerate() {
+		let encoded = &parsed["llm"]["budgets"][i]["limit"]["amount"];
+		if !encoded.is_number() {
+			// Leave environment references untouched until runtime expansion.
+			continue;
+		}
 		let amount = entry.amount()?;
-		if loses_precision(amount)? {
+		if serde_json::from_value::<BudgetAmount>(encoded.clone())?.decimal() != amount.decimal() {
 			limits.insert(entry.name, amount.to_string());
 		}
 	}
 	Ok(limits)
 }
 
-fn loses_precision(amount: BudgetAmount) -> anyhow::Result<bool> {
-	let encoded = serde_json::to_value(amount)?;
-	let roundtrip = serde_json::from_value::<BudgetAmount>(encoded)?;
-	Ok(roundtrip.decimal() != amount.decimal())
+#[test]
+fn precise_file_limits_respect_yaml_types() {
+	let values = precise_limits(
+		r#"
+llm:
+  budgets:
+  - {name: normal, limit: {amount: 9007199254740993}}
+  - {name: decimal, limit: {amount: 9007199254740993.0}}
+  - {name: exponent, limit: {amount: 9007199254740993e0}}
+  - {name: variable, limit: {amount: $BUDGET_LIMIT}}
+"#,
+	)
+	.unwrap();
+	assert_eq!(values.len(), 2);
+	for key in ["decimal", "exponent"] {
+		assert_eq!(
+			values[key].parse::<Decimal>().unwrap(),
+			Decimal::from(9007199254740993i64)
+		);
+	}
 }

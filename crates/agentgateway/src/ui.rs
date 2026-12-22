@@ -2595,6 +2595,8 @@ false,
 			let create = serde_json::json!({"resources":[{"value":entry}]});
 			for (unit, amount) in [
 				("Tokens", "1000000000000000000.1"),
+				("Tokens", "9007199254740993.0"),
+				("Tokens", "9007199254740993e0"),
 				("USD", "1000000000.000000001"),
 			] {
 				let raw = create
@@ -2666,7 +2668,9 @@ false,
 			let original = fs_err::read_to_string(&path).unwrap();
 			fs_err::write(
 				&path,
-				original.replace("Tokens", "USD").replace("42", exact),
+				original
+					.replace("Tokens", "USD")
+					.replace("amount: 42", &format!("amount: {exact}")),
 			)
 			.unwrap();
 			let req = axum::extract::Request::builder()

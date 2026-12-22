@@ -273,12 +273,12 @@
             "config",
             "logs",
             "analytics",
-            "llm.budget",
             "identity.settings",
             "session.key",
             "modelCatalog",
             "llm.provider",
             "llm.model",
+            "llm.budget",
             "llm.virtualModel",
             "llm.apiKey",
             "llm.policy",
@@ -16622,6 +16622,10 @@
     "llm.model": {
       "$ref": "#/$defs/LocalLLMModels",
       "description": "An item of `llm.models[]`. ID: `id`, or `name` if unset."
+    },
+    "llm.budget": {
+      "$ref": "#/$defs/AttributeBudget",
+      "description": "An item of `llm.budgets[]`. ID: `name`."
     },
     "llm.virtualModel": {
       "$ref": "#/$defs/LocalLLMVirtualModel",

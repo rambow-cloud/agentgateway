@@ -46,3 +46,11 @@ llm:
 本阶段提供固定窗口和永久额度。自然月年、通知渠道、按作用域查看与重置用量另行交付。现有密钥用量端点不混入属性计数。
 
 参考 [属性预算](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/budget-limits/attribute-budgets/) 和 [按密钥计费](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/budget-limits/per-key/)。
+
+## 通过管理 API 维护预算
+
+`GET /api/config/resources/llm.budget` 返回当前用户可读的独立预算。每条资源以 `name` 为标识。使用 `PUT /api/config/resources/llm.budget/daily` 时，请将上面 daily 的完整预算对象放在 JSON 的 `value` 字段中。创建时发送 `If-None-Match: *`。混合模式中更新或删除托管项时用 `If-Match` 传回读取到的版本，文件内定义的项仍通过配置文件维护。文件写入锁只协调同一个进程中的请求。
+
+`llm.budget` 的 `scope.owner: self` 要求 `subject.user` 精确匹配当前用户。如果同时指定组，当前用户也必须属于该组。组预算、通配预算和全局预算需要独立授权。
+
+JSON 资源写入若会丢失金额精度，服务返回 HTTP 422。此时请直接在 YAML 文件中配置金额。读取包含高精度金额的响应时，客户端应使用十进制类型解析。
