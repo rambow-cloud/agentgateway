@@ -324,6 +324,7 @@ ui:
         write("saveGroup", user="owner", value=dict(dept, grants=changed))
         assert not get("owner")["reviews"]
         write("saveGroup", user="owner", value=dept)
+        bind("dev", "viewer", models=[])
         denied = write("reviewAccess", user="owner", scope=scope("dev"), keep=False)
         eventually(lambda: r.generation() == denied["generation"])
         r.models(inherited["key"], 401)
@@ -424,6 +425,17 @@ ui:
         assert w.models(temporary["key"]) == ["team/fast"]
         write("removeBinding", user="owner", scope=scope("dev"))
         w.models(temporary["key"], 401)
+        changes = request(
+            port, "/api/audit?resource=membership&organization=a", **auth("auditor")
+        )["events"]
+        assert {
+            ("revokeAccess", "Effective role Developer → none. Revoke 1 keys with no remaining membership"),
+            ("removeBinding", "Direct role Developer → none. Revoke 1 keys with no remaining membership"),
+        } <= {
+            (e["action"], e["summary"])
+            for e in changes
+            if e["target"] == "dev" and e["actor"] == "owner" and e["status"] == 200
+        }
         write("proposeAccess", user="dev", invitation=False, binding=proposal)
         application = get("owner")["pending"][0]["id"]
         write("decideAccess", user="dev", id=application, accept=True, status=403)

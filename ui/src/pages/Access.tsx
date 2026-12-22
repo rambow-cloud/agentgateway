@@ -1175,7 +1175,9 @@ function AccessEditor({
 						inherited
 							? 'Group access remains. The effective role and model grants may change. Other workspaces are unaffected.'
 							: e.kind === 'confirm'
-								? 'This removes access and revokes managed keys in this workspace only.'
+								? direct.expiresAt
+									? 'This removes temporary access and revokes managed keys in this workspace only.'
+									: 'Revoke any keys in this workspace first. This removes access to this workspace only.'
 								: 'Changes apply only to this workspace.'
 					}
 				/>

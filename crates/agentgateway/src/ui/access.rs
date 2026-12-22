@@ -588,9 +588,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					a.binding.scope == b.binding.scope
 				});
 			} else {
-				if let Some(direct) = dir.bindings.iter().find(|b| b.scope == scope) {
-					audit::summary(format!("Direct role {:?} → none", direct.role));
-				}
+				audit::summary(format!("Effective role {:?} → none", binding.role));
 				dir.bindings.retain(|b| b.scope != scope);
 				if dir.inherited.contains(&scope) {
 					dir.exclusions.push(scope);
@@ -1035,16 +1033,18 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			replace(&mut dir.bindings, value, |a, b| a.scope == b.scope);
 		},
 		RemoveBinding { scope } => {
-			require(dir.bindings.iter().any(|b| b.scope == scope))?;
+			let direct = dir
+				.bindings
+				.iter()
+				.find(|b| b.scope == scope)
+				.ok_or_else(denied)?;
 			let old = dir
 				.effective()
 				.iter()
 				.find(|b| b.scope == scope)
 				.ok_or_else(denied)?;
 			require(who.permissions(dir).can_manage(old))?;
-			if let Some(direct) = dir.bindings.iter().find(|b| b.scope == scope) {
-				audit::summary(format!("Direct role {:?} → none", direct.role));
-			}
+			audit::summary(format!("Direct role {:?} → none", direct.role));
 			dir.bindings.retain(|b| b.scope != scope);
 		},
 		IssueKey { .. } | RevokeKey { .. } => unreachable!(),
@@ -1406,6 +1406,10 @@ pub(super) async fn update(
 			edit(&mut dir, &who, other)?;
 			if let Some(org) = affected_org {
 				revoked = orphan_keys(&dir, &snap, &org);
+				audit::summary(format!(
+					"Revoke {} keys with no remaining membership",
+					revoked.len()
+				));
 			}
 			writes.push(directory_write(&dir)?);
 		},
@@ -1419,7 +1423,7 @@ pub(super) async fn update(
 
 fn orphan_keys(dir: &Directory, snap: &config_store::Snapshot, org: &str) -> Vec<String> {
 	let retained: HashSet<_> = dir.effective().iter().map(|b| &b.scope).collect();
-	let revoked: Vec<_> = snap
+	snap
 		.resources
 		.iter()
 		.filter(|r| r.kind == Kind::LlmApiKey)
@@ -1427,12 +1431,7 @@ fn orphan_keys(dir: &Directory, snap: &config_store::Snapshot, org: &str) -> Vec
 			let scope: TenantScope = serde_json::from_value(row.value.get("scope")?.clone()).ok()?;
 			(scope.organization == org && !retained.contains(&scope)).then(|| row.id.clone())
 		})
-		.collect();
-	audit::summary(format!(
-		"Revoke {} keys with no remaining membership",
-		revoked.len()
-	));
-	revoked
+		.collect()
 }
 
 fn directory_write(dir: &Directory) -> Result<PreparedResource, ErrorResponse> {

@@ -285,7 +285,9 @@ async function run() {
 			await row("north / design / dev")
 				.getByRole("button", { name: "Remove" })
 				.click();
-			await expect(dialog).toContainText("this workspace only");
+			await expect(dialog).toContainText(
+				"Revoke any keys in this workspace first",
+			);
 			await snap(label + "-impact");
 		}
 		await dialog.getByRole("button", { name: "Remove", exact: true }).click();

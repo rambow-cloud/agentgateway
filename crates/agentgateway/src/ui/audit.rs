@@ -64,7 +64,13 @@ pub(super) fn persistence(state: &'static str) {
 }
 
 pub(super) fn summary(change: String) {
-	let _ = TARGET.try_with(|v| v.borrow_mut().summary = change);
+	let _ = TARGET.try_with(|v| {
+		let mut target = v.borrow_mut();
+		if !target.summary.is_empty() {
+			target.summary.push_str(". ");
+		}
+		target.summary.push_str(&change);
+	});
 }
 
 pub(super) fn key_id(id: &str) {
