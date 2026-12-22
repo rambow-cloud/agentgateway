@@ -215,6 +215,13 @@ async function run() {
 					await expect(
 						page.getByRole("heading", { name: "petstore-route" }),
 					).toBeVisible();
+					const shortcut = page.locator('a[href*="playground?mcp="]');
+					await expect(shortcut).toBeVisible();
+					await snap("mcp-shortcut");
+					await shortcut.click();
+					await expect(page.getByPlaceholder("Enter route token if required")).toHaveValue("");
+					await page.reload();
+					await expect(button("Connect")).toBeVisible();
 				}
 			} catch (e) {
 				console.error((await page.locator("body").innerText()).slice(0, 1150));
@@ -282,9 +289,9 @@ async function checkToolForm(page, button) {
 		["count", "2"],
 		["enabled", "false"],
 	]) {
-		await page
-			.getByRole("combobox", { name, exact: true })
-			.click({ force: true });
+		const box = page.getByRole("combobox", { name, exact: true });
+		await page.locator(".ant-select").filter({ has: box }).click();
+		await expect(box).toHaveAttribute("aria-expanded", "true");
 		await page
 			.locator(".custom-select-menu:visible")
 			.getByText(option, { exact: true })

@@ -231,6 +231,14 @@ const keysRoute = createRoute({
 const playgroundRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/playground',
+	validateSearch: (
+		s: Record<string, unknown>
+	): { mcp?: string; chat?: string; model?: string; specificModel?: string } => ({
+		model: typeof s.model === 'string' ? s.model : undefined,
+		specificModel: typeof s.specificModel === 'string' ? s.specificModel : undefined,
+		mcp: typeof s.mcp === 'string' ? s.mcp : undefined,
+		chat: typeof s.chat === 'string' ? s.chat : undefined
+	}),
 	component: PlaygroundPage
 });
 

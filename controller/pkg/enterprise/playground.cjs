@@ -43,6 +43,10 @@ async function run() {
 						page.getByText("Gateway endpoint unavailable"),
 					).toBeVisible();
 					await snap("disabled");
+					await page.goto(off + "/ui/inventory/routes");
+					await button("openai").first().click();
+					await expect(button("View JSON")).toBeVisible();
+					await expect(page.locator('a[href*="playground?"]')).toHaveCount(0);
 				}
 				await page
 					.context()
@@ -51,7 +55,37 @@ async function run() {
 				page.on("request", (req) => {
 					if (req.url().startsWith(gateway)) direct.push(req.url());
 				});
-				await page.goto(base + "llm/playground");
+				if (mode === "kubernetes") {
+					await page.goto(base + "inventory/routes");
+					const open = async (ns) => {
+						await page.getByRole("row").filter({ has: page.getByRole("cell", { name: ns, exact: true }) })
+							.getByRole("button", { name: "openai" }).click();
+						const shortcut = page.locator('a[href*="playground?chat="]');
+						await expect(shortcut).toBeVisible();
+						await snap("detail-" + ns);
+						await shortcut.click();
+						await expect(button("Connect")).toBeVisible();
+					};
+					await open("team-a");
+					await expect(page.getByText("/other/v1/chat/completions", { exact: true })).toBeVisible();
+					const stale = new URL(page.url());
+					stale.searchParams.set("chat", "unknown:stale:/other/v1/chat/completions");
+					await page.goto(stale.href);
+					await expect(page.getByText("Route unavailable or changed")).toBeVisible();
+					await expect(button("Connect")).toHaveCount(0);
+					await snap("stale");
+					await page.goto(base + "inventory/routes");
+					await open("agentgateway-system");
+					await page.getByPlaceholder("Optional Bearer token").fill("inference-only");
+					await page.reload();
+					await expect(page.getByText("/openai/v1/chat/completions", { exact: true })).toBeVisible();
+					await expect(page.getByPlaceholder("Optional Bearer token")).toHaveValue("");
+					expect(page.url()).not.toContain("inference-only");
+					await snap("reloaded");
+					await button("Switch Route").click();
+				} else {
+					await page.goto(base + "llm/playground");
+				}
 				const choice = page.getByRole("button", {
 					name: /openai.*agentgateway-system/,
 				});
