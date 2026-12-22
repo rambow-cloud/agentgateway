@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -123,10 +122,10 @@ func TestMonthlyProxy(t *testing.T) {
         "alignment":"Calendar","timeZone":"UTC","subject":{"legacyBudgetUser":"*"},"blockUnresolved":true,"onExceeded":"Block"
     }]}}}`), rule))
 	t.Setenv("BUDGET_BACKEND", "postgres")
-	runProxy(t, []*api.Policy{auth, rule}, nil, false, func(post func(string) int, calls *atomic.Int32, _, _ func([]*api.Policy)) {
-		require.Equal(t, 200, post("first"))
-		require.Equal(t, 429, post("second"))
-		require.Equal(t, 200, post("other"))
-		require.Equal(t, int32(2), calls.Load())
+	runProxy(t, []*api.Policy{auth, rule}, nil, false, func(p proxyProbe) {
+		require.Equal(t, 200, p.post("first"))
+		require.Equal(t, 429, p.post("second"))
+		require.Equal(t, 200, p.post("other"))
+		require.Equal(t, int32(2), p.calls.Load())
 	})
 }

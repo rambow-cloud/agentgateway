@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,25 +99,25 @@ func TestRLSProxy(t *testing.T) {
 		}
 	}
 	t.Setenv("BUDGET_BACKEND", "rls")
-	runProxy(t, before, nil, false, func(post func(string) int, calls *atomic.Int32, install, rejectOld func([]*api.Policy)) {
-		send := func() int { return post("test-virtual-key") }
+	runProxy(t, before, nil, false, func(old proxyProbe) {
+		send := func() int { return old.post("test-virtual-key") }
 		require.Equal(t, 200, send())
 		expect(codes.OK, 0)
 		expect(codes.OK, 110)
 		require.Equal(t, 429, send())
 		expect(codes.OK, 0)
-		require.Equal(t, int32(1), calls.Load())
+		require.Equal(t, int32(1), old.calls.Load())
 		// During the Helm upgrade both replicas receive the same snapshot.
 		// Exhausted Redis counters stay in effect on the old proxy. A new
 		// Postgres proxy starts at zero, without a single RLS call.
 		mixed := proto.CloneOf(policy)
 		mixed.GetTraffic().GetBudgetEnforcement().Rollout = true
 		rollout := []*api.Policy{auth, mixed}
-		install(rollout)
+		old.install(rollout)
 		require.Equal(t, 429, send())
 		expect(codes.OK, 0)
 		t.Setenv("BUDGET_BACKEND", "postgres")
-		runProxy(t, rollout, nil, false, func(current func(string) int, forwarded *atomic.Int32, update, rejectNew func([]*api.Policy)) {
+		runProxy(t, rollout, nil, false, func(next proxyProbe) {
 			ctx := t.Context()
 			pool, err := pgxpool.New(ctx, os.Getenv("AGW_TEST_TENANT_DATABASE_URL"))
 			check(t, err)
@@ -128,47 +127,47 @@ func TestRLSProxy(t *testing.T) {
 				check(t, pool.QueryRow(ctx, "SELECT count(*) FROM budget_usage WHERE used_amount > 0").Scan(&n))
 				return n
 			}
-			rejectNew(before)
+			next.reject(before)
 			require.Zero(t, count())
-			require.Equal(t, 200, current("test-virtual-key"))
+			require.Equal(t, 200, next.post("test-virtual-key"))
 			eventually(t, func() bool { return count() == 2 })
 			var sum int
 			check(t, pool.QueryRow(ctx, "SELECT sum(used_amount) FROM budget_usage").Scan(&sum))
 			require.Equal(t, 220, sum)
-			require.Equal(t, 429, current("test-virtual-key"))
+			require.Equal(t, 429, next.post("test-virtual-key"))
 			pg := proto.CloneOf(policy)
 			projected := pg.GetTraffic().GetBudgetEnforcement()
 			projected.Rls = nil
 			for _, entry := range projected.Entries {
 				entry.RlsDomain = ""
 			}
-			rejectOld([]*api.Policy{auth, pg})
-			update([]*api.Policy{auth, pg})
-			require.Equal(t, 429, current("test-virtual-key"))
-			require.Equal(t, int32(1), forwarded.Load())
+			old.reject([]*api.Policy{auth, pg})
+			next.install([]*api.Policy{auth, pg})
+			require.Equal(t, 429, next.post("test-virtual-key"))
+			require.Equal(t, int32(1), next.calls.Load())
 			require.Empty(t, events)
 			require.Equal(t, 429, send())
 			expect(codes.OK, 0)
 			t.Log("rollout: old Redis proxy 429, Postgres 0 -> 2 x 110, PostgreSQL-only 429, no duplicate RLS calls")
 		})
 		// Roll back while the original Redis instance is still available.
-		install(before)
+		old.install(before)
 		require.Equal(t, 429, send())
 		expect(codes.OK, 0)
 		audit := proto.CloneOf(policy)
 		audit.GetTraffic().GetBudgetEnforcement().Entries[0].OnExceeded = "Audit"
-		install([]*api.Policy{auth, audit})
+		old.install([]*api.Policy{auth, audit})
 		require.Equal(t, 200, send())
 		expect(codes.OK, 0)
 		expect(codes.OK, 110)
-		install(before)
+		old.install(before)
 		check(t, db.Close())
 		require.Equal(t, 200, send())
 		expect(codes.Unavailable, 0)
 		expect(codes.Unavailable, 110)
 		server.Stop()
 		require.Equal(t, 200, send())
-		require.Equal(t, int32(4), calls.Load())
+		require.Equal(t, int32(4), old.calls.Load())
 		t.Log("RLS: 110/100 completed, Block 429 before provider, Audit 200, Redis offline 200, RLS offline 200")
 	})
 }

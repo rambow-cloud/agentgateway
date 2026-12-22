@@ -102,7 +102,14 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	runProxy(t, before, after, checkBudget, nil)
 }
 
-func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(func(string) int, *atomic.Int32, func([]*api.Policy), func([]*api.Policy)), configure ...func(map[string]string)) {
+type proxyProbe struct {
+	post            func(string) int
+	calls           *atomic.Int32
+	install, reject func([]*api.Policy)
+	status          func(string) []fields
+}
+
+func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verify func(proxyProbe), configure ...func(map[string]string)) {
 	binary := os.Getenv("AGENTGATEWAY_BIN")
 	if binary == "" {
 		t.Log("set AGENTGATEWAY_BIN and AGW_TEST_TENANT_DATABASE_URL for the live proxy check")
@@ -340,7 +347,7 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 				t.Fatal("missing backend mismatch NACK")
 			}
 		}
-		verify(post, &calls, install, reject)
+		verify(proxyProbe{post, &calls, install, reject, budgetStatus})
 		return
 	}
 
