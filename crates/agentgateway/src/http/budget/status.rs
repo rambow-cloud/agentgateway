@@ -77,7 +77,7 @@ impl BudgetPolicy {
 		self.filtered_status(|d| api_key_name.is_none_or(|name| d.api_key == name))
 	}
 	pub(crate) fn status_for_key(&self, id: &str) -> anyhow::Result<BudgetStatusResponse> {
-		self.filtered_status(|d| d.api_key_id == id)
+		self.filtered_status(|d| d.kubernetes_window.is_none() && d.api_key_id == id)
 	}
 	fn filtered_status(
 		&self,

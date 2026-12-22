@@ -18,6 +18,8 @@ pub(crate) mod amounts;
 mod attributes;
 pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBudget};
 mod database;
+mod kubernetes;
+pub use kubernetes::KubernetesWindow;
 mod status;
 
 pub use status::{
@@ -45,11 +47,16 @@ struct BudgetCounter {
 impl BudgetCounter {
 	fn configured(definition: &BudgetDefinition, now: UnixDate) -> anyhow::Result<Self> {
 		let budget = &definition.budget;
-		let rolling = budget
-			.window
-			.as_ref()
-			.map_or(UNBOUNDED_WINDOW, |window| window.rolling);
-		let (window_start, window_end) = budget_window(now, rolling)?;
+		let (window_start, window_end) = if let Some(window) = &definition.kubernetes_window {
+			window.bounds(now)?
+		} else {
+			let duration = budget
+				.window
+				.as_ref()
+				.map_or(UNBOUNDED_WINDOW, |window| window.rolling);
+			budget_window(now, duration)?
+		};
+		let rolling = (window_end - window_start).to_std()?;
 		Ok(Self {
 			definition: Some(definition.clone()),
 			amount: Decimal::ZERO,
@@ -64,34 +71,31 @@ impl BudgetCounter {
 
 	/// Attaches the latest definition and resets runtime state if its window or unit changed.
 	fn configure(&mut self, definition: &BudgetDefinition, now: UnixDate) -> anyhow::Result<()> {
-		let budget = &definition.budget;
-		let rolling = budget
-			.window
-			.as_ref()
-			.map_or(UNBOUNDED_WINDOW, |window| window.rolling);
-		if now >= self.window_end || self.rolling != rolling || self.unit != Some(budget.limit.unit) {
-			(self.window_start, self.window_end) = budget_window(now, rolling)?;
-			self.amount = Decimal::ZERO;
-			self.pending = Decimal::ZERO;
-			self.unit = Some(budget.limit.unit);
-			self.updated_at = now;
+		let same_window = self.definition.as_ref().is_some_and(|d| {
+			d.kubernetes_window == definition.kubernetes_window
+				&& d.budget.window == definition.budget.window
+		});
+		if now >= self.window_end || self.unit != Some(definition.budget.limit.unit) || !same_window {
+			let next = Self::configured(definition, now)?;
+			// Only a preloaded row for this exact interval can be adopted.
+			if self.unit != next.unit
+				|| self.window_start != next.window_start
+				|| self.window_end != next.window_end
+			{
+				*self = next;
+				return Ok(());
+			}
 		}
-		self.rolling = rolling;
 		self.definition = Some(definition.clone());
 		Ok(())
 	}
 
-	/// Advances an expired counter to the epoch-aligned fixed window containing `now`. Counters
-	/// without a window never expire.
 	fn refresh(&mut self, now: UnixDate) {
-		if now < self.window_end {
-			return;
+		if now >= self.window_end
+			&& let Some(definition) = &self.definition
+		{
+			*self = Self::configured(definition, now).expect("budget window was validated");
 		}
-		(self.window_start, self.window_end) =
-			budget_window(now, self.rolling).expect("budget duration was validated");
-		self.amount = Decimal::ZERO;
-		self.pending = Decimal::ZERO;
-		self.updated_at = now;
 	}
 }
 
@@ -116,6 +120,7 @@ struct PendingBudgetUsage {
 
 #[derive(Debug, Clone)]
 struct BudgetDefinition {
+	kubernetes_window: Option<KubernetesWindow>,
 	api_key_id: String,
 	api_key: String,
 	budget: Budget,
@@ -302,6 +307,7 @@ impl BudgetExceededAction {
 
 #[derive(Debug, Clone)]
 pub struct MatchedBudgets {
+	pub(crate) kubernetes_window: Option<KubernetesWindow>,
 	pub(crate) attribute: bool,
 	pub(crate) api_key: String,
 	pub(crate) api_key_id: String,
@@ -318,7 +324,9 @@ fn attribute_id(scope: &str) -> String {
 
 impl MatchedBudgets {
 	fn id(&self, budget: &Budget) -> String {
-		if self.attribute {
+		if let Some(window) = &self.kubernetes_window {
+			window.id(&self.api_key_id, budget.limit.unit)
+		} else if self.attribute {
 			attribute_id(&self.api_key_id)
 		} else {
 			budget_id(&self.api_key_id, budget)
@@ -438,8 +446,7 @@ impl BudgetPolicy {
 			self.configure_counter(budget_id, definition, now)?;
 		}
 		for mut counter in self.counters.iter_mut() {
-			if !counter.key().starts_with("attribute:") && !registration.keys.contains_key(counter.key())
-			{
+			if counter.key().starts_with("api-key:") && !registration.keys.contains_key(counter.key()) {
 				counter.definition = None;
 			}
 		}
@@ -482,6 +489,7 @@ impl BudgetPolicy {
 			for budget in &budgets.budgets {
 				let budget_id = budget_id(&budgets.api_key_id, budget);
 				let definition = BudgetDefinition {
+					kubernetes_window: None,
 					api_key_id: budgets.api_key_id.clone(),
 					api_key: budgets.api_key.clone(),
 					budget: budget.clone(),
@@ -655,6 +663,7 @@ mod tests {
 
 	fn definition(api_key: &str, budget: &Budget) -> BudgetDefinition {
 		BudgetDefinition {
+			kubernetes_window: None,
 			api_key_id: api_key.to_owned(),
 			api_key: api_key.to_owned(),
 			budget: budget.clone(),
