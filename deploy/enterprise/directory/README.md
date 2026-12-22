@@ -191,3 +191,14 @@ SELECT agw_directory_map(current_schema(), 'a', 'one', 'east',
 每批最多 100 个 UID。最后两个可选业务参数分别为组织中的有效用户 ID 和失效时间（Unix 秒）。归属只用于计量，不授予资源访问权限。跨组织或跨工作空间改派前，原管理方必须先释放映射，包括已过期映射。释放时将维度、用户和截止时间同时置为 SQL NULL，同样需要预览和确认。归档后可以按原目录 UID、组织和工作空间释放已有映射，无法再为该空间新增映射。遇到 SQLSTATE 40001 时重新读取清单并预览。历史仅追加，`down.sql` 删除接口并保留归属记录和观测清单。回滚时同时停止清单同步和所有归属读取。重新启用前清空过期清单并重新核对资源与绑定。
 
 执行 `bash test.sh` 可在隔离的 PostgreSQL 17 中验证多集群同名、批量关联、冲突、重放、停用、释放和回滚。
+
+清单同步和请求查询使用独立的数据库角色，仅授予目标 schema 的 USAGE 及下列函数的 EXECUTE。按集群信任域隔离数据库角色和 schema，函数参数中的集群名用于定位数据，不构成访问控制。
+
+```sql
+GRANT EXECUTE ON FUNCTION agw_directory_scan, agw_directory_observe TO inventory_writer;
+GRANT EXECUTE ON FUNCTION agw_directory_resolve TO usage_reader;
+```
+
+同步方先调用 `agw_directory_scan(current_schema(), 'east')` 取得一次性 UUID，然后读取完整监听范围。使用单独的短事务提交 `agw_directory_observe(current_schema(), 'east', ticket, inventory, declared)`。inventory 为包含 uid、api_version、kind、namespace 和 name 的 JSON 数组，declared 为声明维度 ID 的 text 数组。只在确认清单为空时提交空数组。读取失败或分页中断时禁止提交。更新的扫描会使旧凭据失效，租约从扫描开始计算 60 秒。删除维度会保守地重置该清单中携带此维度的登记，相关归属需要重新确认。
+
+请求开始时调用 `agw_directory_resolve(current_schema(), 'east', 'uid-red', 'gateway.networking.k8s.io/v1', 'HTTPRoute', 'red', 'chat')`。成功返回归属及映射版本，未命中或查询不可用时按未解析处理，不回退到名称或上一个版本。历史请求保留当次结果。同步前发生的集群变动有传播延迟，清单不能作为授权依据。

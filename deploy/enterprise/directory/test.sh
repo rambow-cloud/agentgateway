@@ -47,6 +47,7 @@ sql <profiles_test.sql
 sql <mappings.sql
 sql <mappings.sql
 sql <mappings_test.sql
+sql <resolution_test.sql
 # Hold the last row until the first row's lease expires during confirmation.
 sql <<'SQL'
 INSERT INTO agw_directory_resources(cluster,uid,api_version,kind,namespace,name,dimensions,observed_until)

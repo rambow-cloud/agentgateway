@@ -115,4 +115,5 @@ BEGIN
     RETURN preview;
 END $$;
 REVOKE EXECUTE ON FUNCTION agw_directory_map FROM PUBLIC;
+\ir resolution.sql
 COMMIT;
