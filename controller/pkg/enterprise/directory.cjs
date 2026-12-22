@@ -192,6 +192,109 @@ async function run() {
 			);
 			await snap(label + "-reserved");
 		}
+		// Both management paths operate on one directory, with real writes and generation checks.
+		await open(standalone);
+		const change = async (change, status = 200) => {
+			const actual = await page.evaluate(async (body) => {
+				const path = "/api/config/access";
+				const { generation } = await (await fetch(path)).json();
+				return (
+					await fetch(path + "?waitForReload=true", {
+						method: "PUT",
+						headers: {
+							"Content-Type": "application/json",
+							"If-Match": String(generation),
+							"X-Requested-With": "agentgateway",
+							"X-Agentgateway-Expected-Subject": encodeURIComponent(
+								JSON.stringify("alice"),
+							),
+						},
+						body: JSON.stringify(body),
+					})
+				).status;
+			}, change);
+			expect(actual, change.action).toBe(status);
+		};
+		const organization = "north",
+			user = "dev";
+		for (const id of [user, "owner", "analyst"])
+			await change({ action: "saveUser", value: { id, name: id } });
+		const north = {
+			id: organization,
+			name: "North",
+			admins: ["owner"],
+			members: [user, "analyst"],
+			allowedModels: [],
+		};
+		await change({ action: "saveOrganization", value: north });
+		for (const workspace of ["design", "research"]) {
+			await change({
+				action: "saveWorkspace",
+				value: {
+					organization,
+					id: workspace,
+					name: workspace,
+					allowedModels: [],
+				},
+			});
+			await change({
+				action: "saveBinding",
+				value: {
+					scope: { organization, workspace, user },
+					role: "developer",
+					allowedModels: [],
+				},
+			});
+		}
+		await change({
+			action: "saveGroup",
+			value: {
+				organization,
+				id: "staff",
+				kind: "group",
+				name: "Staff",
+				members: ["analyst"],
+				grants: [{ workspace: "design", role: "viewer", allowedModels: [] }],
+			},
+		});
+		await change(
+			{ action: "saveOrganization", value: { ...north, members: ["analyst"] } },
+			422,
+		);
+		await change(
+			{ action: "saveOrganization", value: { ...north, admins: [] } },
+			422,
+		);
+		const modes = [
+			["standalone", standalone],
+			["kubernetes", kubernetes],
+		];
+		const memberships = async (origin) => {
+			await open(origin);
+			await page.getByRole("tab", { name: "Memberships", exact: true }).click();
+			await expect(row("north / research / dev")).toContainText("Developer");
+			const analyst = row("north / design / analyst");
+			await expect(analyst).toContainText("Inherited from group");
+			await expect(analyst.getByRole("button", { name: "Remove" })).toHaveCount(
+				0,
+			);
+		};
+		for (const [label, origin] of modes) {
+			await memberships(origin);
+			await snap(label + "-members");
+			await row("north / design / dev")
+				.getByRole("button", { name: "Remove" })
+				.click();
+			await expect(dialog).toContainText("this workspace only");
+			await snap(label + "-impact");
+		}
+		await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+		await expect(dialog).toHaveCount(0);
+		for (const [label, origin] of modes) {
+			await memberships(origin);
+			await expect(row("north / design / dev")).toHaveCount(0);
+			await snap(label + "-removed");
+		}
 		expect(errors).toEqual([]);
 	} finally {
 		await browser.close();

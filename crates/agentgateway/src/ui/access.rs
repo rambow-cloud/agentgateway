@@ -588,10 +588,10 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 					a.binding.scope == b.binding.scope
 				});
 			} else {
-				if let Some(direct)=dir.bindings.iter().find(|b|b.scope==scope) {
-				audit::summary(format!("Direct role {:?} → none",direct.role));
-			}
-			dir.bindings.retain(|b| b.scope != scope);
+				if let Some(direct) = dir.bindings.iter().find(|b| b.scope == scope) {
+					audit::summary(format!("Direct role {:?} → none", direct.role));
+				}
+				dir.bindings.retain(|b| b.scope != scope);
 				if dir.inherited.contains(&scope) {
 					dir.exclusions.push(scope);
 				}
@@ -795,11 +795,15 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 			{
 				return Err(conflict("Organization name already in use."));
 			}
-			let existing=dir.organizations.iter().find(|o|o.id==value.id);
+			let existing = dir.organizations.iter().find(|o| o.id == value.id);
 			if let Some(old) = existing {
-				if !old.admins.is_empty() && old.admins!=value.admins &&
-					!value.admins.iter().any(|id|!dir.suspended.contains(id)) {
-					return Err(conflict("Assign another active organization administrator first."));
+				if !old.admins.is_empty()
+					&& old.admins != value.admins
+					&& !value.admins.iter().any(|id| !dir.suspended.contains(id))
+				{
+					return Err(conflict(
+						"Assign another active organization administrator first.",
+					));
 				}
 				if old.allowed_models != value.allowed_models {
 					dir
@@ -818,7 +822,7 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 								.is_some_and(|id| old.admins.contains(id) && !value.admins.contains(id)))
 				});
 			}
-			audit::organization_members(existing,&value);
+			audit::organization_members(existing, &value);
 			replace(&mut dir.organizations, value, |a, b| a.id == b.id);
 		},
 		RemoveOrganization { id } => {
@@ -908,8 +912,17 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 		},
 		SuspendUser { id } | OffboardUser { id } | ResumeUser { id } => {
 			require(who.platform_admin && !who.is(&id) && dir.users.iter().any(|u| u.id == id))?;
-			if offboard && dir.organizations.iter().any(|o|o.admins.contains(&id) && !o.admins.iter().any(|a|a!=&id && !dir.suspended.contains(a))) {
-				return Err(conflict("Assign another active organization administrator before offboarding. Suspend the account to block access immediately."));
+			if offboard
+				&& dir.organizations.iter().any(|o| {
+					o.admins.contains(&id)
+						&& !o
+							.admins
+							.iter()
+							.any(|a| a != &id && !dir.suspended.contains(a))
+				}) {
+				return Err(conflict(
+					"Assign another active organization administrator before offboarding. Suspend the account to block access immediately.",
+				));
 			}
 			if resume {
 				require(!dir.exits.iter().any(|e| e.user == id))?;
@@ -1029,8 +1042,8 @@ fn edit(dir: &mut Directory, who: &Principal, change: Change) -> Result<(), Erro
 				.find(|b| b.scope == scope)
 				.ok_or_else(denied)?;
 			require(who.permissions(dir).can_manage(old))?;
-			if let Some(direct)=dir.bindings.iter().find(|b|b.scope==scope) {
-				audit::summary(format!("Direct role {:?} → none",direct.role));
+			if let Some(direct) = dir.bindings.iter().find(|b| b.scope == scope) {
+				audit::summary(format!("Direct role {:?} → none", direct.role));
 			}
 			dir.bindings.retain(|b| b.scope != scope);
 		},
@@ -1658,21 +1671,38 @@ mod tests {
 
 	#[test]
 	fn transfer_organization_before_removing_the_last_admin() {
-		let mut d=directory();
-		let root=Principal {platform_admin:true,..actor("root")};
-		let mut org=d.organizations[0].clone();
+		let mut d = directory();
+		let root = Principal {
+			platform_admin: true,
+			..actor("root")
+		};
+		let mut org = d.organizations[0].clone();
 		org.admins.clear();
-		assert!(edit(&mut d,&root,Change::SaveOrganization{value:org.clone()}).is_err());
-		let offboard=||Change::OffboardUser{id:"owner".into()};
-		assert!(edit(&mut d,&root,offboard()).is_err());
-		edit(&mut d,&root,Change::SuspendUser{id:"owner".into()}).unwrap();
+		assert!(
+			edit(
+				&mut d,
+				&root,
+				Change::SaveOrganization { value: org.clone() }
+			)
+			.is_err()
+		);
+		let offboard = || Change::OffboardUser { id: "owner".into() };
+		assert!(edit(&mut d, &root, offboard()).is_err());
+		edit(&mut d, &root, Change::SuspendUser { id: "owner".into() }).unwrap();
 		assert!(d.suspended.contains("owner"));
-		org.admins=vec!["member".into()];
+		org.admins = vec!["member".into()];
 		d.suspended.insert("member".into());
-		assert!(edit(&mut d,&root,Change::SaveOrganization{value:org.clone()}).is_err());
+		assert!(
+			edit(
+				&mut d,
+				&root,
+				Change::SaveOrganization { value: org.clone() }
+			)
+			.is_err()
+		);
 		d.suspended.remove("member");
-		edit(&mut d,&root,Change::SaveOrganization{value:org}).unwrap();
-		edit(&mut d,&root,offboard()).unwrap();
+		edit(&mut d, &root, Change::SaveOrganization { value: org }).unwrap();
+		edit(&mut d, &root, offboard()).unwrap();
 		assert!(actor("member").permissions(&d).org_admin("a"));
 		assert!(!actor("member").permissions(&d).org_admin("b"));
 	}

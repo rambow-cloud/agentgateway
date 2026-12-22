@@ -344,7 +344,21 @@ ui:
         print("Department inheritance, tenant isolation and key revocation verified")
 
         original = next(o for o in get()["organizations"] if o["id"] == "a")
+        write("saveOrganization", value=dict(original, admins=[]), status=422)
+        write("offboardUser", id="owner", status=422)
+        write("saveOrganization", value=dict(original, admins=["owner", "dev"]))
         write("saveOrganization", value=dict(original, provisioner="sync-a"))
+        changes = request(
+            port, "/api/audit?resource=organizationMember&organization=a", **auth("auditor")
+        )["events"]
+        assert {
+            "Organization role member → administrator + member",
+            "Organization role administrator + member → member",
+        } <= {
+            e["summary"]
+            for e in changes
+            if e["target"] == "dev" and e["actor"] == "platform-admin" and e["status"] == 200
+        }
         scim = "/api/scim/a/v2/"
         service = auth("sync-a")
         request(port, scim + "Users", status=403, **auth("owner"))
@@ -679,6 +693,14 @@ ui:
         )["events"]
         assert any(
             "developer → viewer" in e["summary"] and "grants changed" in e["summary"]
+            for e in history
+        )
+        assert any(
+            e["action"] == "removeBinding"
+            and e["actor"] == "owner"
+            and e["target"] == "dev"
+            and e["summary"] == "Direct role Developer → none"
+            and e["status"] == 200
             for e in history
         )
         assert w.models(key) == []
