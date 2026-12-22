@@ -495,7 +495,8 @@ policies:
 			.attributes
 			.insert("agentgateway.user".into(), json!("other"));
 		auth.limit_logs("logs", &mut filters).unwrap();
-		assert_eq!(filters.attributes["agentgateway.user"], "alice@example.org");
+		assert_eq!(filters.owner.as_deref(), Some("alice@example.org"));
+		assert!(!filters.attributes.contains_key("agentgateway.user"));
 		let mut key = crate::config_store::PreparedResource {
 			kind: crate::config_store::ConfigResourceKind::LlmApiKey,
 			id: "test".into(),

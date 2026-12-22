@@ -183,7 +183,9 @@ impl SqliteLogStore {
 			.map(|row| row_to_analytics_bucket(row, from, bucket_seconds, &request))
 			.collect::<Result<Vec<_>, _>>()?;
 		let groups = groups_from_buckets(&buckets);
-		let filter_options = self.analytics_filter_options(&time_range).await?;
+		let filter_options = self
+			.analytics_filter_options(&time_range, &request.filters.visibility())
+			.await?;
 		Ok(AnalyticsSummaryResponse {
 			time_range,
 			bucket_seconds,
@@ -196,6 +198,7 @@ impl SqliteLogStore {
 	async fn analytics_filter_options(
 		&self,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
 		let mut options = analytics_filter_option_map();
 		self
@@ -204,20 +207,35 @@ impl SqliteLogStore {
 				"requestModel",
 				"gen_ai_request_model",
 				time_range,
+				scope,
 			)
 			.await?;
 		self
-			.push_distinct_column_options(&mut options, "provider", "gen_ai_provider_name", time_range)
+			.push_distinct_column_options(
+				&mut options,
+				"provider",
+				"gen_ai_provider_name",
+				time_range,
+				scope,
+			)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "agentgateway.user", time_range)
+			.push_distinct_attribute_options(&mut options, "agentgateway.user", time_range, scope)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "agentgateway.group", time_range)
+			.push_distinct_attribute_options(&mut options, "agentgateway.group", time_range, scope)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "user_agent.name", time_range)
+			.push_distinct_attribute_options(&mut options, "user_agent.name", time_range, scope)
 			.await?;
+		self
+			.push_distinct_attribute_options(&mut options, "agw.api_key.name", time_range, scope)
+			.await?;
+		if let Some(user) = &scope.owner
+			&& !options["agentgateway.user"].is_empty()
+		{
+			options.insert("agentgateway.user".into(), vec![user.clone()]);
+		}
 		for values in options.values_mut() {
 			values.sort();
 		}
@@ -230,6 +248,7 @@ impl SqliteLogStore {
 		key: &str,
 		column: &'static str,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<()> {
 		let mut qb = QueryBuilder::<Sqlite>::new("SELECT DISTINCT ");
 		qb.push(column);
@@ -243,7 +262,7 @@ impl SqliteLogStore {
 		qb.push(" IS NOT NULL AND ");
 		qb.push(column);
 		qb.push(" != ''");
-		push_filters(&mut qb, Some(time_range), &LogFilters::default());
+		push_filters(&mut qb, Some(time_range), scope);
 		qb.push(" ORDER BY value LIMIT ");
 		qb.push_bind(ANALYTICS_FILTER_OPTION_LIMIT);
 		for row in qb.build().fetch_all(&self.pool).await? {
@@ -257,16 +276,17 @@ impl SqliteLogStore {
 		options: &mut std::collections::BTreeMap<String, Vec<String>>,
 		key: &str,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<()> {
 		if let Some(column) = promoted_attribute_column(key) {
 			return self
-				.push_distinct_column_options(options, key, column, time_range)
+				.push_distinct_column_options(options, key, column, time_range, scope)
 				.await;
 		}
 		let mut qb = QueryBuilder::<Sqlite>::new("SELECT DISTINCT CAST(");
 		push_attr_extract_query(&mut qb, key);
 		qb.push(" AS TEXT) AS value FROM request_logs WHERE 1=1");
-		push_filters(&mut qb, Some(time_range), &LogFilters::default());
+		push_filters(&mut qb, Some(time_range), scope);
 		qb.push(" ORDER BY value LIMIT ");
 		qb.push_bind(ANALYTICS_FILTER_OPTION_LIMIT);
 		for row in qb.build().fetch_all(&self.pool).await? {
@@ -310,6 +330,7 @@ fn analytics_filter_option_map() -> std::collections::BTreeMap<String, Vec<Strin
 		("agentgateway.user".to_string(), Vec::new()),
 		("agentgateway.group".to_string(), Vec::new()),
 		("user_agent.name".to_string(), Vec::new()),
+		("agw.api_key.name".to_string(), Vec::new()),
 	]
 	.into()
 }
@@ -349,6 +370,12 @@ fn push_filters(
 	time_range: Option<&TimeRange>,
 	filters: &LogFilters,
 ) {
+	if let Some(owner) = &filters.owner {
+		// Older writers trimmed the indexed column. Only the original JSON string
+		// can establish ownership for distinct subjects such as "a" and " a ".
+		qb.push(" AND agentgateway_user = ").push_bind(owner.trim());
+		qb.push(r#" AND json_type(attributes_json, '$."agentgateway.user"') = 'text' AND json_extract(attributes_json, '$."agentgateway.user"') = "#).push_bind(owner);
+	}
 	if let Some(from) = time_range.and_then(|r| r.from) {
 		qb.push(" AND completed_at >= ");
 		qb.push_bind(from);
@@ -387,7 +414,11 @@ fn push_filters(
 		qb.push(" AS TEXT) IN (");
 		let mut separated = qb.separated(", ");
 		for value in values {
-			separated.push_bind(sqlite_attr_value(value));
+			separated.push_bind(if key == "agw.api_key.name" {
+				value
+			} else {
+				sqlite_attr_value(value)
+			});
 		}
 		separated.push_unseparated(")");
 	}
@@ -652,6 +683,35 @@ INSERT INTO request_logs VALUES (
 			"includeDistributions": true,
 			"bucketSeconds": 1,
 		}))?;
+		// Chart selections must not hide other available options, but owner
+		// restrictions always apply to distinct values.
+		sqlx::query(r#"UPDATE request_logs SET agentgateway_user='new', agentgateway_group=id, user_agent_name=id, gen_ai_provider_name=id,
+			attributes_json=json_set(attributes_json,'$."agentgateway.user"',CASE id WHEN 'old' THEN ' new ' ELSE 'new' END,
+			'$."agw.api_key.name"',CASE id WHEN 'old' THEN '1' ELSE 'true' END)"#)
+			.execute(&store.pool).await?;
+		let mut scoped = request.clone();
+		scoped.filters.owner = Some("new".into());
+		let mut key = request.clone();
+		key
+			.filters
+			.attributes
+			.insert("agw.api_key.name".into(), json!("true"));
+		let matching = store.analytics_summary(key).await?;
+		assert_eq!(matching.buckets.len(), 1);
+		assert_eq!(matching.buckets[0].totals.total_tokens, 150);
+		scoped.filters.provider.push("old".into());
+		let own = store.analytics_summary(scoped).await?;
+		assert!(own.buckets.is_empty());
+		for key in [
+			"agentgateway.user",
+			"agentgateway.group",
+			"user_agent.name",
+			"provider",
+		] {
+			assert_eq!(own.filter_options[key], ["new"]);
+		}
+		assert_eq!(own.filter_options["agw.api_key.name"], ["true"]);
+		assert!(serde_json::from_value::<LogFilters>(json!({"owner":"other"})).is_err());
 		let summary = store.analytics_summary(request.clone()).await?;
 		assert_eq!(summary.buckets.len(), 2);
 		assert_eq!(

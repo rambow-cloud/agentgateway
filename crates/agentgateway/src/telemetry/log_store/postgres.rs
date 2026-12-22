@@ -122,7 +122,9 @@ impl PostgresLogStore {
 			.map(|row| row_to_analytics_bucket(row, from, bucket_seconds, &request))
 			.collect::<Result<Vec<_>, _>>()?;
 		let groups = groups_from_buckets(&buckets);
-		let filter_options = self.analytics_filter_options(&time_range).await?;
+		let filter_options = self
+			.analytics_filter_options(&time_range, &request.filters.visibility())
+			.await?;
 		Ok(AnalyticsSummaryResponse {
 			time_range,
 			bucket_seconds,
@@ -135,6 +137,7 @@ impl PostgresLogStore {
 	async fn analytics_filter_options(
 		&self,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
 		let mut options = analytics_filter_option_map();
 		self
@@ -143,20 +146,35 @@ impl PostgresLogStore {
 				"requestModel",
 				"gen_ai_request_model",
 				time_range,
+				scope,
 			)
 			.await?;
 		self
-			.push_distinct_column_options(&mut options, "provider", "gen_ai_provider_name", time_range)
+			.push_distinct_column_options(
+				&mut options,
+				"provider",
+				"gen_ai_provider_name",
+				time_range,
+				scope,
+			)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "agentgateway.user", time_range)
+			.push_distinct_attribute_options(&mut options, "agentgateway.user", time_range, scope)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "agentgateway.group", time_range)
+			.push_distinct_attribute_options(&mut options, "agentgateway.group", time_range, scope)
 			.await?;
 		self
-			.push_distinct_attribute_options(&mut options, "user_agent.name", time_range)
+			.push_distinct_attribute_options(&mut options, "user_agent.name", time_range, scope)
 			.await?;
+		self
+			.push_distinct_attribute_options(&mut options, "agw.api_key.name", time_range, scope)
+			.await?;
+		if let Some(user) = &scope.owner
+			&& !options["agentgateway.user"].is_empty()
+		{
+			options.insert("agentgateway.user".into(), vec![user.clone()]);
+		}
 		for values in options.values_mut() {
 			values.sort();
 		}
@@ -169,6 +187,7 @@ impl PostgresLogStore {
 		key: &str,
 		column: &'static str,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<()> {
 		let mut qb = QueryBuilder::<Postgres>::new("SELECT DISTINCT ");
 		qb.push(column);
@@ -177,7 +196,7 @@ impl PostgresLogStore {
 		qb.push(" IS NOT NULL AND ");
 		qb.push(column);
 		qb.push(" != ''");
-		push_filters(&mut qb, Some(time_range), &LogFilters::default());
+		push_filters(&mut qb, Some(time_range), scope);
 		qb.push(" ORDER BY value LIMIT ");
 		qb.push_bind(ANALYTICS_FILTER_OPTION_LIMIT);
 		for row in qb.build().fetch_all(&self.pool).await? {
@@ -191,16 +210,17 @@ impl PostgresLogStore {
 		options: &mut std::collections::BTreeMap<String, Vec<String>>,
 		key: &str,
 		time_range: &TimeRange,
+		scope: &LogFilters,
 	) -> anyhow::Result<()> {
 		if let Some(column) = promoted_attribute_column(key) {
 			return self
-				.push_distinct_column_options(options, key, column, time_range)
+				.push_distinct_column_options(options, key, column, time_range, scope)
 				.await;
 		}
 		let mut qb = QueryBuilder::<Postgres>::new("SELECT DISTINCT attributes_json ->> ");
 		qb.push_bind(key);
 		qb.push(" AS value FROM request_logs WHERE 1=1");
-		push_filters(&mut qb, Some(time_range), &LogFilters::default());
+		push_filters(&mut qb, Some(time_range), scope);
 		qb.push(" ORDER BY value LIMIT ");
 		qb.push_bind(ANALYTICS_FILTER_OPTION_LIMIT);
 		for row in qb.build().fetch_all(&self.pool).await? {
@@ -429,6 +449,7 @@ fn analytics_filter_option_map() -> std::collections::BTreeMap<String, Vec<Strin
 		("agentgateway.user".to_string(), Vec::new()),
 		("agentgateway.group".to_string(), Vec::new()),
 		("user_agent.name".to_string(), Vec::new()),
+		("agw.api_key.name".to_string(), Vec::new()),
 	]
 	.into()
 }
@@ -455,6 +476,14 @@ fn push_filters(
 	time_range: Option<&TimeRange>,
 	filters: &LogFilters,
 ) {
+	if let Some(owner) = &filters.owner {
+		// Older writers trimmed the indexed column. Only the original JSON string
+		// can establish ownership for distinct subjects such as "a" and " a ".
+		qb.push(" AND agentgateway_user = ").push_bind(owner.trim());
+		qb.push(" AND attributes_json -> 'agentgateway.user' = to_jsonb(")
+			.push_bind(owner)
+			.push("::text)");
+	}
 	if let Some(from) = time_range.and_then(|r| r.from) {
 		qb.push(" AND completed_at >= ");
 		qb.push_bind(from);

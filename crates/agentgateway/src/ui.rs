@@ -360,9 +360,8 @@ impl AuthorizationContext {
 			if !p.allows(resource, management::Access::View, None, Some(user)) {
 				return Err(access::denied());
 			}
-			filters
-				.attributes
-				.insert("agentgateway.user".into(), Value::String(user.into()));
+			filters.attributes.remove("agentgateway.user");
+			filters.owner = Some(user.to_owned());
 		}
 		Ok(())
 	}
