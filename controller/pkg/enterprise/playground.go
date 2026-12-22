@@ -296,12 +296,19 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Inference access denied", 403)
 		return
 	}
-	if mcp && (resp.StatusCode == 400 || resp.StatusCode == 500) && elicitationChallenge(resp.Body) {
-		// The gateway can supply an arbitrary URL. Never follow or reflect it.
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"error":"elicitation_required"}`)
-		return
+	if mcp && (resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 500) {
+		body := mcpErrorBody(resp.Body)
+		if up.Header.Get("Mcp-Session-Id") != "" && sessionEnded(resp.StatusCode, body) {
+			http.Error(w, "MCP session ended", http.StatusGone)
+			return
+		}
+		if resp.StatusCode != 404 && elicitationChallenge(body) {
+			// The gateway can supply an arbitrary URL. Never follow or reflect it.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"elicitation_required"}`)
+			return
+		}
 	}
 	if resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 422 {
 		http.Error(w, "Model or request unavailable", 422)
@@ -337,14 +344,38 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 }
 
+func mcpErrorBody(body io.Reader) []byte {
+	data, err := io.ReadAll(io.LimitReader(body, 4097))
+	if err != nil || len(data) > 4096 {
+		return nil
+	}
+	return data
+}
+
+// Stateful targets can invalidate a session after a grant changes. Never
+// replay a tool call or infer the grant state from a transport error.
+func sessionEnded(status int, body []byte) bool {
+	if status == 404 {
+		return strings.TrimSpace(string(body)) == "session not found"
+	}
+	var rpc struct {
+		Version string `json:"jsonrpc"`
+		Error   struct {
+			Code    int
+			Message string
+		}
+	}
+	return status == 500 && json.Unmarshal(body, &rpc) == nil && rpc.Version == "2.0" &&
+		rpc.Error.Code == -32603 && rpc.Error.Message == "failed to send message"
+}
+
 // Interactive elicitation is a gateway HTTP challenge, not a JSON-RPC tool
 // call. A credential can be granted out of band. Never replay the request.
-func elicitationChallenge(body io.Reader) bool {
+func elicitationChallenge(data []byte) bool {
 	var challenge struct {
 		URL string `json:"url"`
 	}
-	data, err := io.ReadAll(io.LimitReader(body, 4097))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &challenge) != nil {
+	if json.Unmarshal(data, &challenge) != nil {
 		return false
 	}
 	u, err := url.Parse(challenge.URL)

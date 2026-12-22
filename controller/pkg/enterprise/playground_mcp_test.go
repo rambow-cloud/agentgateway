@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,7 @@ import (
 const petAudience = "solo-connector://enterpriseagentgateway.solo.io/EnterpriseAgentgatewayBackend/agentgateway-system/petstore/"
 
 func petstoreGateway(t *testing.T) *httptest.Server {
+	var connectorCalls atomic.Int32
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc toolRPC
 		if r.Method != "POST" || r.URL.RequestURI() != "/petstore-mcp" || r.Header.Get("X-Inference-Key") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != "" || r.Referer() != "" || r.Header.Get("Authorization") != "Bearer inference-only" || json.NewDecoder(r.Body).Decode(&rpc) != nil || !rpc.valid() {
@@ -55,6 +57,15 @@ func petstoreGateway(t *testing.T) *httptest.Server {
 			result = `{"tools":[{"name":"get-inventory_get-inventory","description":"Returns pet inventories by status.","inputSchema":{"type":"object"}},{"name":"get-pet-by-id_get-pet-by-id","description":"Find pet by ID.","inputSchema":{"type":"object","properties":{"petId":{"type":"integer"}},"required":["petId"]}}]}`
 		case "tools/call":
 			if version == "2025-11-25" {
+				switch connectorCalls.Add(1) {
+				case 2:
+					http.Error(w, "session not found", 404)
+					return
+				case 3:
+					w.WriteHeader(500)
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"error":{"code":-32603,"message":"failed to send message","data":"private"}}`, *rpc.ID)
+					return
+				}
 				respond(w, fields{"jsonrpc": "2.0", "id": rpc.ID, "result": fields{"isError": true, "content": []fields{{"type": "text", "text": "Authorize Petstore to continue: " + grant("get-pet-by-id")}}}})
 				return
 			}
@@ -101,4 +112,14 @@ func checkMcpAccess(t *testing.T, api, restricted API, token string, route, back
 		probe(api, init, 409)
 		q.Set(key, old)
 	}
+}
+
+func TestSessionEnded(t *testing.T) {
+	const revoked = `{"jsonrpc":"2.0","error":{"code":-32603,"message":"failed to send message"}}`
+	require.True(t, sessionEnded(500, []byte(revoked)))
+	require.False(t, sessionEnded(400, []byte(revoked)))
+	require.False(t, sessionEnded(500, []byte(strings.Replace(revoked, "-32603", "-32042", 1))))
+	require.False(t, sessionEnded(500, []byte(strings.Replace(revoked, "message", "diagnostic", 1))))
+	require.False(t, sessionEnded(404, []byte("route unavailable")))
+	require.True(t, sessionEnded(404, []byte("session not found")))
 }

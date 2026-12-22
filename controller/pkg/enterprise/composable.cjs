@@ -55,7 +55,10 @@ async function run() {
 			await snap("standalone");
 		}
 		await checkConnectorHints(page, process.argv[4], button, snap);
-		expect(rpc.splice(0)).toEqual(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
+		const connect = ["initialize", "notifications/initialized", "tools/list"];
+		expect(rpc.splice(0)).toEqual([
+			...connect, "tools/call", "tools/call", ...connect, "tools/call", ...connect,
+		]);
 		for (const [index, origin] of process.argv.slice(2, 4).entries()) {
 			try {
 				await page.goto(origin + "/ui/composable-mcp");
@@ -359,6 +362,20 @@ async function checkConnectorHints(page, origin, button, snap) {
 		await tab.screenshot({ path: path.join(process.env.AGW_SCREENSHOTS, "connector-selected.png"), animations: "disabled" });
 	}
 	await tab.close();
+	for (const status of [404, 500]) {
+		await page.getByRole("button", { name: /get-inventory_get-inventory/ }).click();
+		await button("Run Tool").click();
+		await expect(page.getByText(/This MCP session ended/)).toBeVisible();
+		await expect(page.getByText("Disconnected", { exact: true })).toBeVisible();
+		await expect(button("Run Tool")).toHaveCount(0);
+		await expect(hints).toHaveCount(0);
+		await expect(page.locator("body")).not.toContainText(/private|fixture-session/);
+		await snap("connector-ended-" + status);
+		await button("Connect").click();
+		await expect(hints).toHaveCount(1);
+		await expect(page.getByText(/This MCP session ended/)).toHaveCount(0);
+	}
+	await snap("connector-reconnected");
 	await button("Connection Settings").click();
 	await expect(hints).toHaveCount(0);
 	page.off("request", collect);
@@ -370,5 +387,6 @@ async function checkConnectorHints(page, origin, button, snap) {
 		await snap(reply.status ? "connector-unavailable" : "connector-partial");
 		await page.unroute(backends);
 	}
-	expect(versions).toEqual([undefined, "2025-11-25", "2025-11-25", "2025-11-25"]);
+	const v = "2025-11-25";
+	expect(versions).toEqual([undefined, v, v, v, v, undefined, v, v, v, undefined, v, v]);
 }

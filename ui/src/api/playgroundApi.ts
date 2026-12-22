@@ -123,6 +123,8 @@ export type McpVersion = typeof managedMcpVersion | typeof connectorMcpVersion;
 
 export type McpAuth = 'session' | 'none' | { bearerToken: string; routeQuery?: string };
 
+export class McpSessionEnded extends Error {}
+
 export async function sendMcpJsonRpc(args: {
 	baseUrl: string;
 	sessionId?: string;
@@ -162,6 +164,10 @@ export async function sendMcpJsonRpc(args: {
 		args.signal?.throwIfAborted();
 		throw new Error(playgroundFetchErrorMessage(args.baseUrl, err));
 	}
+	if (query && args.sessionId && !initialize && response.status === 410)
+		throw new McpSessionEnded(
+			'This MCP session ended. Connect again to refresh the available tools.'
+		);
 	if (query && response.status === 400) {
 		const error = await response.json().catch(() => null);
 		if (
