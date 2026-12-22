@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Button, Input, Table, Tag } from 'antd';
+import { Button, Input, Table, Tag, Tooltip } from 'antd';
 import {
 	Check,
 	Pencil,
@@ -14,10 +14,12 @@ import { useEffect, useState } from 'react';
 
 import { getBudgetNamespaces } from '@/api/budgetsApi';
 import {
+	type BudgetEntry,
 	type BudgetFilter,
 	type BudgetRow,
 	budgetPeriod,
 	budgetState,
+	currentUsage,
 	entries,
 	filterBudgets,
 	scope,
@@ -31,33 +33,66 @@ import { useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import '@/components/BudgetTable.css';
 
 function Usage({ row }: { row: BudgetRow }) {
-	if (row.enforced === 'False') return <Tag color="warning">{row.reason || 'Not enforced'}</Tag>;
-	if (!row.budgetStatus)
-		return (
-			<span className="budget-muted">
-				{row.enforced === 'True' ? 'Enforced · ' : ''}Usage unavailable
-			</span>
-		);
-	const { usage, limit, window } = row.budgetStatus;
-	const ratio =
-		Number(limit.amount) > 0 ? Number(usage.used) / Number(limit.amount) : Number(usage.exceeded);
+	if (row.enforced === 'False') return '—';
 	return (
 		<div className="budget-usage">
-			<progress
-				aria-label="Budget usage"
-				max={1}
-				value={Math.min(1, ratio)}
-				className={usage.exceeded ? 'exceeded' : ''}
-			/>
+			{entries(row).map(entry => {
+				const usage = currentUsage(row, entry);
+				if (!usage)
+					return (
+						<span key={entry.name} className="budget-muted">
+							Usage unavailable
+						</span>
+					);
+				const ratio = Number(usage.used) / Number(entry.limit.amount);
+				const label = `${entry.name} · ${usage.used} / ${entry.limit.amount} ${entry.limit.unit}`;
+				return (
+					<progress
+						key={entry.name}
+						aria-label={label}
+						title={label}
+						max={1}
+						value={Math.min(1, ratio)}
+						className={usage.exceeded ? 'exceeded' : ''}
+					/>
+				);
+			})}
+		</div>
+	);
+}
+
+function Measurement({ row, entry }: { row: BudgetRow; entry: BudgetEntry }) {
+	const usage = currentUsage(row, entry);
+	if (!usage)
+		return row.enforced !== 'False' && entry.window ? <BudgetWindow window={entry.window} /> : null;
+	const amount = (value: string) => (
+		<DisplayLimit entry={{ ...entry, limit: { ...entry.limit, amount: value } }} />
+	);
+	return (
+		<div className="budget-usage">
 			<span>
-				{usage.used} / {limit.amount} {limit.unit}
+				Used {amount(usage.used)} · Remaining {amount(usage.remaining)}
 			</span>
-			{window.end !== null && (
-				<span className="budget-muted">
-					{window.expired ? 'Reset' : 'Resets'} {new Date(window.end).toLocaleString()}
+			{usage.subjects && Object.values(entry.subject ?? {}).includes('*') && (
+				<span>
+					{usage.subjects === 1
+						? '1 subject observed'
+						: `Highest usage across ${usage.subjects} subjects`}
 				</span>
 			)}
+			{usage.end !== null && <span>Resets {new Date(usage.end).toLocaleString()}</span>}
+			<span className="budget-muted">Last updated {new Date(usage.observed).toLocaleString()}</span>
 		</div>
+	);
+}
+
+function Enforcement({ row }: { row: BudgetRow }) {
+	if (row.enforced === 'True') return <Tag color="success">Enforced</Tag>;
+	if (row.enforced !== 'False') return '—';
+	return (
+		<Tooltip title={reasonText(row.reason) ?? row.reason}>
+			<Tag color="warning">Not enforced</Tag>
+		</Tooltip>
 	);
 }
 
@@ -81,7 +116,11 @@ function reasonText(reason: string | undefined) {
 function Details({ row }: { row: BudgetRow }) {
 	return (
 		<div className="budget-details">
-			{row.enforced === 'False' && reasonText(row.reason) && <p>{reasonText(row.reason)}</p>}
+			{row.enforced === 'False' && (
+				<p>
+					{row.reason} {reasonText(row.reason)}
+				</p>
+			)}
 			{entries(row).map(entry => (
 				<div key={entry.name}>
 					<strong>{entry.name}</strong>
@@ -104,9 +143,7 @@ function Details({ row }: { row: BudgetRow }) {
 					<span>
 						<DisplayLimit entry={entry} /> · {budgetPeriod(entry)}
 					</span>
-					{row.enforced !== 'False' && entry.window && !row.budgetStatus && (
-						<BudgetWindow window={entry.window} />
-					)}
+					<Measurement row={row} entry={entry} />
 					<Tag>{entry.onBudgetExceeded}</Tag>
 				</div>
 			))}
@@ -143,6 +180,21 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 	const [filter, setFilter] = useState<BudgetFilter>('all');
 	const [search, setSearch] = useState('');
 	const query = useConfigResourcesByKind('llm.budget', { watch: true });
+	// Drop expired values at the boundary, even if the next poll is slow.
+	const [boundary, setBoundary] = useState(0);
+	useEffect(() => {
+		const now = Date.now();
+		let next = Infinity;
+		for (const row of query.data?.resources ?? []) {
+			for (const entry of entries(row)) {
+				const end = currentUsage(row, entry)?.end;
+				if (end && end > Math.max(now, boundary)) next = Math.min(next, end);
+			}
+		}
+		if (next - now > 2147483647) return;
+		const timer = setTimeout(() => setBoundary(next), next - now);
+		return () => clearTimeout(timer);
+	}, [query.data, boundary]);
 	// Keep the original version during polling but discard drafts after revocation.
 	const revoked = action?.row && !stillEditable(action.row, query.data?.resources ?? []);
 	useEffect(() => {
@@ -200,18 +252,12 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 			<header>
 				<div style={{ flex: 1 }}>
 					<h2>Budgets</h2>
-					<p>Spend and token limits for gateway requests.</p>
+					<p>
+						{managed
+							? 'Spend and token limits selected by active gateway budget-enforcement policies.'
+							: 'Spend and token limits for gateway requests.'}
+					</p>
 				</div>
-				{(create || databaseRequired) && (
-					<Button
-						type="primary"
-						disabled={!create}
-						icon={<Plus size={16} />}
-						onClick={() => setAction({})}
-					>
-						{managed ? 'Create Budget' : 'New budget'}
-					</Button>
-				)}
 				<Button
 					shape="circle"
 					aria-label="Refresh budgets"
@@ -238,6 +284,11 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 					Some namespaces could not be read.
 				</StatusBanner>
 			)}
+			{query.data.usageUnavailable && (
+				<StatusBanner state="warn" title="Usage unavailable">
+					Could not load usage. Refresh to retry.
+				</StatusBanner>
+			)}
 			<div className="budget-controls">
 				{cards.map(([key, count, label, Icon]) => (
 					<button
@@ -252,6 +303,16 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 						<span>{label}</span>
 					</button>
 				))}
+				{(create || databaseRequired) && (
+					<Button
+						type="primary"
+						disabled={!create}
+						icon={<Plus size={16} />}
+						onClick={() => setAction({})}
+					>
+						{managed ? 'Create Budget' : 'New budget'}
+					</Button>
+				)}
 			</div>
 			{known.length < rows.length && (
 				<p className="budget-muted">
@@ -313,7 +374,8 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 							);
 						}
 					},
-					{ title: 'Usage', render: (_, row) => <Usage row={row} /> },
+					{ title: 'Status', hidden: !managed, render: (_, row) => <Enforcement row={row} /> },
+					{ title: 'Usage', width: 146, render: (_, row) => <Usage row={row} /> },
 					{
 						title: 'Actions',
 						hidden: !writable,

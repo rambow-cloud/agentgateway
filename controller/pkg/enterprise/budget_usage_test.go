@@ -2,6 +2,7 @@ package enterprise
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"testing"
@@ -26,7 +27,8 @@ func TestBudgetUsage(t *testing.T) {
 	}
 }
 
-func checkUsage(t *testing.T, kind string) {
+func usageStore(t *testing.T, kind string) (*sql.DB, func(string, ...any)) {
+	t.Helper()
 	if os.Getenv("AGW_TEST_CLICKHOUSE") != "1" {
 		t.Skip("set AGW_TEST_CLICKHOUSE=1 for isolated localhost:19009")
 	}
@@ -36,7 +38,7 @@ func checkUsage(t *testing.T, kind string) {
 	}
 	db, err := usage.Open(files, 1, 1)
 	require.NoError(t, err)
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	ctx := t.Context()
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -44,6 +46,12 @@ func checkUsage(t *testing.T, kind string) {
 		require.NoError(t, err)
 	}
 	exec("CREATE TEMPORARY TABLE otel_logs_json (Timestamp DateTime64(9), ResourceAttributes " + kind + ", LogAttributes " + kind + ")")
+	return db, exec
+}
+
+func checkUsage(t *testing.T, kind string) {
+	db, exec := usageStore(t, kind)
+	ctx := t.Context()
 	now := time.Now()
 	bounds := budgetWindow(now, "Day", "", "")
 	entry := fields{"name": "daily", "subject": fields{"user": "*"}, "window": fields{"unit": "Day"}, "limit": fields{"unit": "USD", "amount": int64(1)}}

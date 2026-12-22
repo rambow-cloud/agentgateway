@@ -34,7 +34,15 @@ export interface BudgetStatus {
 	updatedAt: number;
 }
 
+type EntryUsage = BudgetStatus['usage'] & {
+	start: number;
+	end: number | null;
+	observed: number;
+	subjects?: number;
+};
+
 export interface BudgetMetadata {
+	entryUsage?: Record<string, EntryUsage>;
 	editable?: boolean;
 	resourceVersion?: string;
 	partial?: boolean;
@@ -124,10 +132,29 @@ export function scope(row: BudgetRow) {
 			: 'Database';
 }
 
+export function currentUsage(row: BudgetRow, entry: BudgetEntry): EntryUsage | undefined {
+	if (row.partial || row.enforced === 'False') return;
+	const status = row.budgetStatus;
+	const usage =
+		status && !status.window.expired
+			? {
+					...status.usage,
+					start: status.window.start,
+					end: status.window.end,
+					observed: status.updatedAt
+				}
+			: row.enforced === 'True' && row.entryUsage && Object.hasOwn(row.entryUsage, entry.name)
+				? row.entryUsage[entry.name]
+				: undefined;
+	const now = Date.now();
+	if (usage && usage.start <= now && (usage.end === null || usage.end > now)) return usage;
+}
+
 export function budgetState(row: BudgetRow) {
 	if (row.enforced === 'False') return 'inactive';
-	if (row.partial || !row.budgetStatus) return 'unknown';
-	return row.budgetStatus.usage.exceeded ? 'exceeded' : 'within';
+	const measurements = entries(row).map(entry => currentUsage(row, entry));
+	if (measurements.some(m => m?.exceeded)) return 'exceeded';
+	return measurements.length && measurements.every(Boolean) ? 'within' : 'unknown';
 }
 
 export function filterBudgets(rows: BudgetRow[], filter: BudgetFilter, search: string) {

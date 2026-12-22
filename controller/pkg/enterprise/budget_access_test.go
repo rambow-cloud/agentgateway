@@ -1,10 +1,12 @@
 package enterprise
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	budgetconfig "github.com/agentgateway/agentgateway/controller/pkg/budgets"
 	"github.com/stretchr/testify/require"
@@ -158,21 +160,51 @@ func TestNativeBudgetBrowser(t *testing.T) {
 	if os.Getenv("AGW_TEST_BROWSER") != "1" {
 		t.Skip("set AGW_TEST_BROWSER=1")
 	}
+	budgetBrowser(t, false)
+}
+
+func TestBudgetUsageBrowser(t *testing.T) {
+	if os.Getenv("AGW_TEST_BROWSER") != "1" {
+		t.Skip("set AGW_TEST_BROWSER=1")
+	}
+	budgetBrowser(t, true)
+}
+
+func budgetBrowser(t *testing.T, live bool) {
 	issuer, id := testIdentity(t)
 	api := API{Operator: Operator{Client: contractCluster(t), Namespace: systemNS}, Identity: id, CostManagement: true}
 	id.namespaces = []string{systemNS}
 	id.cluster = "mgmt-cluster"
-	for _, name := range []string{"global", "per-key-budgets"} {
+	names := []string{"global", "per-key-budgets"}
+	var insert func(string, ...any)
+	if live {
+		api.Usage, insert = usageStore(t, "JSON")
+		names = append(names, "unassigned")
+	}
+	for _, name := range names {
 		o := contractSample(t, "budget")
 		o.SetName(name)
 		entry := fields{"name": name, "limit": fields{"unit": "USD", "amount": int64(1000000)}, "window": fields{"unit": "Month"}, "onBudgetExceeded": "Block"}
-		if name != "global" {
+		if name == "per-key-budgets" {
 			entry["limit"] = fields{"unit": "Tokens", "amount": int64(25)}
 			entry["window"] = fields{"unit": "Day"}
 			entry["subject"] = fields{"user": "alice"}
 		}
 		items := []any{entry}
-		if name == "global" {
+		if live {
+			if name == "per-key-budgets" {
+				items = append(items, fields{"name": "daily-cost", "subject": fields{"user": "*"}, "limit": fields{"unit": "USD", "amount": int64(10)}, "window": fields{"unit": "Day"}, "onBudgetExceeded": "Audit"})
+			}
+			for _, raw := range items {
+				item := raw.(fields)
+				key := entryID(systemNS, name, item)
+				bounds := budgetWindow(time.Now(), value(item, "window", "unit"), "", "")
+				amount := map[string]string{"global": "300000", "per-key-budgets": "27", "daily-cost": "3.25", "unassigned": "1000001"}[value(item, "name")]
+				data, err := json.Marshal([]fields{{"entry": key, "event": key, "scope": key, "amount": amount, "start": bounds["start"], "end": bounds["end"]}})
+				check(t, err)
+				insert("INSERT INTO otel_logs_json SELECT now64(),toJSONString(map('cluster_name',?))::JSON,toJSONString(map('agw.ai.budgets.charges',?))::JSON", id.cluster, string(data))
+			}
+		} else if name == "global" {
 			entry["window"] = fields{"unit": "Month", "alignment": "Calendar", "timeZone": "America/Nowhere"}
 		} else {
 			items = append(items, fields{"name": "engineering", "subject": fields{"department": "engineering"}, "limit": fields{"unit": "Tokens", "amount": int64(500)}, "window": fields{"unit": "Day"}, "onBudgetExceeded": "Block"})
@@ -180,7 +212,7 @@ func TestNativeBudgetBrowser(t *testing.T) {
 		o.Object["spec"] = fields{"budgets": items}
 		created, err := api.namespaced(enterpriseBudgets).Create(t.Context(), o, metav1.CreateOptions{FieldValidation: "Strict"})
 		check(t, err)
-		accepted, enforced := budgetConditions(created, true, false, budgetconfig.Dimensions{"user": true})
+		accepted, enforced := budgetConditions(created, name != "unassigned", false, budgetconfig.Dimensions{"user": true})
 		check(t, api.updateBudgetStatus(t.Context(), created, accepted, enforced))
 	}
 	token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"admins"}})
@@ -188,7 +220,12 @@ func TestNativeBudgetBrowser(t *testing.T) {
 	restricted.fine = true
 	limited := api
 	limited.Identity = &restricted
-	out, err := exec.CommandContext(t.Context(), "node", "budget-table.cjs", bearerUI(t, api, token), bearerUI(t, limited, token)).CombinedOutput()
+	args := []string{"budget-table.cjs", bearerUI(t, api, token), bearerUI(t, limited, token)}
+	if live {
+		reader := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"readers"}})
+		args = append(args, bearerUI(t, api, reader))
+	}
+	out, err := exec.CommandContext(t.Context(), "node", args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
