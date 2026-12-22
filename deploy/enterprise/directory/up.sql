@@ -150,4 +150,5 @@ CREATE OR REPLACE TRIGGER agw_directory_clear AFTER TRUNCATE ON agw_config_resou
 REVOKE EXECUTE ON FUNCTION agw_directory_project(), agw_directory_sync() FROM PUBLIC;
 SELECT agw_directory_project();
 \ir page.sql
+\ir profiles.sql
 COMMIT;
