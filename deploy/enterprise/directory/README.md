@@ -166,3 +166,28 @@ go test -count=1 ./controller/pkg/enterprise -run '^Test(DirectoryGateway|Shared
 5. full 为 true 时，仅对该组织受管且本次缺失的人员停用组织成员关系。full 为 false 时，仅处理显式提交的状态。普通本地身份不会被接管。该接口不修改邮件、外部标识、组或授权定义。人员停用会移除该组织中的组成员关系和工作空间授权，并撤销关联的数据库密钥。外部 IdP 会话和集群凭据应单独处理。数据库历史包含已提交的人员信息，需要按目录数据控制访问和备份。
 
 同步服务身份必须与平台管理员分离。网关在暂存和应用前校验管理员目录响应大小，超过 7 MiB 时拒绝写入，给 K8s 代理的 8 MiB 上限预留空间。请改用较小的增量批次或精简目录。审计中按 directorySync、组织和请求 ID 关联批次、人员标识、动作及撤销的受管密钥数量。
+
+## 可选的集群资源归属
+
+此扩展与[官方自定义维度](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)独立。先执行上面的目录升级，再用同一数据库所有者执行以下命令。单独执行 `up.sql` 不会安装归属接口。
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f mappings.sql
+```
+
+只有受信任的集群适配器可以维护 `agw_directory_resources`。每个集群使用稳定且唯一的标识。按实际监听结果登记完整 apiVersion、kind、namespace、name 和 UID，集群级资源的 namespace 为空字符串。dimensions 仅列出已声明且允许用于计量的维度。observed_until 是观测租约的截止时间。仅续租时保持 registration 不变，退出监听、资源删除或租约中断后重新登记时生成新的 registration。不要向终端用户开放清单表的写权限。
+
+仅向受信任的跨组织管理服务授予函数调用权限。函数可以操作整个目录，调用服务负责验证管理员身份和集群权限。下例为已登记的两个 UID 预览并提交关联。不要把数据库口令放在命令行中。
+
+```sql
+SELECT agw_directory_map(current_schema(), 'a', 'one', 'east',
+    ARRAY['uid-red','uid-blue'], 'costCenter', NULL, NULL) AS preview \gset
+\echo :preview
+-- 确认资源、目录版本和变更清单后再单独执行。
+SELECT agw_directory_map(current_schema(), 'a', 'one', 'east',
+    ARRAY['uid-red','uid-blue'], 'costCenter', NULL, NULL, :'preview'::jsonb);
+```
+
+每批最多 100 个 UID。最后两个可选业务参数分别为组织中的有效用户 ID 和失效时间（Unix 秒）。归属只用于计量，不授予资源访问权限。跨组织或跨工作空间改派前，原管理方必须先释放映射，包括已过期映射。释放时将维度、用户和截止时间同时置为 SQL NULL，同样需要预览和确认。归档前先释放已有映射。遇到 SQLSTATE 40001 时重新读取清单并预览。历史仅追加，`down.sql` 删除接口并保留归属记录和观测清单。回滚时同时停止清单同步和所有归属读取。重新启用前清空过期清单并重新核对资源与绑定。
+
+执行 `bash test.sh` 可在隔离的 PostgreSQL 17 中验证多集群同名、批量关联、冲突、重放、停用、释放和回滚。
