@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/encoding/protojson"
 	"istio.io/istio/pkg/kube/krt"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +29,9 @@ func TestBudgetDelivery(t *testing.T) {
 	c.Gateways = gateways.AsCollection()
 	c.Namespaces = krt.NewInformer[*core.Namespace](client, c.KrtOpts.ToOptions("namespaces")...)
 	refs := plugins.BuildReferenceIndex(nil, nil, plugins.DefaultReferenceTypes(c))
-	plugin := plugins.NewBudgetPlugin(c)
+	c.Secrets = krt.NewInformer[*core.Secret](client, c.KrtOpts.ToOptions("secrets")...)
+	c.SecretsByNamespace = krt.NewNamespaceIndex(c.Secrets)
+	plugin := plugins.NewBudgetPlugin(c, nil)
 	_, col := plugin.ContributesPolicies[enterpriseBudgets.GroupVersion().WithKind("EnterpriseAgentgatewayBudget").GroupKind()].Build(plugins.PolicyPluginInput{References: refs})
 	go client.RunAndWait(ctx.Done())
 
@@ -151,12 +152,80 @@ func TestBudgetDelivery(t *testing.T) {
 	check(t, err)
 	wait(2, false)
 	p.Object["spec"].(fields)["traffic"] = fields{"authorization": fields{"action": "Require", "roles": fields{"anyOf": []any{"member"}}}}
-	_, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
+	p, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
 	check(t, err)
 	wait(0, true)
 
-	auth := &api.Policy{}
-	check(t, protojson.Unmarshal([]byte(`{"key":"auth","name":{"kind":"AgentgatewayPolicy","namespace":"red","name":"auth"},"traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[{"key":"test-virtual-key","metadata":{"group":"platform"}}]}}}`), auth))
+	// Select a set by its label (not its Secret name) in the policy namespace.
+	const labelKey = "agentgateway.solo.io/virtual-key-set"
+	keys := admin.Resource(secrets).Namespace("team-a")
+	secret := &object{Object: fields{"apiVersion": "v1", "kind": "Secret", "metadata": fields{"name": "llm-api-keys", "labels": fields{labelKey: "demo"}}, "type": "Opaque", "stringData": fields{
+		"alice": `{"key":"test-virtual-key","metadata":{"id":"alice","user":"alice","group":"platform"}}`,
+		"bob":   `{"key":"test-virtual-key-b","metadata":{"id":"bob","user":"bob","group":"sales"}}`,
+	}}}
+	_, err = admin.Resource(secrets).Namespace("team-b").Create(ctx, secret.DeepCopy(), metav1.CreateOptions{})
+	check(t, err)
+	secret, err = keys.Create(ctx, secret, metav1.CreateOptions{})
+	check(t, err)
+	p.Object["spec"].(fields)["traffic"] = contractSample(t, "policy").Object["spec"].(fields)["traffic"]
+	p, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	waitAuth := func(count, policies int) *api.Policy {
+		t.Helper()
+		var result *api.Policy
+		eventually(t, func() bool {
+			list := col.List()
+			if len(list) != policies {
+				return false
+			}
+			for _, r := range list {
+				if auth := r.Policy.GetTraffic().GetApiKeyAuth(); auth != nil && len(auth.ApiKeys) == count {
+					require.Equal(t, api.TrafficPolicySpec_APIKey_STRICT, auth.Mode)
+					require.Equal(t, "EnterpriseAgentgatewayPolicy", r.Policy.Name.Kind)
+					result = r.Policy
+					return true
+				}
+			}
+			return false
+		})
+		return result
+	}
+	auth := waitAuth(2, 2)
+	for i, id := range []string{"alice", "bob"} {
+		user := auth.GetTraffic().GetApiKeyAuth().ApiKeys[i]
+		require.Empty(t, user.Key)
+		require.NotEmpty(t, user.KeyHash)
+		require.Equal(t, id, user.Metadata.AsMap()["id"])
+		require.Equal(t, id, user.Metadata.AsMap()["user"])
+	}
+	// The CRD accepts In with no values, but Kubernetes cannot evaluate it.
+	invalidSelector := fields{"matchExpressions": []any{fields{"key": "team", "operator": "In", "values": []any{}}}}
+	p.Object["spec"].(fields)["traffic"].(fields)["entBudgetEnforcement"] = fields{"discovery": fields{"namespaces": fields{"from": "Selector", "selector": invalidSelector}}}
+	_, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	withInvalidDiscovery := waitAuth(2, 1)
+	secret.SetLabels(map[string]string{labelKey: "other"})
+	secret, err = keys.Update(ctx, secret, metav1.UpdateOptions{})
+	check(t, err)
+	revoked := waitAuth(0, 1)
+	secret.SetLabels(map[string]string{labelKey: "demo"})
+	delete(secret.Object["data"].(fields), "alice")
+	_, err = keys.Update(ctx, secret, metav1.UpdateOptions{})
+	check(t, err)
+	remaining := waitAuth(1, 1)
+	require.Equal(t, "bob", remaining.GetTraffic().GetApiKeyAuth().ApiKeys[0].Metadata.AsMap()["id"])
 	t.Setenv("BUDGET_BACKEND", "postgres")
 	exerciseProxy(t, []*api.Policy{auth, before}, []*api.Policy{auth, after}, true)
+	runProxy(t, []*api.Policy{auth}, nil, false, func(p proxyProbe) {
+		require.Equal(t, 200, p.post("test-virtual-key"))
+		p.install([]*api.Policy{withInvalidDiscovery})
+		require.Equal(t, 401, p.post(""))
+		require.Equal(t, 200, p.post("test-virtual-key-b"))
+		p.install([]*api.Policy{remaining})
+		require.Equal(t, 401, p.post("test-virtual-key"))
+		require.Equal(t, 200, p.post("test-virtual-key-b"))
+		p.install([]*api.Policy{revoked})
+		require.Equal(t, 401, p.post("test-virtual-key-b"))
+		require.Equal(t, int32(3), p.calls.Load())
+	})
 }

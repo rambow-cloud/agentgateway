@@ -308,6 +308,12 @@ applied=$(curl -fsS http://127.0.0.1:15000/config_dump | jq -er .standardAttribu
 
 Standalone 直接在配置文件的 `config.standardAttributes` 下设置 `costCenter: jwt.costCenter`，详见[官方标准属性](https://docs.solo.io/agentgateway/standalone/latest/documentation/configuration/security/authorization/role-based/about/)。它有自己的默认身份解析顺序。
 
+## 使用企业策略认证虚拟密钥
+
+已启用 PostgreSQL 或 RLS 预算控制器的 Gateway 可直接使用 [企业策略样例](contracts/samples/policy.yaml) 中的 `traffic.apiKeyAuthentication`。先按[官方预算设置](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/)准备密钥，为实际部署生成独立随机值，不要使用文档中的演示密钥。仅将专用 Opaque Secret 标记为 `agentgateway.solo.io/virtual-key-set: demo`。Secret 名可以是 llm-api-keys，标签值必须匹配策略的 secretSelector。策略和 Secret 必须在同一个命名空间，跨命名空间预算发现不扩大密钥搜索范围。
+
+每个条目单独保存一份包含 key 和 metadata 的 JSON。metadata.id、user、group 分别标识虚拟密钥、用户和组。控制器将原始值转换成摘要再下发到代理，Secret 本身仍需使用 Kubernetes RBAC 和静态加密保护。移除条目或移除匹配标签会触发重新下发。Strict 模式下零匹配时，原有凭据应返回 401。维度配置故障不会关闭密钥认证。此处说明预算插件支持的 Gateway、HTTPRoute 目标。
+
 ## 安装多条目预算 CRD
 
 新安装的企业 Chart 同时携带 [Solo v2026.12.2 多条目预算](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/) 与现有单额度资源。两者使用不同 API 组。始终用完整资源名，避免 kubectl 选择错误的同名 Kind。Helm 升级不会更新 crds 目录中的对象。在现有集群先核对版本和所有者，不要覆盖其他控制器管理的 CRD。

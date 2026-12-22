@@ -291,7 +291,9 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 		req.Header.Set("Content-Type", "application/json")
 		seq++
 		req.Header.Set("X-Probe-ID", fmt.Sprint(seq))
-		req.Header.Set("Authorization", "Bearer "+token)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 		result, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return 0, nil
