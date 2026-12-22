@@ -52,6 +52,22 @@ async function run() {
 				await snap("create", [
 					page.locator('input[name="agw-virtual-api-key"]'),
 				]);
+				if (process.env.AGW_TEST_DISPOSABLE_KEYS === "1") {
+					await button("Save key").click();
+					await button("Done").click();
+					const item = page.getByRole("row").filter({ hasText: "carol-2" });
+					await item.getByLabel("Delete key").click();
+					const dialog = page.getByRole("dialog");
+					await expect(dialog).toBeVisible();
+					await snap("delete");
+					await dialog.getByRole("button", { name: "Delete key" }).click();
+					await expect(item).toHaveCount(0);
+					await expect(dialog).toHaveCount(0);
+					await expect(
+						page.getByRole("cell", { name: /user: carol@example\.com/ }),
+					).toBeVisible();
+					await snap("deleted");
+				}
 				await expect(errors).toEqual([]);
 				await page.close();
 				continue;
@@ -154,10 +170,13 @@ async function run() {
 				throw Error("key retained");
 			if (mode === "kubernetes") await search.fill("procurement");
 			await del.click();
+			await expect(button("Delete")).toBeVisible();
+			await snap("delete");
 			await button("Delete").click();
 			await expect(del).toHaveCount(0);
 			await search.fill("");
 			await expect(carol).toHaveCount(1);
+			await snap("deleted");
 			await page.route("**/api/config/virtual-keys", (route) =>
 				route.fulfill({ status: 403 }),
 			);

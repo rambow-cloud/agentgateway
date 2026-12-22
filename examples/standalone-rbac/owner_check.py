@@ -172,6 +172,7 @@ llm:
             **auth("alice"),
             **{"If-Match": str(current["revision"])},
         )
+        request(port, path, "DELETE", None, 412, **auth("alice"), **{"If-Match": str(current["revision"])})
         gateway.models(renewed, 401)
         assert gateway.models(own) == ["team/fast"]
         second = issue("bob", "separate")["resources"][0]["value"]["key"]
@@ -215,7 +216,10 @@ llm:
             **auth("alice"),
             **{"If-Match": str(current["revision"])},
         )
+        request(port, path, "DELETE", None, 404, **auth("alice"), **{"If-Match": str(current["revision"])})
+        assert not rows("alice")
         gateway.models(own, 401)
+        assert gateway.models(second) == ["team/fast"]
         assert not rows("alice")
         assert calls("alice")[0]["id"] == alice["id"]
         for u, expected, key_name in (("alice", 10, "client"), ("bob", 20, "separate")):

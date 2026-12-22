@@ -90,12 +90,16 @@ async function run() {
 				const project = page.getByRole("row", { name: /project LLM only/ });
 				await expect(project).toContainText("Owner: alice");
 				await project.getByLabel("Delete key").click();
+				await expect(page.getByRole("dialog")).toBeVisible();
+				await snap("delete");
 				await page
 					.getByRole("dialog")
 					.getByRole("button", { name: "Delete key" })
 					.click();
 				await expect(project).toHaveCount(0);
 				await expect(client).toBeVisible();
+				await expect(page.getByRole("dialog")).toHaveCount(0);
+				await snap("deleted");
 			}
 			if (user === "alice") {
 				await page.setViewportSize({ width: 1440, height: 900 });
