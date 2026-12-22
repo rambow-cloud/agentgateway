@@ -164,8 +164,12 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 		return fields{}, "", "RoleNotGranted", nil
 	}
 	claims := fields{"namespace": o.Namespace, "route": p.GetName()}
-	personal := false
-	if ref := value(spec, "budgetRef"); ref != "" {
+	// Detached policies use a dedicated dimension over agwNative.user.
+	// Keep the original user attribution without creating a second debit.
+	ref := value(spec, "budgetRef")
+	migrated := ref == "" && p.GetAnnotations()[Group+"/monthly-user"] == "true"
+	personal := migrated
+	if ref != "" {
 		budget, err := o.reference(ctx, "budgets", ref)
 		if err != nil {
 			return nil, "", "", err

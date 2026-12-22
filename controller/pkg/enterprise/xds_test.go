@@ -223,6 +223,8 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 	dir := t.TempDir()
 	file := filepath.Join(dir, "gateway.yaml")
 	check(t, os.WriteFile(file, []byte(fmt.Sprintf(`config:
+  standardAttributes:
+    legacyBudgetUser: apiKey.agwNative.user
   database:
     url: "${DATABASE_URL}"
   logging:
