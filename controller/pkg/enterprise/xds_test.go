@@ -234,7 +234,10 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 			w.WriteHeader(200)
 		}))
 		defer sink.Close()
-		cfg := fmt.Sprintf(`{"policy":{"key":"budget-logs","target":{"gateway":{"name":"ingress","namespace":"red"}},"frontend":{"logging":{"otlpAccessLog":{"fields":{"add":[{"name":"probe.id","expression":"request.headers['x-probe-id']"}]},"providerBackend":{"inline":{"hostname":"127.0.0.1","port":%d}},"export":{"batch":{"maxRecords":1}}}}}}}`, sink.Listener.Addr().(*net.TCPAddr).Port)
+		// Try to overwrite trusted audit fields with a client-controlled value.
+		cfg := fmt.Sprintf(`{"policy":{"key":"budget-logs","target":{"gateway":{"name":"ingress","namespace":"red"}},"frontend":{"logging":{"otlpAccessLog":{"fields":{"add":[{"name":"probe.id","expression":"request.headers['x-probe-id']"},
+{"name":"agw.dimensions.revision","expression":"request.headers['x-probe-id']"},{"name":"agw.metering.event_id","expression":"request.headers['x-probe-id']"},{"name":"agw.metering.scope","expression":"request.headers['x-probe-id']"}
+]},"providerBackend":{"inline":{"hostname":"127.0.0.1","port":%d}},"export":{"batch":{"maxRecords":1}}}}}}}`, sink.Listener.Addr().(*net.TCPAddr).Port)
 		logPolicy := &api.Resource{}
 		check(t, protojson.Unmarshal([]byte(cfg), logPolicy))
 		resources = append(resources, encode("budget-logs", "1", logPolicy))

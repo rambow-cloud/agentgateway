@@ -3548,19 +3548,19 @@ async fn convert(
 		.cloned()
 		.map(serde_json::from_value::<crate::RawStandardAttributes>)
 		.transpose()?;
-	let standard_attributes = Arc::new(
-		crate::config::standard_attributes(raw_attributes.as_ref())
-			.context("invalid config.standardAttributes")?,
-	);
+	let mut standard_attributes = crate::config::standard_attributes(raw_attributes.as_ref())
+		.context("invalid config.standardAttributes")?;
 	let mut budget_registration = http::budget::BudgetRegistration::default();
 	if let Some(llm) = &llm {
-		budget_registration.attributes = http::budget::AttributeBudgets::compile(
+		budget_registration.attributes = Arc::new(http::budget::AttributeBudgets::compile(
 			&llm.budgets,
 			&standard_attributes,
 			config.database.is_some(),
 			llm.on_no_matching_budget,
-		)?;
+		)?);
 	}
+	standard_attributes.budgets = budget_registration.attributes.clone();
+	let standard_attributes = Arc::new(standard_attributes);
 	merge_deprecated_frontend_policies(config, &mut frontend_policies)?;
 	let mut all_policies = vec![];
 	let mut all_backends = vec![];

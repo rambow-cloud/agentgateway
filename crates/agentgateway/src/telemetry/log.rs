@@ -533,9 +533,17 @@ where
 	}
 }
 
+fn audit_field(k: &str) -> bool {
+	matches!(
+		k,
+		"agw.metering.event_id" | "agw.metering.scope" | "agw.dimensions.revision"
+	)
+}
+
 impl LoggingFields {
 	pub fn has(&self, k: &str) -> bool {
-		(!self.remove.is_empty() && self.remove.contains(k)) || self.add.contains_key(k)
+		(!self.remove.is_empty() && self.remove.contains(k))
+			|| (!audit_field(k) && self.add.contains_key(k))
 	}
 
 	pub fn has_otel(&self, k: &str) -> bool {
@@ -618,6 +626,7 @@ impl TraceSampler {
 /// Published as a unit so a request retains the same session, dimensions and revision.
 #[derive(Default, Debug)]
 pub struct StandardAttributes {
+	pub(crate) budgets: Arc<crate::http::budget::AttributeBudgets>,
 	pub fields: LoggingFields,
 	pub session: Option<Arc<cel::Expression>>,
 	pub revision: Option<String>,
@@ -674,7 +683,10 @@ impl<'a> CelLoggingExecutor<'a> {
 		&self,
 		fields: &'a OrderedStringMap<Arc<Expression>>,
 	) -> Vec<(Cow<str>, Option<Value>)> {
-		self.eval_keep_empty(fields, false)
+		let mut values = self.eval_keep_empty(fields, false);
+		// Filter after expansion so flattened maps cannot forge an audit field either.
+		values.retain(|(k, _)| !audit_field(k));
+		values
 	}
 
 	pub fn eval_keep_empty(
@@ -3365,10 +3377,16 @@ mod tests {
 			(LocalNoMatchingBudget::Block, "BLOCK"),
 		] {
 			let mut reg = crate::http::budget::BudgetRegistration::default();
-			reg.attributes =
-				AttributeBudgets::compile(&[], &LoggingFields::default(), false, Some(action)).unwrap();
-			policy.apply_registration(reg).unwrap();
+			reg.attributes = Arc::new(
+				AttributeBudgets::compile(&[], &LoggingFields::default(), false, Some(action)).unwrap(),
+			);
 			let (mut log, registry) = test_request_log_with_registry();
+			Arc::get_mut(&mut log.cel.standard_attributes)
+				.unwrap()
+				.budgets = reg.attributes.clone();
+			policy.apply_registration(reg).unwrap();
+			// Simulate a reload after this request started but before its body arrived.
+			policy.apply_registration(Default::default()).unwrap();
 			for _ in 0..2 {
 				let outcome = policy.apply_attributes(None, &req, "mini", "openai", Some(&mut log));
 				if name == "ALLOW" {

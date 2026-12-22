@@ -1150,6 +1150,12 @@ impl TestBind {
 			.budget_policy
 			.apply_registration(normalized.budget_registration.clone())
 			.unwrap();
+		self
+			.pi
+			.cfg
+			.logging
+			.standard_attributes
+			.store(normalized.standard_attributes);
 		for mut v in normalized.policies.into_iter() {
 			if let PolicyTarget::Gateway(target) = &mut v.target {
 				target.port = port;

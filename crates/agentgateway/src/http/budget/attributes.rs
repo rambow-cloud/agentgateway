@@ -649,10 +649,16 @@ impl BudgetPolicy {
 		provider: &str,
 		log: Option<&mut RequestLog>,
 	) -> Result<(), ProxyError> {
-		let local = self.attributes.load();
-		let attrs = native
-			.as_ref()
-			.map_or(local.as_ref(), |(p, _)| &p.attributes);
+		let local;
+		let attrs = if let Some((policy, _)) = &native {
+			&policy.attributes
+		} else {
+			local = log.as_deref().map_or_else(
+				|| self.attributes.load_full(),
+				|l| l.cel.standard_attributes.budgets.clone(),
+			);
+			&local
+		};
 		if native.as_ref().is_some_and(|(p, _)| p.rls.is_some()) {
 			return Ok(());
 		}

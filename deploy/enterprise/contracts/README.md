@@ -190,7 +190,7 @@ AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controll
 
 ### 请求归属与计量对账
 
-[官方自定义维度](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)使用 `config.standardAttributes`。本项目增加以下审计字段，不增加 YAML 或 CRD 字段。请求开始时固定会话表达式、维度及其版本，后续 Kubernetes 选模和预算检查沿用这份快照。日志导出端需要保留这些字段。
+[官方自定义维度](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)使用 `config.standardAttributes`。本项目增加以下审计字段，不增加 YAML 或 CRD 字段。请求开始时固定会话表达式、维度及其版本，后续 Kubernetes 选模和预算检查沿用这份快照。日志导出端需要保留这些字段。同名 CEL 添加不会覆盖以下保留字段，仍可显式移除。
 
 |访问日志字段|核对方式|
 |---|---|

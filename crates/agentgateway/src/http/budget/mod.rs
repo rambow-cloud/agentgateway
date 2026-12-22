@@ -378,7 +378,7 @@ struct PendingRegistration {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BudgetRegistration {
 	keys: HashMap<String, BudgetDefinition>,
-	pub(crate) attributes: AttributeBudgets,
+	pub(crate) attributes: Arc<AttributeBudgets>,
 }
 
 /// Deferred charge captured while applying the budget policy and settled once LLM response usage
@@ -458,7 +458,7 @@ impl BudgetPolicy {
 		}
 	}
 
-	pub(crate) fn registration(&self, attributes: AttributeBudgets) -> BudgetRegistration {
+	pub(crate) fn registration(&self, attributes: Arc<AttributeBudgets>) -> BudgetRegistration {
 		BudgetRegistration {
 			attributes,
 			keys: self
@@ -485,7 +485,7 @@ impl BudgetPolicy {
 			}
 		}
 		self.register_fixed(&registration.attributes)?;
-		self.attributes.store(Arc::new(registration.attributes));
+		self.attributes.store(registration.attributes);
 		// TODO: temporary migration from stable key ids.
 		if self.database.get().is_some()
 			&& registration
