@@ -24,6 +24,7 @@ export type ConfigResourceKind =
 	| 'mcp.policy'
 	| 'llm.settings'
 	| 'mcp.settings'
+	| 'traffic.policy'
 	| 'traffic.gateway'
 	| 'traffic.route'
 	| 'traffic.tcpRoute'

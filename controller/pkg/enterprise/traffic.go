@@ -17,7 +17,7 @@ func observed(data fields, generation int64) fields {
 			continue
 		}
 		switch key := value(c, "type"); key {
-		case "Accepted", "Programmed", "ResolvedRefs":
+		case "Accepted", "Programmed", "ResolvedRefs", "Attached":
 			status[key] = c["status"]
 			if c["status"] == "False" || c["reason"] == "PartiallyValid" {
 				status[key+"Reason"] = c["reason"]

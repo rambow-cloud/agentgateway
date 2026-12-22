@@ -96,6 +96,8 @@ class OIDC(unittest.TestCase):
         role = resource(docs, "ClusterRole", "ui-test-inventory")
         self.assertTrue(all(r["verbs"] == ["list"] for r in role["rules"]))
         self.assertNotIn("secrets", str(role))
+        for name in ("agentgatewaypolicies", "enterpriseagentgatewaypolicies"):
+            self.assertTrue(any(name in r["resources"] for r in role["rules"]))
         scoped = ["--set-json", 'ui.kubernetes.watchNamespaces=["a","b","a"]']
         docs = render(*base, *scoped)
         self.assertEqual(namespaces(docs), ["a,b,ctrl,ui"])

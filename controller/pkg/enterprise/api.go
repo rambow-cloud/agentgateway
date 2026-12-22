@@ -118,6 +118,9 @@ func (a *API) permissions(ctx context.Context, token string) (string, permission
 		if (kind == "access" && verb != "list" && verb != "get") || (kind == "budgets" && verb == "update") {
 			return false
 		}
+		if kind == "traffic.policy" {
+			return false
+		} // the legacy proxy only authorizes its original inventory
 		gvr, nativeRead := inventory[kind]
 		grant := kind
 		if nativeRead {
