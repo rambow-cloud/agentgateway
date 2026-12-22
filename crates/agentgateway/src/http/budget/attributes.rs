@@ -50,6 +50,99 @@ pub(crate) struct AttributeBudgets {
 	expressions: BTreeMap<String, Arc<Expression>>,
 }
 
+/// Prevalidated, target-scoped xDS snapshot. Keep subject values out of trace dumps.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct KubernetesBudgets {
+	#[serde(skip)]
+	attributes: AttributeBudgets,
+	#[serde(skip)]
+	windows: BTreeMap<String, KubernetesWindow>,
+	#[serde(skip)]
+	dimensions: std::collections::BTreeSet<String>,
+	block_unmatched: bool,
+}
+
+impl KubernetesBudgets {
+	pub(crate) fn compile(
+		snapshot: &crate::types::proto::agent::BudgetEnforcement,
+	) -> anyhow::Result<Self> {
+		let mut out = Self {
+			block_unmatched: snapshot.block_unmatched,
+			..Self::default()
+		};
+		for item in &snapshot.entries {
+			let name = &item.name;
+			ensure!(
+				name.split('/').count() == 3 && name.split('/').all(|s| !s.is_empty()),
+				"invalid qualified budget name"
+			);
+			let unit = BudgetLimitUnit::from_database(&item.limit_unit).context("invalid budget unit")?;
+			let max = if unit == BudgetLimitUnit::Tokens {
+				4_294_967_295
+			} else {
+				18_446_744_073_709
+			};
+			ensure!((1..=max).contains(&item.amount), "invalid budget amount");
+			let action = match item.on_exceeded.as_str() {
+				"Audit" => BudgetExceededAction::Audit,
+				"Block" => BudgetExceededAction::Block,
+				"Degrade" => {
+					ensure!(
+						!item.subject.contains_key("model") && !item.subject.contains_key("provider"),
+						"Degrade needs pre-routing dimensions"
+					);
+					BudgetExceededAction::Degrade
+				},
+				_ => anyhow::bail!("invalid budget exceeded action"),
+			};
+			let window = KubernetesWindow::new(
+				&item.window_unit,
+				&item.alignment,
+				item.time_zone.as_deref(),
+			)?;
+			ensure!(
+				out.windows.insert(name.clone(), window).is_none(),
+				"duplicate budget entry"
+			);
+			out.dimensions.extend(item.subject.keys().cloned());
+			out.attributes.entries.push(AttributeBudget {
+				subject: item
+					.subject
+					.iter()
+					.map(|(k, v)| (k.clone(), v.clone()))
+					.collect(),
+				name: name.clone(),
+				on_unresolved_subject: if item.block_unresolved {
+					UnresolvedSubjectAction::Block
+				} else {
+					UnresolvedSubjectAction::Allow
+				},
+				limit: BudgetLimit {
+					unit,
+					amount: BudgetAmount(Decimal::from(item.amount)),
+				},
+				window: None,
+				on_budget_exceeded: action,
+			});
+		}
+		Ok(out)
+	}
+
+	// Several targets can discover the same resource. Charge an entry only once.
+	pub(crate) fn include(&mut self, other: &Self) {
+		self.block_unmatched |= other.block_unmatched;
+		self.dimensions.extend(other.dimensions.iter().cloned());
+		for entry in &other.attributes.entries {
+			if !self.windows.contains_key(&entry.name) {
+				self
+					.windows
+					.insert(entry.name.clone(), other.windows[&entry.name].clone());
+				self.attributes.entries.push(entry.clone());
+			}
+		}
+	}
+}
+
 impl AttributeBudget {
 	fn budget(&self) -> Budget {
 		Budget {
@@ -126,6 +219,7 @@ impl AttributeBudgets {
 
 	fn matches(
 		&self,
+		native: Option<(&KubernetesBudgets, &LoggingFields)>,
 		req: &crate::http::Request,
 		model: &str,
 		provider: &str,
@@ -135,7 +229,27 @@ impl AttributeBudgets {
 			("model", Ok(model.to_owned())),
 			("provider", Ok(provider.to_owned())),
 		]);
-		for (key, expr) in &self.expressions {
+		if native.is_some() {
+			let original = req
+				.extensions()
+				.get::<crate::llm::model_router::OriginalModel>()
+				.map_or(model, |m| m.0.as_str());
+			values.insert("requestedModel", Ok(original.to_owned()));
+		}
+		let extra = native.into_iter().flat_map(|(snapshot, fields)| {
+			fields.add.iter().filter_map(move |(key, expr)| {
+				let key = key.strip_prefix("agentgateway.")?;
+				(snapshot.dimensions.contains(key)
+					&& !matches!(key, "model" | "provider" | "requestedModel"))
+				.then_some((key, expr))
+			})
+		});
+		for (key, expr) in self
+			.expressions
+			.iter()
+			.map(|(k, e)| (k.as_str(), e))
+			.chain(extra)
+		{
 			let result = exec
 				.eval(expr)
 				.map_err(|_| "evaluation_error")
@@ -151,14 +265,19 @@ impl AttributeBudgets {
 					Value::Null => Err("null"),
 					_ => Err("unsupported_type"),
 				});
-			values.insert(key.as_str(), result);
+			values.insert(key, result);
 		}
 		let mut matched = vec![];
+		let mut exact = HashSet::new();
 		'entry: for entry in &self.entries {
 			let mut scope = BTreeMap::new();
 			let mut unresolved = None;
 			for (key, want) in &entry.subject {
-				match values[key.as_str()].as_deref() {
+				match values
+					.get(key.as_str())
+					.unwrap_or(&Err("unknown_dimension"))
+					.as_deref()
+				{
 					Err(reason) => unresolved = Some((key, *reason)),
 					Ok("") => unresolved = Some((key, "empty")),
 					Ok(actual) if want == "*" || actual == want => {
@@ -175,15 +294,33 @@ impl AttributeBudgets {
 				continue;
 			}
 			// Sorted keys plus JSON escaping make the id unambiguous even for arbitrary CEL strings.
-			matched.push(MatchedBudgets {
-				kubernetes_window: None,
-				attribute: true,
-				api_key: String::new(),
-				api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
-				budgets: vec![entry.budget()],
-			});
+			let wildcard = native.is_some() && entry.subject.values().any(|v| v == "*");
+			if native.is_some() && !wildcard {
+				exact.insert(entry.subject.keys().collect::<Vec<_>>());
+			}
+			matched.push((
+				wildcard.then_some(&entry.subject),
+				MatchedBudgets {
+					kubernetes_window: native.map(|(snapshot, _)| snapshot.windows[&entry.name].clone()),
+					attribute: true,
+					api_key: String::new(),
+					api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
+					budgets: vec![entry.budget()],
+				},
+			));
 		}
-		Ok(matched)
+		Ok(
+			matched
+				.into_iter()
+				.filter_map(|(wildcard, group)| {
+					if wildcard.is_some_and(|s| exact.contains(&s.keys().collect::<Vec<_>>())) {
+						None
+					} else {
+						Some(group)
+					}
+				})
+				.collect(),
+		)
 	}
 }
 
@@ -244,24 +381,43 @@ impl BudgetPolicy {
 	#[allow(clippy::result_large_err)]
 	pub(crate) fn apply_attributes(
 		&self,
+		native: Option<(&KubernetesBudgets, Arc<LoggingFields>)>,
 		req: &crate::http::Request,
 		model: &str,
 		provider: &str,
 		log: Option<&mut RequestLog>,
 	) -> Result<(), ProxyError> {
-		let attrs = self.attributes.load();
-		if attrs.entries.is_empty() && attrs.on_miss.is_none() {
+		let local = self.attributes.load();
+		let attrs = native
+			.as_ref()
+			.map_or(local.as_ref(), |(p, _)| &p.attributes);
+		if native.is_some() && !self.xds_postgres {
+			return Err(ProxyError::Processing(anyhow::anyhow!(
+				"Postgres budget enforcement requires xDS budget database"
+			)));
+		}
+		if native.is_none() && attrs.entries.is_empty() && attrs.on_miss.is_none() {
 			return Ok(());
 		}
 		let log = log
 			.context("missing budget settlement context")
 			.map_err(ProxyError::Processing)?;
-		let matches = attrs.matches(req, model, provider).map_err(|()| {
-			log.metrics.budget_unresolved_subject_rejections.inc();
-			forbidden("unresolved budget subject", "unresolved_budget_subject")
-		})?;
+		let matches = attrs
+			.matches(
+				native.as_ref().map(|(p, fields)| (*p, fields.as_ref())),
+				req,
+				model,
+				provider,
+			)
+			.map_err(|()| {
+				log.metrics.budget_unresolved_subject_rejections.inc();
+				forbidden("unresolved budget subject", "unresolved_budget_subject")
+			})?;
 		if matches.is_empty() {
-			let block = matches!(attrs.on_miss, Some(LocalNoMatchingBudget::Block));
+			let block = native.as_ref().map_or(
+				matches!(attrs.on_miss, Some(LocalNoMatchingBudget::Block)),
+				|(p, _)| p.block_unmatched,
+			);
 			let action = if block { "BLOCK" } else { "ALLOW" };
 			if log.budget_no_match_action.replace(action).is_none() {
 				log
@@ -318,9 +474,12 @@ mod tests {
 	fn unresolved_subject_requires_all_other_dimensions_to_match() {
 		let attrs = rules();
 		let req = crate::http::Request::default();
-		assert!(attrs.matches(&req, "mini", "openai").is_err());
-		assert_eq!(attrs.matches(&req, "other", "openai").unwrap().len(), 2);
-		assert_eq!(attrs.matches(&req, "mini", "other").unwrap().len(), 2);
+		assert!(attrs.matches(None, &req, "mini", "openai").is_err());
+		assert_eq!(
+			attrs.matches(None, &req, "other", "openai").unwrap().len(),
+			2
+		);
+		assert_eq!(attrs.matches(None, &req, "mini", "other").unwrap().len(), 2);
 	}
 
 	#[tokio::test]
@@ -333,7 +492,7 @@ mod tests {
 		let scope = |team: &str| {
 			let mut req = crate::http::Request::default();
 			req.headers_mut().insert("x-team", team.parse().unwrap());
-			attrs.matches(&req, "mini", "openai").unwrap()
+			attrs.matches(None, &req, "mini", "openai").unwrap()
 		};
 		let policy = Arc::new(BudgetPolicy::default());
 		policy.initialize(pool.clone()).await.unwrap();

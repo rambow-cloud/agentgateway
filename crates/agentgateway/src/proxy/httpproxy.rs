@@ -349,6 +349,7 @@ async fn apply_request_policies(
 		.filter(|retry| retry.matches_request(req));
 	l.retry_backoff = route_retry.as_ref().and_then(|r| r.backoff);
 
+	rp.llm_request_policies.budgets = pol.budgets.clone();
 	rp.llm_request_policies.local_rate_limit = pol
 		.local_rate_limit
 		.apply_selected("local rate limit", c, l, req, &mut rp.rate_limit_headers)
@@ -3260,6 +3261,10 @@ async fn send_backend_call(
 					log.add(|l| l.llm_request = Some(llm_request.clone()));
 					if crate::llm::checks_attribute_budgets(&req, &llm_request) {
 						inputs.cfg.budget_policy.apply_attributes(
+							llm_request_policies
+								.budgets
+								.as_deref()
+								.map(|p| (p, inputs.cfg.logging.standard_attributes.load_full())),
 							&req,
 							llm_request.request_model.as_str(),
 							&llm_provider,

@@ -16,6 +16,7 @@ use crate::{apply, schema_de, serde_dur};
 
 pub(crate) mod amounts;
 mod attributes;
+pub use attributes::KubernetesBudgets;
 pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBudget};
 mod database;
 mod kubernetes;
@@ -290,6 +291,8 @@ pub struct BudgetWindow {
 #[apply(schema_de!)]
 #[derive(Copy, PartialEq)]
 pub enum BudgetExceededAction {
+	#[serde(skip)]
+	Degrade,
 	#[serde(rename = "Audit")]
 	Audit,
 	#[serde(rename = "Block")]
@@ -299,6 +302,7 @@ pub enum BudgetExceededAction {
 impl BudgetExceededAction {
 	pub fn as_str(&self) -> &'static str {
 		match self {
+			Self::Degrade => "Degrade",
 			Self::Audit => "Audit",
 			Self::Block => "Block",
 		}

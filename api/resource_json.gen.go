@@ -2426,6 +2426,28 @@ func (this *TrafficRoleBindings_Values) UnmarshalJSON(b []byte) error {
 	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
 }
 
+// MarshalJSON is a custom marshaler for BudgetEnforcement
+func (this *BudgetEnforcement) MarshalJSON() ([]byte, error) {
+	str, err := ResourceMarshaler.MarshalToString(this)
+	return []byte(str), err
+}
+
+// UnmarshalJSON is a custom unmarshaler for BudgetEnforcement
+func (this *BudgetEnforcement) UnmarshalJSON(b []byte) error {
+	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
+}
+
+// MarshalJSON is a custom marshaler for BudgetEnforcement_Entry
+func (this *BudgetEnforcement_Entry) MarshalJSON() ([]byte, error) {
+	str, err := ResourceMarshaler.MarshalToString(this)
+	return []byte(str), err
+}
+
+// UnmarshalJSON is a custom unmarshaler for BudgetEnforcement_Entry
+func (this *BudgetEnforcement_Entry) UnmarshalJSON(b []byte) error {
+	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
+}
+
 var (
 	ResourceMarshaler   = &jsonpb.Marshaler{}
 	ResourceUnmarshaler = &jsonpb.Unmarshaler{AllowUnknownFields: true}

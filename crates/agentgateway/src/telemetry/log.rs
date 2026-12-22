@@ -3216,13 +3216,99 @@ mod tests {
 	}
 
 	#[test]
+	fn kubernetes_budget_coverage_and_exact_override() {
+		use crate::http::budget::{BudgetPolicy, KubernetesBudgets};
+		use crate::types::proto::agent::{BudgetEnforcement, budget_enforcement::Entry};
+		let fields = Arc::new(
+			crate::config::standard_attributes(Some(
+				&crate::serdes::yaml::from_str(r#"team: 'request.headers["x-team"]'"#).unwrap(),
+			))
+			.unwrap(),
+		);
+		let policy = BudgetPolicy::new(true);
+		let entry = |name: &str, subject: &[(&str, &str)]| Entry {
+			name: name.to_owned(),
+			subject: subject
+				.iter()
+				.map(|(k, v)| (k.to_string(), v.to_string()))
+				.collect(),
+			block_unresolved: true,
+			limit_unit: "Tokens".to_owned(),
+			amount: 2,
+			window_unit: "Day".to_owned(),
+			alignment: "Fixed".to_owned(),
+			on_exceeded: "Block".to_owned(),
+			..Default::default()
+		};
+		let mut req = crate::http::Request::default();
+		req.headers_mut().insert("x-team", "ops".parse().unwrap());
+		let apply = |p: &KubernetesBudgets, req: &crate::http::Request| {
+			let mut log = test_request_log();
+			let response = policy.apply_attributes(
+				Some((p, fields.clone())),
+				req,
+				"mini",
+				"openai",
+				Some(&mut log),
+			);
+			(
+				response
+					.err()
+					.map(|e| e.into_response_with_grpc(false).status().as_u16()),
+				log,
+			)
+		};
+		let mut spec = BudgetEnforcement {
+			block_unmatched: true,
+			entries: vec![],
+		};
+		let (code, miss) = apply(&KubernetesBudgets::compile(&spec).unwrap(), &req);
+		assert_eq!(code, Some(403));
+		assert_eq!(miss.budget_no_match_action, Some("BLOCK"));
+		spec.entries = vec![
+			entry("red/team/default", &[("team", "*")]),
+			entry("red/team/exact", &[("team", "ops")]),
+			entry("finance/global/cap", &[]),
+			entry("finance/global/model", &[("team", "*"), ("model", "mini")]),
+		];
+		spec.entries[1].on_exceeded = "Audit".into();
+		let mut budgets = KubernetesBudgets::compile(&spec).unwrap();
+		budgets.include(&budgets.clone());
+		let (code, mut log) = apply(&budgets, &req);
+		assert_eq!(code, None);
+		assert!(log.budget_no_match_action.is_none());
+		assert_eq!(log.budget_settlements.len(), 3);
+		let mut usage = crate::cel::LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(3);
+		for item in log.budget_settlements.drain(..) {
+			item.settle(&usage)
+		}
+		assert_eq!(apply(&budgets, &req).0, Some(429));
+		// Only Audit is over limit once the other levels are detached.
+		spec.entries.truncate(2);
+		assert_eq!(
+			apply(&KubernetesBudgets::compile(&spec).unwrap(), &req).0,
+			None
+		);
+		// The exact subject suppressed the default, even across retries.
+		spec.entries.truncate(1);
+		let wildcard = KubernetesBudgets::compile(&spec).unwrap();
+		assert_eq!(apply(&wildcard, &req).0, None);
+		req.headers_mut().remove("x-team");
+		let (code, unresolved) = apply(&wildcard, &req);
+		assert_eq!(code, Some(403));
+		assert!(unresolved.budget_no_match_action.is_none());
+		assert!(unresolved.budget_settlements.is_empty());
+	}
+
+	#[test]
 	fn attribute_budget_retries_count_one_miss_and_never_charge_a_denial() {
 		use crate::http::budget::{AttributeBudgets, BudgetPolicy, LocalNoMatchingBudget};
 		let policy = BudgetPolicy::default();
 		let req = crate::http::Request::default();
 		let mut disabled = test_request_log();
 		policy
-			.apply_attributes(&req, "mini", "openai", Some(&mut disabled))
+			.apply_attributes(None, &req, "mini", "openai", Some(&mut disabled))
 			.unwrap();
 		assert!(disabled.budget_no_match_action.is_none());
 		for (action, name) in [
@@ -3235,7 +3321,7 @@ mod tests {
 			policy.apply_registration(reg).unwrap();
 			let (mut log, registry) = test_request_log_with_registry();
 			for _ in 0..2 {
-				let outcome = policy.apply_attributes(&req, "mini", "openai", Some(&mut log));
+				let outcome = policy.apply_attributes(None, &req, "mini", "openai", Some(&mut log));
 				if name == "ALLOW" {
 					outcome.unwrap();
 				} else {

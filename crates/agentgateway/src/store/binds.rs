@@ -406,6 +406,7 @@ impl BackendPolicies {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutePolicies {
+	pub budgets: Option<Arc<http::budget::KubernetesBudgets>>,
 	pub local_rate_limit: RequestPolicy<http::localratelimit::RateLimits>,
 	pub concurrency_limit: RequestPolicy<http::concurrencylimit::ConcurrencyLimits>,
 	pub remote_rate_limit: RequestPolicy<remoteratelimit::RemoteRateLimit>,
@@ -521,6 +522,7 @@ impl RoutePolicies {
 
 #[derive(Debug, Default, Clone)]
 pub struct LLMRequestPolicies {
+	pub budgets: Option<Arc<http::budget::KubernetesBudgets>>,
 	pub local_rate_limit: Option<Arc<http::localratelimit::RateLimits>>,
 	pub remote_rate_limit: Option<Arc<http::remoteratelimit::RemoteRateLimit>>,
 	pub llm: Option<Arc<llm::Policy>>,
@@ -1125,6 +1127,10 @@ impl Store {
 		for (inheritance, rule) in rules {
 			let lock_inheritance = inheritance == PolicyInheritance::Override;
 			match rule {
+				TrafficPolicy::BudgetEnforcement(p) => match &mut pol.budgets {
+					Some(current) => Arc::make_mut(current).include(p),
+					None => pol.budgets = Some(p.clone()),
+				},
 				TrafficPolicy::LocalRateLimit(p) => {
 					pol
 						.local_rate_limit

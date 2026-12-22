@@ -1445,6 +1445,7 @@ message TrafficPolicySpec {
     Compression compression = 24;
     ConcurrencyLimit concurrency_limit = 26;
     Oidc oidc = 27;
+    BudgetEnforcement budget_enforcement = 28;
   }
 }
 
@@ -2713,4 +2714,23 @@ message TrafficRoleBindings {
   message Values {
     repeated string values = 1;
   }
+}
+
+// The controller resolves target attachment and namespace discovery. An empty
+// snapshot with block_unmatched still applies to parsed inference requests.
+message BudgetEnforcement {
+  message Entry {
+    // Fully qualified as namespace/resource/entry.
+    string name = 1;
+    map<string, string> subject = 2;
+    bool block_unresolved = 3;
+    string limit_unit = 4;
+    int64 amount = 5;
+    string window_unit = 6;
+    string alignment = 7;
+    optional string time_zone = 8;
+    string on_exceeded = 9;
+  }
+  repeated Entry entries = 1;
+  bool block_unmatched = 2;
 }
