@@ -57,7 +57,7 @@ func TestBudgetDelivery(t *testing.T) {
 	resources := admin.Resource(enterpriseBudgets).Namespace("team-b")
 	b, err = resources.Create(ctx, b, metav1.CreateOptions{FieldValidation: "Strict"})
 	check(t, err)
-	wait := func(count int, disabled bool) *api.Policy {
+	wait := func(count, policies int) *api.Policy {
 		t.Helper()
 		var result *api.Policy
 		eventually(t, func() bool {
@@ -170,18 +170,13 @@ func TestBudgetDelivery(t *testing.T) {
 	p.Object["spec"].(fields)["traffic"] = contractSample(t, "policy").Object["spec"].(fields)["traffic"]
 	p, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
 	check(t, err)
-	waitAuth := func(count int, disabled bool) *api.Policy {
+	waitAuth := func(count, policies int) *api.Policy {
 		t.Helper()
 		var result *api.Policy
 		eventually(t, func() bool {
 			list := col.List()
-			if len(list) != 2 {
+			if len(list) != policies {
 				return false
-			}
-			for _, r := range list {
-				if budget := r.Policy.GetTraffic().GetBudgetEnforcement(); budget != nil && budget.Disabled != disabled {
-					return false
-				}
 			}
 			for _, r := range list {
 				if auth := r.Policy.GetTraffic().GetApiKeyAuth(); auth != nil && len(auth.ApiKeys) == count {
@@ -195,7 +190,7 @@ func TestBudgetDelivery(t *testing.T) {
 		})
 		return result
 	}
-	auth := waitAuth(2, false)
+	auth := waitAuth(2, 2)
 	for i, id := range []string{"alice", "bob"} {
 		user := auth.GetTraffic().GetApiKeyAuth().ApiKeys[i]
 		require.Empty(t, user.Key)
@@ -208,16 +203,16 @@ func TestBudgetDelivery(t *testing.T) {
 	p.Object["spec"].(fields)["traffic"].(fields)["entBudgetEnforcement"] = fields{"discovery": fields{"namespaces": fields{"from": "Selector", "selector": invalidSelector}}}
 	_, err = policies.Update(ctx, p, metav1.UpdateOptions{FieldValidation: "Strict"})
 	check(t, err)
-	withInvalidDiscovery := waitAuth(2, true)
+	withInvalidDiscovery := waitAuth(2, 1)
 	secret.SetLabels(map[string]string{labelKey: "other"})
 	secret, err = keys.Update(ctx, secret, metav1.UpdateOptions{})
 	check(t, err)
-	revoked := waitAuth(0, true)
+	revoked := waitAuth(0, 1)
 	secret.SetLabels(map[string]string{labelKey: "demo"})
 	delete(secret.Object["data"].(fields), "alice")
 	_, err = keys.Update(ctx, secret, metav1.UpdateOptions{})
 	check(t, err)
-	remaining := waitAuth(1, true)
+	remaining := waitAuth(1, 1)
 	require.Equal(t, "bob", remaining.GetTraffic().GetApiKeyAuth().ApiKeys[0].Metadata.AsMap()["id"])
 	t.Setenv("BUDGET_BACKEND", "postgres")
 	exerciseProxy(t, []*api.Policy{auth, before}, []*api.Policy{auth, after}, true)

@@ -94,6 +94,7 @@ func NewBudgetPlugin(c *AgwCollections, credentials kubeutils.CredentialResolver
 			// A missing or unparsable dimensions ConfigMap fails open, even
 			// for built-ins. This differs from a valid selector matching no budgets.
 			snapshot := &api.BudgetEnforcement{Disabled: keys == nil}
+			var discoveryErr error
 			if !snapshot.Disabled {
 				if c.BudgetRLS != nil {
 					snapshot.Rls = c.BudgetRLS.service
@@ -108,11 +109,8 @@ func NewBudgetPlugin(c *AgwCollections, credentials kubeutils.CredentialResolver
 				if from, _, _ := unstructured.NestedString(cfg, "discovery", "namespaces", "from"); from == "All" || from == "Selector" {
 					all = krt.Fetch(ctx, c.Namespaces)
 				}
-				namespaces, err := budgets.Namespaces(p.Namespace, cfg, all)
-				if err != nil {
-					// A bad discovery selector must not detach authentication.
-					snapshot = &api.BudgetEnforcement{Disabled: true}
-				}
+				var namespaces sets.Set[string]
+				namespaces, discoveryErr = budgets.Namespaces(p.Namespace, cfg, all)
 				for _, ns := range sets.List(namespaces) {
 					for _, b := range index.Fetch(ctx, ns) {
 						snapshot.Entries = append(snapshot.Entries, budgetEntries(b, keys, snapshot)...)
@@ -128,7 +126,11 @@ func NewBudgetPlugin(c *AgwCollections, credentials kubeutils.CredentialResolver
 			}
 			// Authentication remains active even when the dimensions ConfigMap
 			// is invalid or enforcement is disabled.
-			policies := []*api.Policy{base}
+			var policies []*api.Policy
+			// An invalid selector must neither mask an inherited budget nor remove authentication.
+			if discoveryErr == nil {
+				policies = append(policies, base)
+			}
 			var authErr error
 			if t := p.Spec.Traffic; t != nil && t.APIKeyAuthentication != nil {
 				auth, err := processAPIKeyAuthenticationPolicy(PolicyCtx{Krt: ctx, Collections: c, CredentialResolver: credentials}, t.APIKeyAuthentication, t.Phase, "enterprise/"+getTrafficPolicyName(p.Namespace, p.Name), id)
