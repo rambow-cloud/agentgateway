@@ -19,6 +19,7 @@ import { AccountingPage } from '@/pages/Accounting';
 import { AuditPage } from '@/pages/Audit';
 import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
+import { ComposablePage } from '@/pages/Composable';
 import { ConnectorsPage } from '@/pages/Connectors';
 import { CostsPage } from '@/pages/Costs';
 import { DimensionsPage } from '@/pages/Dimensions';
@@ -145,6 +146,12 @@ const providersRoute = createRoute({
 						: ''
 		});
 	}
+});
+
+const composableRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/composable-mcp',
+	component: ComposablePage
 });
 
 const connectorsRoute = createRoute({
@@ -371,6 +378,7 @@ const router = createRouter({
 			costsRoute,
 			dimensionsRoute,
 			logsRoute,
+			composableRoute,
 			connectorsRoute,
 			analyticsRoute,
 			legacyKeysRoute,
