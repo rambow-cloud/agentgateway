@@ -74,3 +74,7 @@ exit "$rc"
 [预算后端说明](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/)中提到的 RateLimitConfig 位于同一 CRD Chart 的 `files/crds/ratelimit.solo.io_crds.yaml`。对象为命名空间级 `ratelimit.solo.io/v1alpha1`，复数为 ratelimitconfigs，简称 rlc，有 status 子资源。该版本在根节点保留未知字段。API Server 严格模式也不会验证描述符和动作是否匹配。
 
 [测试样例](samples/ratelimit.yaml)按[官方 RateLimitConfig API](https://docs.solo.io/gloo-edge/main/reference/api/github.com/solo-io/solo-apis/api/rate-limiter/v1alpha1/ratelimit.proto.sk/)构造。它只用于隔离集群的读写和 status 测试，不能作为可信身份来源，也不代表官方控制器的内部生成规则。Redis 计数、准入和切换行为必须单独实测。
+
+### 预算回收验证
+
+可选设置 `AGW_TEST_KUBE_CONTROLLER_MANAGER` 为与 envtest 同版本的官方 `kube-controller-manager` 可执行文件路径，再运行 `go test -v ./controller/pkg/enterprise -run '^TestBudgetGarbageCollection$'`。测试只连接临时 API Server，启用内置垃圾回收控制器，检查删除预算只回收有归属关系的 RateLimitConfig。无需当前集群凭据。
