@@ -28,6 +28,16 @@ rules:
   - list
   - watch
 
+{{- $trafficRoles := get (.Values.controller.extraEnv | default dict) "AGW_ENABLE_TRAFFIC_ROLES" }}
+{{- if kindIs "map" $trafficRoles }}
+{{- $trafficRoles = get $trafficRoles "value" }}
+{{- end }}
+{{- if eq (lower (toString $trafficRoles)) "true" }}
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies"]
+  verbs: ["list", "watch"]
+{{- end }}
+
 # Watches agentgateway configuration resources.
 - apiGroups:
   - agentgateway.dev

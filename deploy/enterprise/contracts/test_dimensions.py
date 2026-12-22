@@ -25,6 +25,22 @@ class BudgetDimensions(unittest.TestCase):
         self.assertEqual(actual["data"], reference["data"])
         self.assertFalse(dimensions(render(CHART, "--set", "image=test,budgetDimensions.enabled=false")))
 
+    def test_role_delivery_permissions(self):
+        chart = CHART.parent / "agentgateway"
+        for extra, enabled in [
+            ([], False),
+            (["--set-string", "controller.extraEnv.AGW_ENABLE_TRAFFIC_ROLES=false"], False),
+            (["--set-string", "controller.extraEnv.AGW_ENABLE_TRAFFIC_ROLES=true"], True),
+            (["--set-string", "controller.extraEnv.AGW_ENABLE_TRAFFIC_ROLES.value=true"], True),
+        ]:
+            rules = [r for d in render(chart, *extra) if d["kind"] == "ClusterRole"
+                     for r in d["rules"] if "enterpriseagentgateway.solo.io" in r["apiGroups"]]
+            self.assertEqual(rules, [{
+                "apiGroups": ["enterpriseagentgateway.solo.io"],
+                "resources": ["enterpriseagentgatewayrolebindings", "enterpriseagentgatewaypolicies"],
+                "verbs": ["list", "watch"],
+            }] if enabled else [])
+
     def test_custom(self):
         config = {"hierarchy": [{"id": k, "expression": "jwt." + k} for k in ("user", "team")],
                   "attributes": [{"id": "costCenter", "displayName": "Cost Center",

@@ -177,6 +177,9 @@ type Settings struct {
 	// This keeps the LoadBalancer provisioned and address stable across transitions to zero listeners.
 	NoListenersDummyPort uint16 `split_words:"true" default:"443"`
 
+	// EnableTrafficRoles enables native enterprise authorization watches.
+	EnableTrafficRoles bool `split_words:"true"`
+
 	// EnableInferExt enables Gateway API Inference Extension support.
 	EnableInferExt bool `split_words:"true"`
 

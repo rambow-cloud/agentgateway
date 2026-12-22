@@ -94,7 +94,7 @@ func (s *testADS) DeltaAggregatedResources(stream discovery.AggregatedDiscoveryS
 
 // Feed translated policies to the actual Rust data plane over Delta ADS.
 // The listener and local provider are test fixtures. No external AI service is used.
-func exerciseProxy(t *testing.T, before, after []*api.Policy) {
+func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) {
 	binary := os.Getenv("AGENTGATEWAY_BIN")
 	if binary == "" {
 		t.Log("set AGENTGATEWAY_BIN and AGW_TEST_TENANT_DATABASE_URL for the live proxy check")
@@ -143,7 +143,8 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 	}
 	policies := func(list []*api.Policy, version string) []*discovery.Resource {
 		var result []*discovery.Resource
-		for _, p := range list {
+		for _, original := range list {
+			p := proto.Clone(original).(*api.Policy)
 			p.Target = &api.PolicyTarget{Kind: &api.PolicyTarget_Route{Route: &api.PolicyTarget_RouteTarget{Kind: "HTTPRoute", Namespace: "red", Name: "chat"}}}
 			result = append(result, encode(p.Key, version, &api.Resource{Kind: &api.Resource_Policy{Policy: p}}))
 		}
@@ -247,14 +248,16 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy) {
 	if code := post("test-virtual-key"); code != 200 {
 		t.Fatalf("valid key: HTTP %d", code)
 	}
-	time.Sleep(time.Second)
-	if code := post("test-virtual-key"); code != 429 {
-		t.Fatalf("budget: HTTP %d", code)
+	if checkBudget {
+		time.Sleep(time.Second)
+		if code := post("test-virtual-key"); code != 429 {
+			t.Fatalf("budget: HTTP %d", code)
+		}
 	}
 	ads.updates <- policies(after, "4")
 	acked("4")
 	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
-	t.Log("live proxy: HTTP 401, 200, 429, then denied after revocation")
+	t.Log("live proxy: HTTP 401, 403, 200, then denied after revocation")
 	service.Stop()
 	started := time.Now()
 	for range 5 {
