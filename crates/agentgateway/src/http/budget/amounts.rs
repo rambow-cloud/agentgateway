@@ -44,10 +44,10 @@ impl Entry {
 	fn amount(&self) -> anyhow::Result<BudgetAmount> {
 		let text = &self.limit.amount;
 		let value = if let Some((base, _)) = text.split_once(['e', 'E']) {
-			Decimal::from_str_exact(base)?;
-			Decimal::from_scientific(text)?
+			Decimal::from_str_exact(base).map_err(|e| anyhow::anyhow!("invalid budget amount: {e}"))?;
+			Decimal::from_scientific(text).map_err(|e| anyhow::anyhow!("invalid budget amount: {e}"))?
 		} else {
-			Decimal::from_str_exact(text)?
+			Decimal::from_str_exact(text).map_err(|e| anyhow::anyhow!("invalid budget amount: {e}"))?
 		};
 		anyhow::ensure!(value >= Decimal::ZERO, "budget amount must not be negative");
 		Ok(BudgetAmount(value))

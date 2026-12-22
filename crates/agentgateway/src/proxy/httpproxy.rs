@@ -3258,7 +3258,7 @@ async fn send_backend_call(
 						);
 					});
 					log.add(|l| l.llm_request = Some(llm_request.clone()));
-					if crate::llm::checks_attribute_budgets(&req, llm_request.input_format) {
+					if crate::llm::checks_attribute_budgets(&req, &llm_request) {
 						inputs.cfg.budget_policy.apply_attributes(
 							&req,
 							llm_request.request_model.as_str(),

@@ -2571,6 +2571,18 @@ async fn detect_budget_checks_require_parsed_inference() {
 			false,
 		),
 		("/v1/custom", "application/json", body, true),
+		(
+			"/v1/custom",
+			"application/json",
+			r#"{"interaction":{"model":"mini"}}"#,
+			true,
+		),
+		(
+			"/v1/custom",
+			"application/json",
+			r#"{"message":{"model":"mini"}}"#,
+			true,
+		),
 		("/v1/custom", "application/json", "{}", false),
 	] {
 		let req = ::http::Request::builder()
@@ -2590,7 +2602,7 @@ async fn detect_budget_checks_require_parsed_inference() {
 			panic!("expected detect success")
 		};
 		assert_eq!(
-			super::checks_attribute_budgets(&request, llm_request.input_format),
+			super::checks_attribute_budgets(&request, &llm_request),
 			expected,
 			"{path} {content} {raw}"
 		);

@@ -35,13 +35,16 @@ use crate::*;
 #[derive(Clone)]
 struct ParsedDetect;
 
-pub(crate) fn checks_attribute_budgets(request: &Request, format: InputFormat) -> bool {
-	match format {
+pub(crate) fn checks_attribute_budgets(request: &Request, llm: &LLMRequest) -> bool {
+	match llm.input_format {
 		InputFormat::CountTokens
 		| InputFormat::GeminiCountTokens
 		| InputFormat::Realtime
 		| InputFormat::Detect(Some(DetectedOperation::CountTokens)) => false,
-		InputFormat::Detect(_) => request.extensions().get::<ParsedDetect>().is_some(),
+		InputFormat::Detect(op) => {
+			request.extensions().get::<ParsedDetect>().is_some()
+				&& (op.is_some() || !llm.request_model.is_empty())
+		},
 		_ => true,
 	}
 }
@@ -2543,12 +2546,7 @@ impl AIProvider {
 		}
 
 		let parsed = match &req {
-			types::detect::Request::Json(value) => {
-				value.is_object()
-					&& (operation.is_some()
-						|| path_model
-						|| value.get("model").is_some_and(serde_json::Value::is_string))
-			},
+			types::detect::Request::Json(value) => value.is_object(),
 			types::detect::Request::Multipart { model, .. } => model.is_some(),
 			types::detect::Request::Raw(_) => false,
 		};
