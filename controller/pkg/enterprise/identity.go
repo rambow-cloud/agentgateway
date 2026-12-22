@@ -34,6 +34,7 @@ type subject struct {
 }
 
 type Identity struct {
+	controllerNamespace    string
 	namespaces             []string
 	fine                   bool
 	cluster                string
@@ -116,6 +117,10 @@ func loadIdentity(ctx context.Context, kube kubernetes.Interface, namespace, sec
 		return nil, err
 	}
 	id.fine = mode == "fine-grained"
+	id.controllerNamespace = os.Getenv("AGENTGATEWAY_NAMESPACE")
+	if id.controllerNamespace == "" {
+		id.controllerNamespace = namespace
+	}
 	id.cluster = os.Getenv("LOCAL_CLUSTER_NAME")
 	if id.fine && id.cluster == "" {
 		return nil, errors.New("missing local cluster name")

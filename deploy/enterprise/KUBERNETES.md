@@ -337,3 +337,12 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A -o 
 按[官方示例](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/)配置 `spec.traffic.entBudgetEnforcement`。省略该字段会撤回预算挂载，空对象启用同空间发现。`discovery.namespaces.from` 可取 Same、Selector、All。Selector 只发现匹配标签的空间，策略自身所在空间也必须匹配。UI 的 watchNamespaces 不影响发现。
 
 在 `status.ancestors` 中查找 `agentgateway.dev/budget-controller`。未解析目标会产生 StatusSummary 和 Attached=False。Attached=True 仅说明目标已解析。此组件尚未将发现的原生预算下发到数据面，不能据此认定请求会被拦截。卸载前先移除策略中的 entBudgetEnforcement 并等待对应状态消失，然后执行 `kubectl delete -f deploy/enterprise/budget-controller.yaml`。
+
+## 通过管理 API 维护预算维度
+
+开启 OIDC 和 `ui.features.costManagement`。如果 UI 与控制面部署在不同的空间，将 `ui.controller.namespace` 设置为控制面所在的空间，并确认其中存在 `agentgateway-enterprise-budget-dimensions` ConfigMap。UI 服务账号仅对这个维度 ConfigMap 获得 get 权限，打开 `ui.features.costManagementWrites` 时额外授予 update。应用按[全局角色](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/)控制访问。
+
+- Reader、Writer 和 Admin 均可请求 `GET /api/config/dimensions`，返回 `value`、`resourceVersion` 和 `editable`。
+- Writer 或 Admin 将修改后的完整 `value` 对象作为 JSON 请求体，发送 `PUT /api/config/dimensions?dryRun=All` 预检。请求头包含 `If-Match`（读取时的 resourceVersion）及 `X-Requested-With: agentgateway`。确认后去掉查询参数再次发送。内容与 [budgetDimensions.config](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/budget-limits/customize/#custom-dimensions) 相同。
+- 遇到 412 应重新加载并核对差异。删除维度前检查集群内预算、流量角色绑定和管理授权中的引用，引用存在返回 409。限制 watchNamespaces 时无法完整检查引用，API 拒绝删除。引用检查和 ConfigMap 提交是两次不同的操作，避免同时变更依赖资源。
+- 预检覆盖字段、标识符、CEL 语法和 API Server 接纳。保存返回的版本属于 ConfigMap。请另外核对代理日志和实际请求结果，当前接口无法证明代理已经采用该版本。Helm 升级前须将更改同步到 values 文件。

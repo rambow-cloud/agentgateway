@@ -161,6 +161,10 @@ spec:
         - name: WATCH_NAMESPACES
           value: {{ . | quote }}
         {{- end }}
+        - name: AGENTGATEWAY_NAMESPACE
+          value: {{ default .Release.Namespace ($ui.controller | default dict).namespace | quote }}
+        - name: RELEASE_NAMESPACE
+          value: {{ .Release.Namespace | quote }}
         - name: LOCAL_CLUSTER_NAME
           value: {{ default "mgmt-cluster" $ui.cluster | quote }}
         - name: MANAGEMENT_RBAC_MODE
