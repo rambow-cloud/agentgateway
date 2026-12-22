@@ -786,6 +786,8 @@ h4.field-label {
 	min-height: 0;
 }
 .playground-routed .playground-config-panel {
+	align-self: stretch;
+	grid-template-columns: minmax(0, 1fr);
 	display: grid;
 	gap: 12px;
 }
