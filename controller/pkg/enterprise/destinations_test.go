@@ -82,6 +82,35 @@ func TestDestinationsAndListeners(t *testing.T) {
 	if strings.Contains(body, "private-status") || strings.Contains(body, "openai-secret") || !strings.Contains(body, "BackendNotFound") || !strings.Contains(body, "https://api.openai.com/v1") {
 		t.Fatal(body)
 	}
+	// Exercise the same name across kinds, missing endpoints, and a visible
+	// cross-namespace reference refused by the Gateway controller.
+	id.namespaces = append(id.namespaces, "team-a")
+	_, err = api.namespaced(services).Create(ctx, &object{Object: fields{"kind": "Service", "apiVersion": "v1", "metadata": fields{"name": "empty"}, "spec": fields{"ports": []any{fields{"port": int64(80)}}}}}, metav1.CreateOptions{})
+	check(t, err)
+	for _, name := range []string{"chat-route", "denied-route"} {
+		space := ns
+		state, reason := "True", "ResolvedRefs"
+		if name == "denied-route" {
+			space, state, reason = "team-a", "False", "RefNotPermitted"
+		}
+		routes := client.Resource(inventory["traffic.route"]).Namespace(space)
+		parentRef := fields{"name": "agentgateway-proxy"}
+		link := fields{"name": "chat", "namespace": ns, "port": int64(443)}
+		rule := fields{"matches": []any{fields{"path": fields{"type": "PathPrefix", "value": "/chat"}}}, "backendRefs": []any{link}}
+		route, err := routes.Create(ctx, &object{Object: fields{"kind": "HTTPRoute", "apiVersion": "gateway.networking.k8s.io/v1", "metadata": fields{"name": name}, "spec": fields{"parentRefs": []any{parentRef}, "rules": []any{rule}}}}, metav1.CreateOptions{FieldValidation: "Strict"})
+		check(t, err)
+		generation = route.GetGeneration()
+		route.Object["status"] = fields{"parents": []any{fields{"parentRef": parentRef, "controllerName": "agentgateway.dev/agentgateway", "conditions": []any{cond("Accepted", "True", "Accepted"), cond("ResolvedRefs", state, reason)}}}}
+		_, err = routes.UpdateStatus(ctx, route, metav1.UpdateOptions{})
+		check(t, err)
+	}
+	if os.Getenv("AGW_TEST_CLICKHOUSE") == "1" {
+		api.Usage = traceStore(t, "JSON").Usage
+		_, err = api.Usage.ExecContext(ctx, `INSERT INTO otel_traces_json SELECT now64(),?,leftPad(toString(number),16,'0'),'',12000000,
+		'{"cluster_name":"mgmt-cluster","k8s.namespace.name":"agentgateway-system"}'::JSON,
+		toJSONString(map('route','agentgateway-system/chat-route','http.request.method','POST','http.response.status_code',if(number=0,'503','200')))::JSON FROM numbers(100)`, traceFixture)
+		check(t, err)
+	}
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
 		token := issuer.sign(fields{"preferred_username": "alice", "Groups": []string{"readers"}})
 		if out, err := exec.CommandContext(ctx, "node", "destinations.cjs", bearerUI(t, api, token)).CombinedOutput(); err != nil {

@@ -156,7 +156,7 @@ async function run() {
 		for (const [label, title] of [
 			["Policies", "Policies"],
 			["Playground", "LLM Playground"],
-			["Tracing", "Logs"],
+			["Tracing", "Tracing"],
 			["Client Setup", "Client Setup"],
 			["Settings", "Settings"],
 			["Cost Management", "Cost Management"],

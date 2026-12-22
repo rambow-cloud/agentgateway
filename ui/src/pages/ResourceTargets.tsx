@@ -1,7 +1,7 @@
-import { Table, Tabs, Tag } from 'antd';
+import { Table, Tag } from 'antd';
 
 import type { ConfigResource } from '@/api/configResourcesApi';
-import { destinationRoutes, relatedRows } from '@/pages/TrafficInventory';
+import { destinationRoutes } from '@/pages/TrafficInventory';
 
 type Endpoint = {
 	host?: string;
@@ -65,7 +65,7 @@ export function destinationSummary(row: ConfigResource, routes: ConfigResource[]
 	];
 }
 
-export function TargetDetails({ row, routes }: { row: ConfigResource; routes: ConfigResource[] }) {
+export function TargetDetails({ row }: { row: ConfigResource }) {
 	if (row.source !== 'managed' && row.kind !== 'llm.provider') return null;
 	const v = row.value as Projected;
 	if (row.kind === 'llm.model') {
@@ -93,48 +93,31 @@ export function TargetDetails({ row, routes }: { row: ConfigResource; routes: Co
 	}
 	if (row.kind !== 'llm.provider') return null;
 	return (
-		<Tabs
-			items={[
-				{
-					key: 'overview',
-					label: 'Overview',
-					children: (
-						<>
-							{v.conditions?.AcceptedReason || v.conditions?.ResolvedRefsReason}
-							<Table
-								rowKey="index"
-								dataSource={(v.endpoints ?? []).map((e, index) => ({ ...e, index }))}
-								pagination={false}
-								locale={{
-									emptyText: v.partialEndpoints
-										? 'Endpoint data unavailable'
-										: 'No explicit endpoints'
-								}}
-								columns={[
-									{ title: 'Host / reference', render: (_, e) => e.host ?? e.reference },
-									{ title: 'Port', render: (_, e) => e.port ?? '—' },
-									{ title: 'Priority', render: (_, e) => e.priority ?? '—' },
-									{ title: 'Protocol', render: (_, e) => e.protocol || '—' },
-									{
-										title: 'Ready',
-										render: (_, e) =>
-											e.ready == null ? (
-												'—'
-											) : (
-												<Tag color={e.ready ? 'success' : 'warning'}>{e.ready ? 'Yes' : 'No'}</Tag>
-											)
-									}
-								]}
-							/>
-						</>
-					)
-				},
-				{
-					key: 'routes',
-					label: 'Routes',
-					children: relatedRows(destinationRoutes(row, routes), 'routes')
-				}
-			]}
-		/>
+		<>
+			{v.conditions?.AcceptedReason || v.conditions?.ResolvedRefsReason}
+			<Table
+				rowKey="index"
+				dataSource={(v.endpoints ?? []).map((e, index) => ({ ...e, index }))}
+				pagination={false}
+				locale={{
+					emptyText: v.partialEndpoints ? 'Endpoint data unavailable' : 'No explicit endpoints'
+				}}
+				columns={[
+					{ title: 'Host / reference', render: (_, e) => e.host ?? e.reference },
+					{ title: 'Port', render: (_, e) => e.port ?? '—' },
+					{ title: 'Priority', render: (_, e) => e.priority ?? '—' },
+					{ title: 'Protocol', render: (_, e) => e.protocol || '—' },
+					{
+						title: 'Ready',
+						render: (_, e) =>
+							e.ready == null ? (
+								'—'
+							) : (
+								<Tag color={e.ready ? 'success' : 'warning'}>{e.ready ? 'Yes' : 'No'}</Tag>
+							)
+					}
+				]}
+			/>
+		</>
 	);
 }
