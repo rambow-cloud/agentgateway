@@ -574,6 +574,7 @@ impl LocalAPIKey {
 			.unwrap_or(key_hash.as_str())
 			.to_owned();
 		let budgets = (!budgets.is_empty()).then(|| MatchedBudgets {
+			entry_id: None,
 			kubernetes_window: None,
 			attribute: false,
 			api_key: api_key.expect("budget API keys have a name"),

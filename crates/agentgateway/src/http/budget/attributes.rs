@@ -307,6 +307,11 @@ impl AttributeBudgets {
 			matched.push((
 				wildcard.then_some(&entry.subject),
 				MatchedBudgets {
+					entry_id: native.map(|(snapshot, _)| {
+						let pattern =
+							serde_json::to_string(&(&entry.name, &entry.subject)).expect("string subject");
+						snapshot.windows[&entry.name].id(&pattern, entry.limit.unit)
+					}),
 					kubernetes_window: native.map(|(snapshot, _)| snapshot.windows[&entry.name].clone()),
 					attribute: true,
 					api_key: String::new(),
@@ -339,6 +344,7 @@ impl BudgetPolicy {
 				continue;
 			}
 			self.register_scope(&MatchedBudgets {
+				entry_id: None,
 				kubernetes_window: None,
 				attribute: true,
 				api_key: String::new(),
@@ -706,7 +712,14 @@ team: 'request.headers["x-team"]'
 			usage.total_tokens = tokens;
 			for g in &alice {
 				assert!(policy.check(g).unwrap().is_none());
-				policy.settle(g, &usage);
+				let receipt = policy.settle(g, &usage);
+				assert_eq!(tokens.is_some(), receipt.is_some());
+				if let Some(charge) = receipt {
+					assert_eq!(charge.amount, tokens.unwrap().to_string());
+					assert!(charge.end > charge.start);
+					assert_eq!(charge.scope, charge.entry);
+					assert!(!serde_json::to_string(&charge).unwrap().contains("alice"));
+				}
 			}
 		}
 		for g in &alice {
@@ -716,7 +729,10 @@ team: 'request.headers["x-team"]'
 		assert_eq!(used(&bob[0]), Decimal::from(105));
 		assert_eq!(used(&carol[1]), Decimal::from(105));
 		assert_eq!(used(&bob[2]), Decimal::ZERO);
-		policy.settle(&bob[2], &usage);
+		let bob_charge = policy.settle(&bob[2], &usage).unwrap();
+		assert_eq!(Some(&bob_charge.entry), carol[2].entry_id.as_ref());
+		assert_ne!(bob_charge.scope, bob_charge.entry);
+		assert_ne!(bob_charge.scope, carol[2].id(&carol[2].budgets[0]));
 		assert_eq!(used(&bob[2]), Decimal::from(10));
 		assert_eq!(used(&carol[2]), Decimal::ZERO);
 		let status = |spec: &BudgetEnforcement| {

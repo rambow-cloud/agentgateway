@@ -503,6 +503,7 @@ async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
 fn calendar_group(namespace: &str, zone: &str) -> MatchedBudgets {
 	let name = format!("{namespace}/team/monthly");
 	MatchedBudgets {
+		entry_id: None,
 		kubernetes_window: Some(KubernetesWindow::new("Month", "Calendar", Some(zone)).unwrap()),
 		attribute: true,
 		api_key: String::new(),

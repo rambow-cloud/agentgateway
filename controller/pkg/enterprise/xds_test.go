@@ -17,6 +17,7 @@ import (
 	"time"
 
 	discovery "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -145,6 +146,40 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		r := &api.Resource{}
 		check(t, protojson.Unmarshal([]byte(js), r))
 		resources = append(resources, encode(name, "1", r))
+	}
+	var charges = make(chan string, 16)
+	if checkBudget {
+		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, err := io.ReadAll(r.Body)
+			var logs logspb.ExportLogsServiceRequest
+			if err != nil || proto.Unmarshal(data, &logs) != nil {
+				t.Errorf("invalid OTLP logs")
+				w.WriteHeader(400)
+				return
+			}
+			for _, resource := range logs.ResourceLogs {
+				for _, scope := range resource.ScopeLogs {
+					for _, record := range scope.LogRecords {
+						for _, attr := range record.Attributes {
+							if attr.Key == "agw.ai.budgets.charges" {
+								select {
+								case charges <- attr.Value.GetStringValue():
+								default:
+									t.Error("unexpected extra charge")
+								}
+							}
+						}
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			w.WriteHeader(200)
+		}))
+		defer sink.Close()
+		cfg := fmt.Sprintf(`{"policy":{"key":"budget-logs","target":{"gateway":{"name":"ingress","namespace":"red"}},"frontend":{"logging":{"otlpAccessLog":{"providerBackend":{"inline":{"hostname":"127.0.0.1","port":%d}},"export":{"batch":{"maxRecords":1}}}}}}}`, sink.Listener.Addr().(*net.TCPAddr).Port)
+		logPolicy := &api.Resource{}
+		check(t, protojson.Unmarshal([]byte(cfg), logPolicy))
+		resources = append(resources, encode("budget-logs", "1", logPolicy))
 	}
 	policies := func(list []*api.Policy, version string) []*discovery.Resource {
 		var result []*discovery.Resource
@@ -285,6 +320,16 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		if len(budgetStatus("?apiKeyName=test-virtual-key")) != 0 {
 			t.Fatal("native counters leaked into per-key lookup")
 		}
+		select {
+		case raw := <-charges:
+			var records []fields
+			check(t, json.Unmarshal([]byte(raw), &records))
+			if len(records) != 1 || records[0]["amount"] != "110" || records[0]["start"] != start || records[0]["end"] != end || records[0]["entry"] != "kubernetes:b370d08440296d98372c6608c015d04975710a4403a53f36cdbdf3943f4db08a" || records[0]["scope"] != records[0]["entry"] || value(records[0], "event") == "" || strings.Contains(raw, "platform") || strings.Contains(raw, "test-virtual-key") {
+				t.Fatal("unexpected OTLP settlement")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing budget charge in OTLP access log")
+		}
 		t.Logf("observed 110/100 tokens on admin listener in [%v, %v)", start, end)
 	}
 	ads.updates <- policies(after, "4")
@@ -302,6 +347,9 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 		if code := post("test-virtual-key"); code != 401 && code != 403 {
 			t.Fatalf("revocation during xDS outage: HTTP %d", code)
 		}
+	}
+	if len(charges) > 0 {
+		t.Fatal("extra OTLP charge after denial")
 	}
 	t.Logf("ADS stopped for %s: 5 origin probes succeeded, 5 revoked calls denied", time.Since(started))
 }

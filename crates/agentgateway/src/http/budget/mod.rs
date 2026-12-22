@@ -311,6 +311,8 @@ impl BudgetExceededAction {
 
 #[derive(Debug, Clone)]
 pub struct MatchedBudgets {
+	// The same counter identity with wildcard placeholders left unresolved.
+	pub(crate) entry_id: Option<String>,
 	pub(crate) kubernetes_window: Option<KubernetesWindow>,
 	pub(crate) attribute: bool,
 	pub(crate) api_key: String,
@@ -617,7 +619,8 @@ impl BudgetPolicy {
 
 	/// Charges completed response cost or tokens to each in-memory counter and its pending database
 	/// delta. A counter is advanced first if the request crossed a window boundary.
-	fn settle(&self, budgets: &MatchedBudgets, response: &LLMContext) {
+	fn settle(&self, budgets: &MatchedBudgets, response: &LLMContext) -> Option<Charge> {
+		let mut charge = None;
 		let now = Utc::now();
 		for budget in &budgets.budgets {
 			let charged = match budget.limit.unit {
@@ -645,7 +648,21 @@ impl BudgetPolicy {
 			counter.pending += charged;
 			counter.updated_at = now;
 			let used = counter.amount;
+			let start = counter.window_start.timestamp_millis();
+			let end = counter.window_end.timestamp_millis();
 			drop(counter);
+			// Native groups contain one entry. A retry by the telemetry exporter
+			// replays the same event ID and must not increase reported usage.
+			if let Some(entry) = &budgets.entry_id {
+				charge = Some(Charge {
+					event: uuid::Uuid::new_v4().to_string(),
+					entry: entry.clone(),
+					scope: budget_id,
+					start,
+					end,
+					amount: charged.normalize().to_string(),
+				});
+			}
 
 			tracing::debug!(
 				target: "budget",
@@ -658,7 +675,19 @@ impl BudgetPolicy {
 				"API key budget charged"
 			);
 		}
+		charge
 	}
+}
+
+// Only opaque IDs leave the proxy. Never record subject values or API keys.
+#[derive(Serialize)]
+pub(crate) struct Charge {
+	event: String,
+	entry: String,
+	scope: String,
+	start: i64,
+	end: i64,
+	amount: String,
 }
 
 impl BudgetSettlement {
@@ -666,7 +695,12 @@ impl BudgetSettlement {
 		self.budgets.attribute
 	}
 	pub fn settle(self, response: &LLMContext) {
-		self.policy.settle(&self.budgets, response);
+		let mut budgets = self.budgets;
+		budgets.entry_id = None;
+		let _ = self.policy.settle(&budgets, response);
+	}
+	pub(crate) fn record(self, response: &LLMContext) -> Option<Charge> {
+		self.policy.settle(&self.budgets, response)
 	}
 }
 
