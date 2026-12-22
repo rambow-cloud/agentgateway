@@ -50,6 +50,7 @@ func gatewayDetails(o *object, spec, status fields) fields {
 
 type visibility struct {
 	route              func(string) bool
+	scopedRoutes       bool
 	partialEndpoints   bool
 	endpoints          map[string][]fields
 	namespaces         []string
