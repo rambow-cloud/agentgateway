@@ -120,13 +120,13 @@ struct PendingBudgetUsage {
 	flushed: Decimal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct BudgetDefinition {
 	kubernetes_window: Option<KubernetesWindow>,
 	api_key_id: String,
 	api_key: String,
 	budget: Budget,
-	/// Id this budget was stored under by releases that keyed budgets by the key hash; see
+	/// Previous stable id for budgets now keyed by credential digest; see
 	/// [`BudgetPolicy::move_legacy_rows`].
 	legacy_id: Option<String>,
 }
@@ -137,6 +137,7 @@ struct BudgetDefinition {
 /// the configured unit. Requests with unavailable usage are logged but cannot be charged or blocked
 /// retroactively.
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub struct Budget {
 	/// Stable name for this budget within its owning API key.
 	pub name: String,
@@ -359,7 +360,13 @@ pub struct BudgetPolicy {
 	/// Definitions collected while a local configuration is being normalized. Registration policies
 	/// share runtime counters with the process-wide policy but do not mutate them until reload succeeds.
 	#[serde(skip)]
-	registration: Option<Arc<DashMap<String, BudgetDefinition>>>,
+	registration: Option<Arc<PendingRegistration>>,
+}
+
+#[derive(Debug, Default)]
+struct PendingRegistration {
+	keys: DashMap<String, BudgetDefinition>,
+	legacy: DashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -441,7 +448,7 @@ impl BudgetPolicy {
 			counters: self.counters.clone(),
 			database: self.database.clone(),
 			flush_lock: self.flush_lock.clone(),
-			registration: Some(Arc::new(DashMap::new())),
+			registration: Some(Arc::default()),
 		}
 	}
 
@@ -452,6 +459,7 @@ impl BudgetPolicy {
 				.registration
 				.as_ref()
 				.expect("registration policy")
+				.keys
 				.iter()
 				.map(|definition| (definition.key().clone(), definition.value().clone()))
 				.collect(),
@@ -472,7 +480,7 @@ impl BudgetPolicy {
 		}
 		self.register_fixed(&registration.attributes)?;
 		self.attributes.store(Arc::new(registration.attributes));
-		// TODO: temporary migration from key-hash budget ids.
+		// TODO: temporary migration from stable key ids.
 		if self.database.get().is_some()
 			&& registration
 				.keys
@@ -482,7 +490,7 @@ impl BudgetPolicy {
 			let policy = self.clone();
 			tokio::spawn(async move {
 				if let Err(err) = policy.move_legacy_rows().await {
-					tracing::warn!(target: "budget", ?err, "failed to move key-hash budget usage");
+					tracing::warn!(target: "budget", ?err, "failed to move stable-id budget usage");
 				}
 			});
 		}
@@ -506,20 +514,41 @@ impl BudgetPolicy {
 			let Some(budgets) = policy.budgets.as_ref() else {
 				continue;
 			};
+			let id = policy.management_id(key_hash);
 			for budget in &budgets.budgets {
-				let budget_id = budget_id(&budgets.api_key_id, budget);
+				let budget_id = budgets.id(budget);
 				let definition = BudgetDefinition {
 					kubernetes_window: None,
-					api_key_id: budgets.api_key_id.clone(),
+					api_key_id: id.to_owned(),
 					api_key: budgets.api_key.clone(),
 					budget: budget.clone(),
-					// Releases before the key id was used keyed budgets by the key hash.
-					legacy_id: (budgets.api_key_id != key_hash.as_str())
-						.then(|| self::budget_id(key_hash.as_str(), budget)),
+					legacy_id: (id != key_hash.as_str()).then(|| self::budget_id(id, budget)),
 				};
 				if let Some(registration) = &self.registration {
 					BudgetCounter::configured(&definition, now)?;
-					registration.insert(budget_id, definition);
+					// Independently compiled routes may share a key. Migrations must
+					// be one-to-one across the entire candidate configuration.
+					if let Some(old) = &definition.legacy_id {
+						anyhow::ensure!(
+							*registration
+								.legacy
+								.entry(old.clone())
+								.or_insert_with(|| budget_id.clone())
+								== budget_id,
+							"ambiguous legacy API key budget mapping for {}",
+							budget.name
+						);
+					}
+					match registration.keys.entry(budget_id) {
+						Entry::Vacant(entry) => {
+							entry.insert(definition);
+						},
+						Entry::Occupied(entry) => anyhow::ensure!(
+							entry.get() == &definition,
+							"conflicting API key budget definitions for {}",
+							budget.name
+						),
+					}
 					continue;
 				}
 				self.configure_counter(&budget_id, &definition, now)?;
@@ -652,7 +681,7 @@ impl BudgetPolicy {
 
 			let budget_id = budgets.id(budget);
 			let Some(mut counter) = self.counters.get_mut(&budget_id) else {
-				tracing::warn!(target: "budget", budget_id, "budget counter was not registered before settlement");
+				tracing::warn!(target: "budget", "budget counter was not registered before settlement");
 				continue;
 			};
 			counter.refresh(now);
@@ -804,7 +833,7 @@ mod tests {
 	}
 
 	#[test]
-	fn budgets_follow_the_key_id_when_the_key_value_changes() {
+	fn rotating_the_credential_starts_a_new_per_key_counter() {
 		let budget_id_for = |key: &str, metadata: serde_json::Value| {
 			let keys: crate::http::apikey::LocalAPIKeys = serde_json::from_value(serde_json::json!({
 				"keys": [{
@@ -830,7 +859,7 @@ mod tests {
 			budget_id(&budgets.api_key_id, &budgets.budgets[0])
 		};
 		let with_id = serde_json::json!({"name": "team", "agentgateway.dev/id": "key-id"});
-		assert_eq!(
+		assert_ne!(
 			budget_id_for("sk-old", with_id.clone()),
 			budget_id_for("sk-new", with_id)
 		);
@@ -839,6 +868,25 @@ mod tests {
 			budget_id_for("sk-old", without_id.clone()),
 			budget_id_for("sk-new", without_id)
 		);
+	}
+
+	#[test]
+	fn cross_route_budget_mappings_must_be_unambiguous() {
+		let policy = BudgetPolicy::default().registration_policy();
+		let register = |key: &str, id: &str, unit: &str| {
+			let keys: crate::http::apikey::LocalAPIKeys = serde_json::from_value(serde_json::json!({
+				"keys": [{"key":key, "metadata":{"name":"client","agentgateway.dev/id":id},
+					"budgets":[{"name":"daily", "limit":{"unit":unit,"amount":10},"onBudgetExceeded":"Block"}]}]
+			}))
+			.unwrap();
+			policy.register(&keys.compile().unwrap().users, true)
+		};
+		register("first", "a", "Tokens").unwrap();
+		register("first", "a", "Tokens").unwrap();
+		assert!(register("first", "a", "USD").is_err());
+		assert!(register("second", "a", "Tokens").is_err());
+		assert!(register("first", "b", "Tokens").is_err());
+		assert_eq!(policy.registration(Default::default()).keys.len(), 1);
 	}
 
 	#[test]
@@ -1035,11 +1083,11 @@ CREATE TABLE budget_usage (
 
 	#[test]
 	fn duplicate_key_ids_are_rejected_on_budgeted_keys() {
-		let compile = |second_budgets: serde_json::Value| {
+		let compile = |id: &str, second_budgets: serde_json::Value| {
 			let keys: crate::http::apikey::LocalAPIKeys = serde_json::from_value(serde_json::json!({
 				"keys": [{
 					"key": "sk-first",
-					"metadata": {"name": "first", "agentgateway.dev/id": "shared"},
+					"metadata": {"name": "first", "agentgateway.dev/id": id},
 					"budgets": [{
 						"name": "daily",
 						"limit": {"unit": "Tokens", "amount": 10},
@@ -1054,23 +1102,27 @@ CREATE TABLE budget_usage (
 			.unwrap();
 			keys.compile()
 		};
-		let err = compile(serde_json::json!([{
-			"name": "daily",
-			"limit": {"unit": "Tokens", "amount": 10},
-			"onBudgetExceeded": "Block"
-		}]))
+		let err = compile(
+			"shared",
+			serde_json::json!([{
+				"name": "daily",
+				"limit": {"unit": "Tokens", "amount": 10},
+				"onBudgetExceeded": "Block"
+			}]),
+		)
 		.err()
 		.unwrap();
 		assert_eq!(
 			err.to_string(),
 			"duplicate agentgateway.dev/id \"shared\" on API keys with budgets"
 		);
-		assert!(compile(serde_json::json!([])).is_ok());
+		assert!(compile("shared", serde_json::json!([])).is_ok());
+		assert!(compile(&"a".repeat(64), serde_json::json!([])).is_err());
 	}
 
-	/// TODO: temporary migration from key-hash budget ids, see `BudgetPolicy::move_legacy_rows`.
+	/// TODO: temporary migration from stable key ids, see `BudgetPolicy::move_legacy_rows`.
 	#[tokio::test]
-	async fn key_hash_usage_moves_to_the_key_id() {
+	async fn stable_key_usage_moves_to_the_credential() {
 		let pool = sqlx::sqlite::SqlitePoolOptions::new()
 			.max_connections(1)
 			.connect("sqlite::memory:")
@@ -1094,10 +1146,6 @@ CREATE TABLE budget_usage (
 			{"key": "sk-b", "metadata": {"name": "b", "agentgateway.dev/id": "b"}, "budgets": budget},
 			{"key": "sk-c", "metadata": {"name": "c", "agentgateway.dev/id": "c"}, "budgets": budget},
 		]));
-		// The same key value as `b`, configured without an id, so the key-hash row is its own.
-		let without_id = compile(serde_json::json!([
-			{"key": "sk-b", "metadata": {"name": "b-by-hash"}, "budgets": budget},
-		]));
 		let ids = |name: &str| {
 			let (key_hash, budgets) = with_ids
 				.users
@@ -1110,7 +1158,7 @@ CREATE TABLE budget_usage (
 				})
 				.unwrap();
 			(
-				budget_id(&budgets.api_key_id, &budgets.budgets[0]),
+				budget_id(name, &budgets.budgets[0]),
 				budget_id(key_hash.as_str(), &budgets.budgets[0]),
 			)
 		};
@@ -1118,7 +1166,7 @@ CREATE TABLE budget_usage (
 		let (_, b_hash) = ids("b");
 		let (c_id, c_hash) = ids("c");
 
-		// Usage persisted by a release that keyed budgets by the key hash.
+		// Preserve mixed historical rows without charging the same usage twice.
 		Arc::new(BudgetPolicy::default())
 			.initialize(crate::database::DatabasePool::Sqlite(pool.clone()))
 			.await
@@ -1129,8 +1177,8 @@ CREATE TABLE budget_usage (
 			(&a_hash, "Tokens", 7),
 			(&a_id, "Tokens", 1),
 			(&b_hash, "Tokens", 5),
-			(&c_hash, "USD", 9),
-			(&c_id, "Tokens", 3),
+			(&c_id, "USD", 9),
+			(&c_hash, "Tokens", 3),
 		] {
 			sqlx::query(
 				"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at) VALUES (?, ?, ?, ?, ?, 0)",
@@ -1151,7 +1199,7 @@ CREATE TABLE budget_usage (
 			.await
 			.unwrap();
 		policy.register(&with_ids.users, true).unwrap();
-		policy.register(&without_id.users, true).unwrap();
+		policy.move_legacy_rows().await.unwrap();
 		policy.move_legacy_rows().await.unwrap();
 
 		let rows = sqlx::query_as::<_, (String, i64)>(
@@ -1160,17 +1208,36 @@ CREATE TABLE budget_usage (
 		.fetch_all(&pool)
 		.await
 		.unwrap();
+		let mut expected = vec![(a_hash.clone(), 8), (c_hash, 3), (b_hash.clone(), 5)];
+		expected.sort();
+		assert_eq!(rows, expected);
 		assert_eq!(
-			rows,
-			vec![(a_id.clone(), 8), (c_id.clone(), 3), (b_hash.clone(), 5)]
+			policy.counters.get(&a_hash).unwrap().amount,
+			Decimal::from(8)
 		);
-		assert_eq!(policy.counters.get(&a_id).unwrap().amount, Decimal::from(8));
 		assert_eq!(
-			policy.counters.get(&b_hash).unwrap().amount,
-			Decimal::from(5)
+			policy.status_for_key("a").unwrap().budgets[0].usage.used,
+			"8"
 		);
-		assert!(!policy.counters.contains_key(&a_hash));
-		assert!(!policy.counters.contains_key(&c_hash));
+		assert!(!policy.counters.contains_key(&a_id));
+		assert!(!policy.counters.contains_key(&c_id));
+		let rotated = compile(serde_json::json!([
+			{"key":"sk-replaced","metadata":{"name":"a","agentgateway.dev/id":"a"},"budgets":budget}
+		]));
+		let staged = policy.registration_policy();
+		staged.register(&rotated.users, true).unwrap();
+		policy
+			.apply_registration(staged.registration(Default::default()))
+			.unwrap();
+		policy.move_legacy_rows().await.unwrap();
+		assert_eq!(
+			policy.status_for_key("a").unwrap().budgets[0].usage.used,
+			"0"
+		);
+		assert_eq!(
+			policy.counters.get(&a_hash).unwrap().amount,
+			Decimal::from(8)
+		);
 	}
 
 	#[tokio::test]

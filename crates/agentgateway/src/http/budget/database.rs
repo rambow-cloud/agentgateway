@@ -385,11 +385,11 @@ impl BudgetPolicy {
 		}
 	}
 
-	/// Moves usage that older releases stored under the key hash to the key id budget. Each row is
+	/// Moves usage that older releases stored under the stable key id to the credential budget. Each row is
 	/// deleted and, when it matches the configured unit and window length, written again through the
 	/// regular upsert, so it follows the same window rules as any other write.
 	///
-	/// TODO: temporary migration; remove once releases that keyed budgets by key hash are no longer
+	/// TODO: temporary migration; remove once releases that keyed budgets by stable id are no longer
 	/// supported.
 	pub(super) async fn move_legacy_rows(&self) -> anyhow::Result<()> {
 		let Some(pool) = self.database.get() else {
@@ -406,8 +406,7 @@ impl BudgetPolicy {
 					Some((legacy_id, counter.key().clone(), counter.unit?, rolling))
 				})
 				.collect::<Vec<_>>();
-			// Only rows that were loaded. A configured budget under the key hash belongs to a key without
-			// an id, so it is not legacy.
+			// Only move preloaded rows that do not belong to an active credential.
 			moves.retain(|(legacy_id, ..)| {
 				self
 					.counters

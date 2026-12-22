@@ -565,14 +565,8 @@ impl LocalAPIKey {
 			);
 			budget.validate()?;
 		}
-		// Budget usage follows the server-managed key id, so regenerating the key value keeps the
-		// usage. File keys without an id fall back to the key hash.
-		let api_key_id = metadata
-			.get(crate::config_store::API_KEY_ID_METADATA)
-			.and_then(serde_json::Value::as_str)
-			.filter(|id| !id.is_empty())
-			.unwrap_or(key_hash.as_str())
-			.to_owned();
+		// The key id tracks ownership, while each credential has its own allowance.
+		let api_key_id = key_hash.as_str().to_owned();
 		let budgets = (!budgets.is_empty()).then(|| MatchedBudgets {
 			entry_id: None,
 			kubernetes_window: None,
@@ -590,6 +584,17 @@ impl LocalAPIKey {
 				budgets,
 			},
 		))
+	}
+}
+
+impl APIKeyPolicy {
+	pub(crate) fn management_id<'a>(&'a self, hash: &'a APIKeyHash) -> &'a str {
+		self
+			.metadata
+			.get(crate::config_store::API_KEY_ID_METADATA)
+			.and_then(serde_json::Value::as_str)
+			.filter(|id| !id.is_empty())
+			.unwrap_or(hash.as_str())
 	}
 }
 
@@ -632,10 +637,23 @@ impl CompiledAPIKeys {
 
 		// Budget IDs belong to the surviving keys after same-list duplicates are resolved.
 		let mut budget_ids = HashSet::new();
-		for budgets in users.values().filter_map(|policy| policy.budgets.as_ref()) {
-			let id = &budgets.api_key_id;
+		for (hash, policy) in &users {
+			if policy.budgets.is_none() {
+				continue;
+			}
+			let id = policy.management_id(hash);
+			// Legacy management ids share the ledger namespace with credential hashes.
 			anyhow::ensure!(
-				!globals.is_some_and(|g| g.budget_ids.contains(id)) && budget_ids.insert(id.clone()),
+				id == hash.as_str()
+					|| id.len() != 64
+					|| !id
+						.bytes()
+						.all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+				"ambiguous digest-shaped {} on API key with budgets",
+				crate::config_store::API_KEY_ID_METADATA,
+			);
+			anyhow::ensure!(
+				!globals.is_some_and(|g| g.budget_ids.contains(id)) && budget_ids.insert(id.to_owned()),
 				"duplicate {} {id:?} on API keys with budgets",
 				crate::config_store::API_KEY_ID_METADATA,
 			);

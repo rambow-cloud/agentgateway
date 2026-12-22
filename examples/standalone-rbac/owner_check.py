@@ -107,12 +107,15 @@ llm:
                 input=json.dumps(
                     {
                         "port": port,
+                        "llm": gateway.llm,
                         "headers": {u: auth(u) for u in ("alice", "auditor")},
                     }
                 ),
                 text=True,
                 timeout=75,
             )
+            gateway.models(key, 401)
+            (row,) = rows("alice")
         path = KEYS + "/" + row["id"] + WAIT
         match = {"If-Match": str(row["revision"])}
         renewed = secrets.token_urlsafe(32)
