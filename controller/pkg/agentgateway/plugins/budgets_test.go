@@ -23,6 +23,9 @@ spec:
     subject: {user: "*"}
     onUnresolvedSubject: Block
     window: {unit: Week}
+  - name: lower
+    onBudgetExceeded: Degrade
+    window: {unit: Day}
 `), &b))
 	keys := budgets.Dimensions{"user": true}
 	entries := budgetEntries(&b, keys, true)
@@ -31,7 +34,7 @@ spec:
 	require.Equal(t, "payments/limits/user", entries[0].Name)
 	require.False(t, entries[0].BlockUnresolved)
 	pg := budgetEntries(&b, keys, false)
-	require.Len(t, pg, 2)
+	require.Len(t, pg, 3)
 	require.True(t, pg[1].BlockUnresolved)
 	require.Empty(t, pg[1].RlsDomain)
 }

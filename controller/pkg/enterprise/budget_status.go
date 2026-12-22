@@ -136,7 +136,7 @@ func (o BudgetStatusController) updateBudgetStatus(ctx context.Context, b *objec
 // A valid budget definition by itself does not confirm RLS enforcement.
 func rlsCondition(b *object, c *metav1.Condition) {
 	spec, _ := b.Object["spec"].(fields)
-	calendar := false
+	calendar, degrade := false, false
 	for _, entry := range objects(spec, "budgets") {
 		if value(entry, "onUnresolvedSubject") == "Block" {
 			c.Status = metav1.ConditionFalse
@@ -145,6 +145,7 @@ func rlsCondition(b *object, c *metav1.Condition) {
 			return
 		}
 		calendar = calendar || value(entry, "window", "alignment") == "Calendar"
+		degrade = degrade || value(entry, "onBudgetExceeded") == "Degrade"
 	}
 	if c.Reason == "InvalidDimensionExpression" {
 		c.Reason = "EnforcementUnavailable"
@@ -156,6 +157,11 @@ func rlsCondition(b *object, c *metav1.Condition) {
 	if calendar {
 		c.Reason = "EnforcementUnavailable"
 		c.Message = "calendar-aligned windows are not supported by the rls budget backend; they require the postgres budget backend"
+		return
+	}
+	if degrade {
+		c.Reason = "EnforcementUnavailable"
+		c.Message = "onBudgetExceeded: Degrade requires the postgres budget backend"
 		return
 	}
 	c.Reason = "RateLimitConfigNotApplied"

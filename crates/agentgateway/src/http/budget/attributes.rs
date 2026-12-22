@@ -323,6 +323,11 @@ impl AttributeBudgets {
 					.unwrap_or(&Err("unknown_dimension"))
 					.as_deref()
 				{
+					// In RLS only, unresolved wildcard dimensions share an
+					// allowance. Empty strings are unset, never a real value.
+					Err(_) | Ok("") if want == "*" && native.is_some_and(|(p, _)| p.rls.is_some()) => {
+						scope.insert(key, "");
+					},
 					Err(reason) => unresolved = Some((key, *reason)),
 					Ok("") => unresolved = Some((key, "empty")),
 					Ok(actual) if want == "*" || actual == want => {

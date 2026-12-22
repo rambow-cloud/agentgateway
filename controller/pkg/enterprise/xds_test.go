@@ -314,7 +314,7 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 	}
 	acked("1")
 	eventually(t, func() bool { return post("unknown") == 401 })
-	version := 3
+	version := 1
 	install := func(list []*api.Policy) {
 		version++
 		ads.updates <- policies(list, fmt.Sprint(version))
@@ -338,13 +338,11 @@ func runProxy(t *testing.T, before, after []*api.Policy, checkBudget bool, verif
 		}
 		conflicting = append(conflicting, other)
 	}
-	ads.updates <- policies(conflicting, "2")
-	acked("2")
+	install(conflicting)
 	if code := post("test-virtual-key"); code != 403 {
 		t.Fatalf("substituted credential got HTTP %d", code)
 	}
-	ads.updates <- policies(before, "3")
-	acked("3")
+	install(before)
 	if code := post("test-virtual-key"); code != 200 {
 		t.Fatalf("valid key: HTTP %d", code)
 	}

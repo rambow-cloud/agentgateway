@@ -37,7 +37,7 @@ func rateLimitSpec(b *object, expressions map[string]string) fields {
 	var descriptors, limits []any
 	spec, _ := b.Object["spec"].(fields)
 	for _, entry := range objects(spec, "budgets") {
-		if value(entry, "window", "alignment") == "Calendar" {
+		if value(entry, "window", "alignment") == "Calendar" || value(entry, "onBudgetExceeded") == "Degrade" {
 			continue
 		}
 		limit := entry["limit"].(fields)

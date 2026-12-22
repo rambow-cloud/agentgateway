@@ -48,10 +48,10 @@ impl Binding {
 		);
 		ensure!(
 			!snapshot.block_unmatched
-				&& snapshot
-					.entries
-					.iter()
-					.all(|e| !e.rls_domain.is_empty() && !e.block_unresolved && e.alignment == "Fixed"),
+				&& snapshot.entries.iter().all(|e| !e.rls_domain.is_empty()
+					&& !e.block_unresolved
+					&& e.alignment == "Fixed"
+					&& e.on_exceeded != "Degrade"),
 			"unsupported RLS policy"
 		);
 		Ok(Some(Self {
@@ -187,18 +187,24 @@ impl Batch {
 		let Some((uid, _)) = self.domain.expose_secret().split_once('.') else {
 			return;
 		};
-		let name = &self.rules[0].name;
-		for binding in policies.iter().filter_map(|p| p.rls.as_ref()) {
-			if binding.target.same_service(target)
-				&& let Some(domain) = binding.domains.get(name)
-				&& domain
-					.expose_secret()
-					.split_once('.')
-					.is_some_and(|(next, _)| next == uid)
-			{
-				self.domain = domain.clone();
-				return;
+		let mut renewed = None;
+		self.rules.retain(|rule| {
+			for binding in policies.iter().filter_map(|p| p.rls.as_ref()) {
+				if binding.target.same_service(target)
+					&& let Some(domain) = binding.domains.get(&rule.name)
+					&& domain
+						.expose_secret()
+						.split_once('.')
+						.is_some_and(|(next, _)| next == uid)
+				{
+					renewed = Some(domain);
+					return true;
+				}
 			}
+			false
+		});
+		if let Some(domain) = renewed {
+			self.domain = domain.clone()
 		}
 	}
 
@@ -244,6 +250,7 @@ impl Admission {
 		if self.batches.is_empty() {
 			return Ok(None);
 		}
+		let revision = inputs.stores.binds.read().policy_revision;
 		let target = self.target;
 		let channel = target
 			.channel
@@ -278,11 +285,9 @@ impl Admission {
 		}
 
 		Ok(Some(Settlement {
-			refresh: (
-				std::time::Instant::now(),
-				inputs.stores.binds.clone(),
-				target.clone(),
-			),
+			revision,
+			binds: inputs.stores.binds.clone(),
+			target: target.clone(),
 			channel: channel.clone(),
 			batches: self.batches,
 		}))
@@ -290,11 +295,9 @@ impl Admission {
 }
 
 pub(crate) struct Settlement {
-	refresh: (
-		std::time::Instant,
-		crate::store::BindStoreUpdater,
-		Arc<Target>,
-	),
+	revision: u64,
+	binds: crate::store::BindStoreUpdater,
+	target: Arc<Target>,
 	channel: GrpcChannel,
 	batches: Vec<Batch>,
 }
@@ -306,13 +309,28 @@ impl std::fmt::Debug for Settlement {
 			.finish_non_exhaustive()
 	}
 }
+const MAX_PENDING: u32 = 1024;
+static TASKS: Semaphore = Semaphore::const_new(MAX_PENDING as usize);
+
 impl Settlement {
+	pub(crate) async fn drain() {
+		if timeout(Duration::from_secs(5), TASKS.acquire_many(MAX_PENDING))
+			.await
+			.is_err()
+		{
+			tracing::warn!(target: "budget","RLS settlement drain timed out");
+		}
+	}
+
 	pub(crate) fn settle(mut self, response: &LLMContext) {
-		let (start, binds, target) = self.refresh;
-		if start.elapsed() >= Duration::from_secs(60) {
-			let policies = binds.read().budget_policies();
-			for batch in &mut self.batches {
-				batch.renew(&policies, &target)
+		// Only scan current policies if an update arrived during this request.
+		{
+			let active = self.binds.read();
+			if active.policy_revision != self.revision {
+				let policies = active.budget_policies();
+				for batch in &mut self.batches {
+					batch.renew(&policies, &self.target)
+				}
 			}
 		}
 		for batch in &mut self.batches {
@@ -328,7 +346,7 @@ impl Settlement {
 		}
 		// Log completion is synchronous. Bound work and never retry a debit
 		// after an ambiguous timeout on the non-idempotent RLS endpoint.
-		static TASKS: Semaphore = Semaphore::const_new(1024);
+
 		let Ok(permit) = TASKS.try_acquire() else {
 			tracing::warn!(target: "budget", "RLS settlement queue full");
 			return;
@@ -378,6 +396,59 @@ mod tests {
 	}
 
 	#[test]
+	fn only_rls_groups_missing_wildcard_values() {
+		let mut spec = snapshot("uid.first", "primary");
+		let item = &mut spec.entries[0];
+		item.subject.insert("user".into(), "*".into());
+		item.subject.insert("model".into(), "mini".into());
+		let mut exact = item.clone();
+		exact.name = "team/limits/exact".into();
+		exact.subject.insert("user".into(), "alice".into());
+		spec.entries.push(exact);
+		let policy = KubernetesBudgets::compile(&spec).unwrap();
+		let raw = crate::serdes::yaml::from_str(r#"user: 'request.headers["x-user"]'"#).unwrap();
+		let fields = crate::config::standard_attributes(Some(&raw)).unwrap();
+		let matches = |user: Option<&str>, model: &str| {
+			let mut req = crate::http::Request::default();
+			if let Some(user) = user {
+				req.headers_mut().insert("x-user", user.parse().unwrap());
+			}
+			policy
+				.rls_admission(&fields, &req, model, "openai")
+				.unwrap()
+				.batches
+				.into_iter()
+				.flat_map(|b| b.rules)
+				.map(|r| r.descriptor.entries)
+				.collect::<Vec<_>>()
+		};
+		let missing = matches(None, "mini");
+		assert_eq!(missing.len(), 1);
+		assert_eq!(missing[0][0].value, "test");
+		assert_eq!(missing, matches(Some(""), "mini"));
+		assert_ne!(missing, matches(Some("missing"), "mini"));
+		assert!(matches(None, "other").is_empty());
+		let alice = matches(Some("alice"), "mini");
+		assert_eq!(alice.len(), 1);
+		assert_eq!(alice[0][0].value, "exact");
+		spec.rls = None;
+		for item in &mut spec.entries {
+			item.rls_domain.clear()
+		}
+		let pg = KubernetesBudgets::compile(&spec).unwrap();
+		assert!(
+			pg.attributes
+				.matches(
+					Some((&pg, &fields)),
+					&crate::http::Request::default(),
+					"mini",
+					"openai"
+				)
+				.unwrap()
+				.is_empty()
+		);
+	}
+	#[test]
 	fn rls_credential_rotation_preserves_the_admitted_owner() {
 		let policy = |domain: &str, service: &str| {
 			Arc::new(KubernetesBudgets::compile(&snapshot(domain, service)).unwrap())
@@ -395,7 +466,10 @@ mod tests {
 			],
 			target,
 		);
-		assert_eq!(batch.domain.expose_secret(), "uid.first");
+		assert!(batch.rules.is_empty());
+		batch
+			.rules
+			.push(Rule::new(&old.attributes.entries[0], &BTreeMap::new()));
 		batch.renew(&[policy("uid.fourth", "primary")], target);
 		assert_eq!(batch.domain.expose_secret(), "uid.fourth");
 		assert!(!format!("{old:?}").contains("uid.first"));
@@ -405,6 +479,42 @@ mod tests {
 		assert!(KubernetesBudgets::compile(&bad).is_err());
 	}
 
+	#[tokio::test]
+	async fn graceful_shutdown_waits_for_pending_debits() {
+		let permit = TASKS.acquire().await.unwrap();
+		let mut drain = Box::pin(Settlement::drain());
+		assert!(futures::poll!(&mut drain).is_pending());
+		drop(permit);
+		timeout(Duration::from_secs(1), drain).await.unwrap();
+	}
+
+	#[test]
+	fn deleting_one_entry_preserves_the_other_debit() {
+		let mut spec = snapshot("uid.first", "primary");
+		let mut second = spec.entries[0].clone();
+		second.name = "team/limits/second".to_string();
+		spec.entries.push(second);
+		let old = KubernetesBudgets::compile(&spec).unwrap();
+		for keep in 0..2 {
+			let mut current = spec.clone();
+			current.entries.remove(1 - keep);
+			current.entries[0].rls_domain = "uid.new".to_owned();
+			let active = Arc::new(KubernetesBudgets::compile(&current).unwrap());
+			let mut batch = Batch {
+				domain: SecretString::from("uid.first"),
+				rules: old
+					.attributes
+					.entries
+					.iter()
+					.map(|e| Rule::new(e, &BTreeMap::new()))
+					.collect(),
+			};
+			batch.renew(&[active], &old.rls.as_ref().unwrap().target);
+			assert_eq!(batch.domain.expose_secret(), "uid.new");
+			assert_eq!(batch.rules.len(), 1);
+			assert_eq!(batch.rules[0].name, spec.entries[keep].name);
+		}
+	}
 	#[test]
 	fn rls_debit_uses_reported_tokens_or_priced_microdollars() {
 		let policy = KubernetesBudgets::compile(&snapshot("uid.first", "primary")).unwrap();

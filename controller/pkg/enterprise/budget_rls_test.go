@@ -144,3 +144,18 @@ func TestRateLimitWatch(t *testing.T) {
 	check(t, err)
 	require.Equal(t, c.GetResourceVersion(), current.GetResourceVersion())
 }
+
+func TestRLSDegrade(t *testing.T) {
+	b := contractSample(t, "budget")
+	entries := objects(b.Object["spec"].(fields), "budgets")
+	entries[0]["onBudgetExceeded"] = "Degrade"
+	c := metav1.Condition{Status: metav1.ConditionTrue}
+	rlsCondition(b, &c)
+	require.Equal(t, metav1.ConditionFalse, c.Status)
+	require.Equal(t, "EnforcementUnavailable", c.Reason)
+	require.Contains(t, c.Message, "Degrade")
+	spec := rateLimitSpec(b, map[string]string{"virtualKey": "apiKey.id"})
+	require.Len(t, objects(spec["raw"].(fields), "descriptors"), 1)
+	entries[1]["onBudgetExceeded"] = "Degrade"
+	require.Nil(t, rateLimitSpec(b, nil))
+}

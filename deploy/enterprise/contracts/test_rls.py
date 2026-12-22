@@ -50,6 +50,10 @@ class RLS(unittest.TestCase):
         self.assertEqual(manifest(docs, "Role", sa)["rules"][0]["resourceNames"],
                          ["agentgateway-enterprise-budget-dimensions"])
 
+    def test_upgrade_from_legacy_values(self):
+        docs = render(CHART, "--set", "rateLimiter=null,extCache=null,extensionDeployer=null")
+        self.assertFalse(any(d["metadata"]["name"] in ("ext-cache", "rate-limiter") for d in docs))
+
     def test_controller_delivery(self):
         apis = sum((["--api-versions", "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway" + kind]
                     for kind in ("Budget", "Policy")), [])
