@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // The console reads inventory through the same resource contract as the
@@ -141,23 +143,44 @@ func refNames(spec fields, key, namespace string) []string {
 	return names
 }
 
-func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind string, allowed permissionCheck) {
+func (a API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namespace string, allowed permissionCheck) {
 	gvr, ok := inventory[kind]
 	if !ok || !allowed(kind, "list", "") {
 		http.Error(w, "Resource unavailable", http.StatusForbidden)
 		return
 	}
-	list, err := a.namespaced(gvr).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
-		return
+	scope := []string{a.Namespace}
+	if a.Identity != nil {
+		scope = a.Identity.namespaces
 	}
-	rows := make([]fields, 0, len(list.Items))
-	for i := range list.Items {
-		if a.Identity != nil && a.Identity.fine && kind == "traffic.route" && !allowed(kind, "get", list.Items[i].GetName()) {
-			continue
+	if namespace != "" {
+		if len(validation.IsDNS1123Label(namespace)) != 0 || (!slices.Contains(scope, metav1.NamespaceAll) && !slices.Contains(scope, namespace)) {
+			http.Error(w, "Namespace unavailable", http.StatusForbidden)
+			return
 		}
-		rows = append(rows, projectInventory(kind, &list.Items[i]))
+		scope = []string{namespace}
+	}
+	rows := []fields{}
+	for _, ns := range scope {
+		list, err := a.Client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			http.Error(w, "Could not load inventory", http.StatusServiceUnavailable)
+			return
+		}
+		for i := range list.Items {
+			obj := &list.Items[i]
+			key := obj.GetNamespace() + "/" + obj.GetName()
+			if a.Identity != nil && a.Identity.fine && kind == "traffic.route" && !allowed(kind, "get", key) {
+				continue
+			}
+			row := projectInventory(kind, obj)
+			if a.Identity != nil {
+				row["namespace"], row["cluster"] = obj.GetNamespace(), a.Identity.cluster
+				row["apiVersion"], row["resourceKind"] = obj.GetAPIVersion(), obj.GetKind()
+				row["uid"] = string(obj.GetUID())
+			}
+			rows = append(rows, row)
+		}
 	}
 	respond(w, fields{"resources": rows})
 }
@@ -168,7 +191,7 @@ func (a API) console(ctx context.Context, w http.ResponseWriter, r *http.Request
 	case path == "/api/runtime":
 		a.runtime(w, user, allowed)
 	case strings.HasPrefix(path, "/api/config/resources/"):
-		a.listConfig(ctx, w, strings.TrimPrefix(path, "/api/config/resources/"), allowed)
+		a.listConfig(ctx, w, strings.TrimPrefix(path, "/api/config/resources/"), r.URL.Query().Get("namespace"), allowed)
 	default:
 		return false
 	}

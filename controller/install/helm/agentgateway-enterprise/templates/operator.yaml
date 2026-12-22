@@ -1,4 +1,3 @@
-{{- $grants := and .Values.ui.enabled (eq .Values.ui.rbac.mode "fine-grained") -}}
 {{- $name := printf "%s-access" .Release.Name -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -10,14 +9,6 @@ kind: Role
 metadata:
   name: {{ $name }}
 rules:
-{{- if $grants }}
-- apiGroups: ["enterpriseagentgateway.solo.io"]
-  resources: ["enterpriseagentgatewayrbacpolicies"]
-  verbs: ["list","watch"]
-- apiGroups: ["enterpriseagentgateway.solo.io"]
-  resources: ["enterpriseagentgatewayrbacpolicies/status"]
-  verbs: ["update"]
-{{- end }}
 - apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewaypolicies","enterpriseagentgatewayrolebindings","enterpriseagentgatewaybudgets"]
   verbs: ["get","list","watch"]
@@ -72,10 +63,6 @@ spec:
       - name: enterprise
         image: {{ required "image must identify a published companion image" .Values.image | quote }}
         env:
-        {{- if $grants }}
-        - name: MANAGEMENT_RBAC_MODE
-          value: fine-grained
-        {{- end }}
         - name: POD_NAMESPACE
           valueFrom:
             fieldRef:

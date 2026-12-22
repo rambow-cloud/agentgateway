@@ -46,17 +46,14 @@ rules:
   resourceNames: [{{ default "enterprise-agentgateway-ui" $ui.nameOverride }}-rbac-config]
   verbs: ["get"]
 {{- end }}
-{{- if eq $ui.rbac.mode "fine-grained" }}
-- apiGroups: ["enterpriseagentgateway.solo.io"]
-  resources: ["enterpriseagentgatewayrbacpolicies"]
-  verbs: ["list"]
-{{- end }}
+{{- if not $ui.oidc.issuer }}
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gateways","httproutes"]
   verbs: ["list"]
 - apiGroups: ["agentgateway.dev"]
   resources: ["agentgatewaymodels","agentgatewaybackends"]
   verbs: ["list"]
+{{- end }}
 {{- if eq $ui.rbac.mode "fine-grained" }}
 - apiGroups: ["enterprise.agentgateway.dev"]
   resources: ["enterpriseagentgatewaypolicies"]
@@ -160,6 +157,10 @@ spec:
           value: {{ $ui.oidc.issuer | quote }}
         - name: ADDITIONAL_OIDC_SCOPES
           value: {{ join " " $ui.oidc.additionalScopes | quote }}
+        {{- with include "enterprise.watchNamespaces" . }}
+        - name: WATCH_NAMESPACES
+          value: {{ . | quote }}
+        {{- end }}
         - name: LOCAL_CLUSTER_NAME
           value: {{ default "mgmt-cluster" $ui.cluster | quote }}
         - name: MANAGEMENT_RBAC_MODE

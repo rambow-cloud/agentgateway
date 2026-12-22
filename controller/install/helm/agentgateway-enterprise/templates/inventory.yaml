@@ -1,0 +1,65 @@
+{{- define "enterprise.watchNamespaces" -}}
+{{- $ui := .Values.ui -}}
+{{- $list := dig "watchNamespaces" (list) ($ui.kubernetes | default dict) -}}
+{{- if not (kindIs "slice" $list) }}{{ fail "ui.kubernetes.watchNamespaces must be a list" }}{{ end }}
+{{- if $list -}}
+{{- if not $ui.oidc.issuer }}{{ fail "watchNamespaces requires OIDC" }}{{ end }}
+{{- with ($ui.controller | default dict).namespace }}{{ $list = append $list . }}{{ end }}
+{{- range $list -}}
+{{- if or (not (kindIs "string" .)) (gt (len .) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .)) -}}
+{{- fail "invalid watch namespace" -}}
+{{- end -}}
+{{- end -}}
+{{- join "," (append $list .Release.Namespace | uniq) -}}
+{{- end -}}
+{{- end -}}
+
+{{- $ui := .Values.ui -}}
+{{- if $ui.enabled }}
+{{- $scope := include "enterprise.watchNamespaces" . -}}
+{{- if $ui.oidc.issuer }}
+{{- $name := printf "%s-%s-inventory" .Release.Namespace .Release.Name -}}
+{{- $kind := ternary "Role" "ClusterRole" (ne $scope "") }}
+{{- range $ns := splitList "," $scope }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $kind }}
+metadata:
+  name: {{ $name }}
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
+rules:
+- apiGroups: ["gateway.networking.k8s.io"]
+  resources: ["gateways","httproutes"]
+  verbs: ["list"]
+- apiGroups: ["agentgateway.dev"]
+  resources: ["agentgatewaymodels","agentgatewaybackends"]
+  verbs: ["list"]
+{{- if eq $ui.rbac.mode "fine-grained" }}
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewayrbacpolicies"]
+  verbs: ["list","watch"]
+- apiGroups: ["enterpriseagentgateway.solo.io"]
+  resources: ["enterpriseagentgatewayrbacpolicies/status"]
+  verbs: ["update"]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $kind }}Binding
+metadata:
+  name: {{ $name }}
+  {{- if $ns }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: {{ $kind }}
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $.Release.Name }}-ui
+  namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}
