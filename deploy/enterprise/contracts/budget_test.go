@@ -35,6 +35,7 @@ func TestBudgetPersistence(t *testing.T) {
 	obj := &unstructured.Unstructured{}
 	require.NoError(t, yaml.Unmarshal(raw, obj))
 	require.NoError(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: obj.GetNamespace()}}))
+	checkBudgetPolicy(t, c)
 	require.NoError(t, c.Create(ctx, obj, client.FieldValidation("Strict")))
 	spec := func(o *unstructured.Unstructured) map[string]any { return o.Object["spec"].(map[string]any) }
 	entries := spec(obj)["budgets"].([]any)
@@ -116,4 +117,37 @@ func TestBudgetPersistence(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(data, exported))
 	require.Equal(t, spec(obj), spec(exported))
 	require.Equal(t, status, exported.Object["status"])
+}
+
+func checkBudgetPolicy(t *testing.T, c client.Client) {
+	t.Helper()
+	ctx := t.Context()
+	raw, err := os.ReadFile("samples/policy.yaml")
+	require.NoError(t, err)
+	policy := &unstructured.Unstructured{}
+	require.NoError(t, yaml.Unmarshal(raw, policy))
+	require.NoError(t, c.Create(ctx, policy, client.FieldValidation("Strict")))
+	spec := policy.Object["spec"].(map[string]any)
+	traffic := spec["traffic"].(map[string]any)
+	require.Equal(t, map[string]any{}, traffic["entBudgetEnforcement"])
+	spec["targetSelectors"] = []any{map[string]any{"kind": "Gateway", "group": "gateway.networking.k8s.io", "matchLabels": map[string]any{"team": "finance"}}}
+	require.True(t, apierrors.IsInvalid(c.Update(ctx, policy.DeepCopy(), client.FieldValidation("Strict"))))
+	delete(spec, "targetRefs")
+	for _, from := range []string{"Same", "All", "Selector"} {
+		ns := map[string]any{"from": from}
+		traffic["entBudgetEnforcement"] = map[string]any{"discovery": map[string]any{"namespaces": ns}, "onNoMatchingBudget": "Block"}
+		if from == "Selector" {
+			require.True(t, apierrors.IsInvalid(c.Update(ctx, policy.DeepCopy(), client.FieldValidation("Strict"))))
+			ns["selector"] = map[string]any{"matchExpressions": []any{map[string]any{"key": "team", "operator": "In", "values": []any{"finance", "sales"}}}}
+		}
+		expect := policy.DeepCopy()
+		require.NoError(t, c.Update(ctx, policy, client.FieldValidation("Strict")))
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(policy), policy))
+		require.Equal(t, expect.Object["spec"], policy.Object["spec"])
+		spec = policy.Object["spec"].(map[string]any)
+		traffic = spec["traffic"].(map[string]any)
+	}
+	delete(traffic, "entBudgetEnforcement")
+	require.NoError(t, c.Update(ctx, policy, client.FieldValidation("Strict")))
+	require.NotContains(t, policy.Object["spec"].(map[string]any)["traffic"], "entBudgetEnforcement")
 }
