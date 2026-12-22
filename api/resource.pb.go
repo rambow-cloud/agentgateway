@@ -4080,6 +4080,8 @@ func (x *Listener) GetError() string {
 
 type Route struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// Kubernetes HTTPRoute UID for optional usage attribution. Never matched by name alone.
+	ResourceUid string `protobuf:"bytes,12,opt,name=resource_uid,json=resourceUid,proto3" json:"resource_uid,omitempty"`
 	// Unique key for this route
 	Key string `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	// Parent key. Must be one of listener or route group
@@ -4129,6 +4131,13 @@ func (x *Route) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Route.ProtoReflect.Descriptor instead.
 func (*Route) Descriptor() ([]byte, []int) {
 	return file_resource_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *Route) GetResourceUid() string {
+	if x != nil {
+		return x.ResourceUid
+	}
+	return ""
 }
 
 func (x *Route) GetKey() string {
@@ -20989,8 +20998,9 @@ const file_resource_proto_rawDesc = "" +
 	"\x03tls\x18\x06 \x01(\v2$.agentgateway.dev.resource.TLSConfigR\x03tls\x12W\n" +
 	"\x10traffic_policies\x18\a \x03(\v2,.agentgateway.dev.resource.TrafficPolicySpecR\x0ftrafficPolicies\x12\x19\n" +
 	"\x05error\x18\b \x01(\tH\x00R\x05error\x88\x01\x01B\b\n" +
-	"\x06_error\"\x9c\x04\n" +
-	"\x05Route\x12\x10\n" +
+	"\x06_error\"\xbf\x04\n" +
+	"\x05Route\x12!\n" +
+	"\fresource_uid\x18\f \x01(\tR\vresourceUid\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12!\n" +
 	"\flistener_key\x18\x02 \x01(\tR\vlistenerKey\x12C\n" +
 	"\vservice_key\x18\t \x01(\v2\".istio.workload.NamespacedHostnameR\n" +

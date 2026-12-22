@@ -4773,6 +4773,7 @@ async fn convert_attached_mcp(
 				target: BackendReference::Backend(strng::format!("/{backend_name}")).into(),
 				inline_policies: resolved_policies.backend_policies,
 			}],
+			resource_uid: None,
 			llm_router: None,
 			inline_policies: resolved_policies.route_policies,
 		});
@@ -4922,6 +4923,7 @@ async fn convert_attached_ui(
 			target: BackendReference::Backend(strng::format!("/{backend_key}")).into(),
 			inline_policies: vec![],
 		}],
+		resource_uid: None,
 		llm_router: None,
 		inline_policies: resolved_policies.route_policies,
 	}];
@@ -5764,6 +5766,7 @@ async fn convert_llm_config(
 			target: BackendReference::Backend(strng::format!("/{router_backend_key}")).into(),
 			inline_policies: vec![],
 		}],
+		resource_uid: None,
 		llm_router: None,
 		inline_policies: llm_request_policies,
 	});
@@ -5887,6 +5890,7 @@ async fn convert_mcp_config(
 			target: BackendReference::Backend(strng::new("/mcp")).into(),
 			inline_policies: resolved_policies.backend_policies,
 		}],
+		resource_uid: None,
 		llm_router: None,
 		inline_policies: resolved_policies.route_policies,
 	};
@@ -6250,6 +6254,7 @@ pub async fn convert_route(
 		hostnames,
 		matches,
 		backends: backend_refs,
+		resource_uid: None,
 		llm_router: None,
 		inline_policies,
 	};

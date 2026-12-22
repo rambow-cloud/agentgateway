@@ -935,6 +935,7 @@ impl Store {
 					target: agent::BackendReference::Backend(backend_key).into(),
 					inline_policies: vec![],
 				}],
+				resource_uid: None,
 				llm_router: None,
 				inline_policies: vec![],
 			},
@@ -3616,6 +3617,7 @@ mod tests {
 			},
 			hostnames: vec![],
 			matches: vec![],
+			resource_uid: None,
 			llm_router: None,
 			inline_policies: vec![],
 			backends: vec![],
@@ -3834,6 +3836,7 @@ mod tests {
 		};
 
 		let xds_route = XdsRoute {
+			resource_uid: "child-uid".to_string(),
 			key: "child-route".to_string(),
 			listener_key: String::new(),
 			service_key: Some(XdsNamespacedHostname {
@@ -3886,6 +3889,7 @@ mod tests {
 			.iter()
 			.find(|r| r.key == strng::literal!("child-route"))
 			.expect("delegated child should be in the group");
+		assert_eq!(in_group.resource_uid.as_deref(), Some("child-uid"));
 		assert!(
 			store.get_service_routes(&svc).is_none(),
 			"route with route_group_key must not also live in service-keyed routes",

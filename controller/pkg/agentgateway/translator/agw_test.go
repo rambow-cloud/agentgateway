@@ -64,3 +64,12 @@ func TestCreateAgwRedirectFilterFullPath(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPRouteIdentity(t *testing.T) {
+	obj := &gwv1.HTTPRoute{}
+	obj.UID = "kube-identity"
+	obj.Name = "chat"
+	obj.Namespace = "red"
+	route, _ := ConvertHTTPRouteToAgw(RouteContext{}, gwv1.HTTPRouteRule{}, obj, 0)
+	assert.Equal(t, string(obj.UID), route.GetResourceUid())
+}

@@ -13,6 +13,7 @@ use std::{
 };
 use tokio::{fs, io::AsyncWriteExt, sync::mpsc};
 
+mod attribution;
 mod budget;
 pub(crate) use budget::TeamBudget;
 
@@ -65,6 +66,7 @@ enum Write {
 
 #[derive(Debug)]
 struct Handle {
+	lookup: Option<attribution::Lookup>,
 	pool: PgPool,
 	tx: mpsc::Sender<Write>,
 }
@@ -87,6 +89,8 @@ struct Event {
 	started_ms: i64,
 	completed_ms: i64,
 	scope: Option<TenantScope>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	attribution: Option<Box<attribution::Attribution>>,
 	cost_center: String,
 	allocation_bps: u32,
 	price_version: String,
@@ -168,7 +172,7 @@ impl Meter {
 		let crate::database::DatabasePool::Postgres(pool) = store.pool() else {
 			anyhow::bail!("metering requires PostgreSQL")
 		};
-		self.start_writer(pool).await
+		self.start_writer(pool, None).await
 	}
 
 	/// The Gateway API controller owns configuration. Initialize only the
@@ -188,10 +192,18 @@ impl Meter {
 			.retain(|m| matches!(m.version, 2 | 3));
 		migrations.dangerous_set_table_name("_agentgateway_xds_usage_migrations");
 		migrations.run(&pool).await?;
-		self.start_writer(pool).await
+		let mut snapshots = sqlx_macros::migrate!("./src/metering/xds_migrations");
+		snapshots.dangerous_set_table_name("_agentgateway_xds_attribution_migrations");
+		snapshots.run(&pool).await?;
+		let lookup = attribution::Lookup::open()?;
+		self.start_writer(pool, lookup).await
 	}
 
-	async fn start_writer(self: &Arc<Self>, pool: PgPool) -> anyhow::Result<()> {
+	async fn start_writer(
+		self: &Arc<Self>,
+		pool: PgPool,
+		lookup: Option<attribution::Lookup>,
+	) -> anyhow::Result<()> {
 		let path = self.config.outbox.clone();
 		fs::create_dir_all(&path).await?;
 		let probe = path.join(format!(".check-{}", uuid::Uuid::new_v4()));
@@ -202,6 +214,7 @@ impl Meter {
 		self
 			.handle
 			.set(Handle {
+				lookup,
 				pool: pool.clone(),
 				tx,
 			})
@@ -261,6 +274,7 @@ impl Meter {
 		&self,
 		req: &::http::Extensions,
 		route: Option<&crate::types::agent::RouteName>,
+		uid: Option<&str>,
 	) -> Result<Capture, ProxyError> {
 		let mut capture = self.capture(req, false)?;
 		let native;
@@ -284,9 +298,12 @@ impl Meter {
 		} else {
 			self.config.budgets.as_slice()
 		};
+		let handle = self.handle.get().ok_or(ProxyError::MeteringUnavailable)?;
 		if !rules.is_empty() {
-			let handle = self.handle.get().ok_or(ProxyError::MeteringUnavailable)?;
 			capture._lease = budget::reserve(&handle.pool, &capture.event, rules).await?;
+		}
+		if let Some(lookup) = &handle.lookup {
+			lookup.apply(&mut capture.event, route, uid).await;
 		}
 		Ok(capture)
 	}
@@ -341,6 +358,7 @@ impl Meter {
 			allocation_bps: center.map(|c| c.allocation_bps).unwrap_or(10000),
 			price_version: self.config.price_version.clone(),
 			scope,
+			attribution: None,
 			attempts: Vec::new(),
 		};
 		Ok(Capture {
@@ -590,6 +608,13 @@ async fn deliver(
             .bind(&event.cost_center).bind(&event.price_version).bind(i64::from(event.allocation_bps)).bind(event.started_ms).bind(event.completed_ms).execute(&mut **tx).await?;
 		if inserted.rows_affected() == 0 {
 			return Ok(());
+		}
+		if let Some(snapshot) = &event.attribution {
+			sqlx::query("INSERT INTO agw_usage_attributions(event_id,snapshot) VALUES ($1,$2)")
+				.bind(&event.id)
+				.bind(sqlx::types::Json(snapshot))
+				.execute(&mut **tx)
+				.await?;
 		}
 		let service = chrono::DateTime::from_timestamp_millis(event.started_ms)
 			.context("invalid event date")?

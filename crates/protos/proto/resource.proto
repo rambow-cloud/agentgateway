@@ -105,6 +105,9 @@ message Listener {
 }
 
 message Route {
+  // Kubernetes HTTPRoute UID for optional usage attribution. Never matched by name alone.
+  string resource_uid = 12;
+
   // Unique key for this route
   string key = 1;
 

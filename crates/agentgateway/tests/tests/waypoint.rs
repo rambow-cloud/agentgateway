@@ -51,6 +51,7 @@ async fn waypoint_http_port_selects_distinct_backend() {
 			method: None,
 			query: vec![],
 		}],
+		resource_uid: None,
 		llm_router: None,
 		inline_policies: vec![],
 		backends: vec![agentgateway::types::agent::RouteBackendReference {
