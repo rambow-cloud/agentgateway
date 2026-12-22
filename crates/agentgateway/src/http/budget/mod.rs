@@ -348,7 +348,7 @@ pub struct BudgetPolicy {
 	database: Arc<OnceLock<crate::database::DatabasePool>>,
 	/// Serializes periodic, shutdown, and manually requested flushes across policy clones.
 	#[serde(skip)]
-	flush_lock: Arc<tokio::sync::Mutex<()>>,
+	flush_lock: Arc<tokio::sync::Mutex<database::FlushState>>,
 	/// Definitions collected while a local configuration is being normalized. Registration policies
 	/// share runtime counters with the process-wide policy but do not mutate them until reload succeeds.
 	#[serde(skip)]
@@ -1219,10 +1219,10 @@ CREATE TABLE budget_usage (
 	}
 
 	/// Runs every [`upsert_cases`] case on `$pool`: writes the stored row, then the incoming one, both
-	/// through the `$upsert` file, and checks the row `$select` reads back. This is a macro because
+	/// through the `$upsert` query, and checks the row `$select` reads back. This is a macro because
 	/// sqlx queries are typed per database.
 	macro_rules! assert_upsert_cases {
-		($pool:expr, $upsert:literal, $select:literal) => {{
+		($pool:expr, $upsert:expr, $select:literal) => {{
 			use $crate::http::budget::tests::{
 				UPSERT_INCOMING_AMOUNT, UPSERT_STORED_AMOUNT, upsert_cases,
 			};
@@ -1232,7 +1232,7 @@ CREATE TABLE budget_usage (
 					(case.stored, UPSERT_STORED_AMOUNT),
 					(case.incoming, UPSERT_INCOMING_AMOUNT),
 				] {
-					sqlx::query(include_str!($upsert))
+					sqlx::query($upsert)
 						.bind(case.name)
 						.bind(window.0.timestamp_millis())
 						.bind(window.1.timestamp_millis())
@@ -1274,7 +1274,7 @@ CREATE TABLE budget_usage (
 
 		assert_upsert_cases!(
 			&pool,
-			"sqlite_upsert.sql",
+			include_str!("sqlite_upsert.sql"),
 			"SELECT window_start, window_end, used_amount FROM budget_usage WHERE budget_id = ?"
 		);
 	}

@@ -1,5 +1,3 @@
-INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT(budget_id) DO UPDATE SET
     window_start = excluded.window_start,
     window_end = excluded.window_end,

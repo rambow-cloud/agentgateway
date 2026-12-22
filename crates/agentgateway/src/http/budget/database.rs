@@ -12,16 +12,80 @@ use super::{
 	PersistedBudgetUsage, UnixDate,
 };
 
+const XDS_DB_TIMEOUT: Duration = Duration::from_secs(12);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const SQLITE_SCHEMA: &str = include_str!("sqlite_schema.sql");
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
-const POSTGRES_UPSERT: &str = include_str!("postgres_upsert.sql");
+pub(super) const POSTGRES_UPSERT: &str = concat!(
+	"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ",
+	include_str!("postgres_conflict.sql")
+);
+const BATCH_UPSERT: &str = concat!(
+	"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at)
+	SELECT budget_id, start_ms, end_ms, unit, amount, $6
+	FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[], $5::bigint[])
+	 AS batch(budget_id, start_ms, end_ms, unit, amount)
+	ORDER BY budget_id ",
+	include_str!("postgres_conflict.sql")
+);
+pub(super) const BATCH_SIZE: usize = 512;
 /// Keeps budget migrations independent from other SQLx-managed schemas that may share the database.
 pub(super) const POSTGRES_MIGRATIONS_TABLE: &str = "_agentgateway_budget_migrations";
 /// Bounds how long schema setup waits on the migration lock or table locks before failing.
 const POSTGRES_SCHEMA_LOCK_TIMEOUT: &str = "10s";
 
+#[derive(Debug, Default)]
+pub(super) struct FlushState {
+	pub(super) writer: Option<uuid::Uuid>,
+	// COMMIT can succeed even if the client loses its reply. Keep the exact
+	// batch until we can re-submit it with the same idempotency key.
+	pub(super) in_flight: Option<(uuid::Uuid, Vec<PendingBudgetUsage>)>,
+}
+
 impl BudgetPolicy {
+	/// Try once before accepting requests so a healthy database is preloaded.
+	/// A disconnected proxy enforces against memory while retrying in the background.
+	pub async fn initialize_xds(self: &Arc<Self>, database: crate::database::BudgetDatabase) {
+		if self.connect_xds(&database).await {
+			return;
+		}
+		let policy = Arc::downgrade(self);
+		tokio::spawn(async move {
+			loop {
+				tokio::time::sleep(FLUSH_INTERVAL).await;
+				let Some(policy) = policy.upgrade() else {
+					return;
+				};
+				if policy.connect_xds(&database).await {
+					return;
+				}
+			}
+		});
+	}
+
+	async fn connect_xds(self: &Arc<Self>, database: &crate::database::BudgetDatabase) -> bool {
+		let attempt = async {
+			let pool = database.connect().await?;
+			self
+				.initialize(pool)
+				.await
+				.context("failed to initialize budget schema or preload usage")
+		};
+		match tokio::time::timeout(XDS_DB_TIMEOUT, attempt).await {
+			Ok(Ok(())) => tracing::info!(target: "budget", "xDS budget database schema is ready"),
+			result => {
+				// Only log the top-level context, never credentials or SQL driver errors.
+				let reason = match result {
+					Ok(Err(e)) => e.to_string(),
+					_ => "budget database initialization timed out".to_owned(),
+				};
+				tracing::warn!(target: "budget", reason, "enforcing budgets in memory until reconnect");
+				return false;
+			},
+		}
+		true
+	}
+
 	/// Initializes and migrates the budget tables, prunes expired rows, preloads every persisted
 	/// counter into memory, and starts the periodic flush task.
 	pub async fn initialize(
@@ -54,7 +118,13 @@ impl BudgetPolicy {
 					.context("failed to prune expired budget usage")?;
 			},
 			crate::database::DatabasePool::Postgres(pool) => {
-				migrate_postgres(pool).await?;
+				migrate_postgres(pool, self.xds_postgres).await?;
+				if self.xds_postgres {
+					sqlx::query("DELETE FROM budget_flush_receipts WHERE expires_at <= $1")
+						.bind(now.timestamp_millis())
+						.execute(pool)
+						.await?;
+				}
 				// Pruning is idempotent and safe to run concurrently in postgres, so it runs after the
 				// migration lock is released to keep that critical section short for other starting proxies.
 				sqlx::query("DELETE FROM budget_usage WHERE window_end <= $1")
@@ -64,17 +134,19 @@ impl BudgetPolicy {
 					.context("failed to prune expired budget usage")?;
 			},
 		};
+		let _guard = self.flush_lock.lock().await;
 		let persisted = Self::read_persisted(&pool)
 			.await
 			.context("failed to preload budget usage")?;
 		if self.database.set(pool).is_err() {
 			return Ok(());
 		}
-		self.reconcile(persisted, now);
+		self.reconcile(persisted, Utc::now());
 
 		let policy = Arc::downgrade(self);
 		tokio::spawn(async move {
 			let mut interval = tokio::time::interval(FLUSH_INTERVAL);
+			interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 			interval.tick().await;
 			loop {
 				interval.tick().await;
@@ -151,10 +223,24 @@ impl BudgetPolicy {
 	/// Snapshots nonzero per-counter deltas, atomically increments them in the database, subtracts
 	/// only the successful snapshot, then reconciles totals written by concurrent workers.
 	pub async fn flush(&self) -> anyhow::Result<()> {
+		if self.xds_postgres {
+			return tokio::time::timeout(XDS_DB_TIMEOUT, self.flush_inner())
+				.await
+				.context("budget database sync timed out")?;
+		}
+		self.flush_inner().await
+	}
+
+	async fn flush_inner(&self) -> anyhow::Result<()> {
 		let Some(pool) = self.database.get() else {
 			return Ok(());
 		};
-		let _flush = self.flush_lock.lock().await;
+		let mut state = self.flush_lock.lock().await;
+		if let crate::database::DatabasePool::Postgres(pg) = pool
+			&& state.in_flight.is_some()
+		{
+			self.write_xds_batch(pg, &mut state).await?;
+		}
 		// Wildcard scopes are created lazily. An idle replica must still see
 		// usage written by other replicas before its first matching request.
 		if !self.xds_postgres
@@ -226,23 +312,66 @@ impl BudgetPolicy {
 					}
 					transaction.commit().await?;
 				},
+				crate::database::DatabasePool::Postgres(pool) if self.xds_postgres => {
+					// A timeout leaves only the current batch unconfirmed. Previously
+					// committed chunks stay acknowledged and the rest remain pending.
+					let mut items = std::mem::take(&mut pending).into_iter();
+					while items.len() > 0 {
+						state.in_flight = Some((
+							uuid::Uuid::new_v4(),
+							items.by_ref().take(BATCH_SIZE).collect(),
+						));
+						self.write_xds_batch(pool, &mut state).await?;
+					}
+				},
 				crate::database::DatabasePool::Postgres(pool) => {
 					let mut transaction = pool.begin().await?;
-					for counter in &pending {
-						sqlx::query(POSTGRES_UPSERT)
-							.bind(&counter.budget_id)
-							.bind(counter.window_start.timestamp_millis())
-							.bind(counter.window_end.timestamp_millis())
-							.bind(counter.unit.as_str())
-							.bind(counter.used_amount)
-							.bind(updated_at.timestamp_millis())
-							.execute(&mut *transaction)
-							.await?;
-					}
+					write_counters(&mut transaction, &pending).await?;
 					transaction.commit().await?;
 				},
 			}
 		}
+		self.acknowledge(pending);
+		let persisted = Self::read_persisted(pool).await?;
+		self.reconcile(persisted, Utc::now());
+		Ok(())
+	}
+
+	async fn write_xds_batch(
+		&self,
+		pool: &sqlx::PgPool,
+		state: &mut FlushState,
+	) -> anyhow::Result<()> {
+		let (batch, items) = state.in_flight.as_ref().expect("pending budget batch");
+		let writer = state.writer.get_or_insert_with(uuid::Uuid::new_v4);
+		let expires = items
+			.iter()
+			.map(|item| item.window_end.timestamp_millis())
+			.max()
+			.expect("nonempty batch");
+		let mut tx = pool.begin().await?;
+		// The receipt and deltas commit together. One row per writer is sufficient
+		// because flush_lock serializes batches, including retries and shutdown.
+		let changed = sqlx::query(
+			"INSERT INTO budget_flush_receipts (writer, batch, expires_at) VALUES ($1,$2,$3)
+			ON CONFLICT (writer) DO UPDATE SET batch=excluded.batch,expires_at=excluded.expires_at
+			WHERE budget_flush_receipts.batch <> excluded.batch",
+		)
+		.bind(*writer)
+		.bind(*batch)
+		.bind(expires)
+		.execute(&mut *tx)
+		.await?
+		.rows_affected();
+		if changed != 0 {
+			write_counters(&mut tx, items).await?;
+		}
+		tx.commit().await?;
+		self.acknowledge(state.in_flight.take().expect("committed budget batch").1);
+		Ok(())
+	}
+
+	fn acknowledge(&self, pending: Vec<PendingBudgetUsage>) {
 		for flushed in pending {
 			let Some(mut counter) = self.counters.get_mut(&flushed.budget_id) else {
 				continue;
@@ -254,9 +383,6 @@ impl BudgetPolicy {
 				counter.pending -= flushed.flushed;
 			}
 		}
-		let persisted = Self::read_persisted(pool).await?;
-		self.reconcile(persisted, updated_at);
-		Ok(())
 	}
 
 	/// Moves usage that older releases stored under the key hash to the key id budget. Each row is
@@ -362,9 +488,43 @@ impl BudgetPolicy {
 	}
 }
 
+async fn write_counters(
+	conn: &mut sqlx::PgConnection,
+	items: &[PendingBudgetUsage],
+) -> anyhow::Result<()> {
+	let now = Utc::now().timestamp_millis();
+	for chunk in items.chunks(BATCH_SIZE) {
+		let mut ids = Vec::new();
+		let mut starts = Vec::new();
+		let mut ends = Vec::new();
+		let mut units = Vec::new();
+		let mut amounts = Vec::new();
+		for item in chunk {
+			if item.window_end.timestamp_millis() <= now {
+				continue;
+			}
+			ids.push(item.budget_id.as_str());
+			starts.push(item.window_start.timestamp_millis());
+			ends.push(item.window_end.timestamp_millis());
+			units.push(item.unit.as_str());
+			amounts.push(item.used_amount);
+		}
+		sqlx::query(BATCH_UPSERT)
+			.bind(ids)
+			.bind(starts)
+			.bind(ends)
+			.bind(units)
+			.bind(amounts)
+			.bind(now)
+			.execute(&mut *conn)
+			.await?;
+	}
+	Ok(())
+}
+
 /// Runs the budget migrations. The migrator serializes concurrent proxies with an advisory lock
 /// and skips migrations already applied, so restarts do not take table locks.
-async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+async fn migrate_postgres(pool: &sqlx::PgPool, xds: bool) -> anyhow::Result<()> {
 	let started = std::time::Instant::now();
 	tracing::info!(
 		target: "budget",
@@ -389,7 +549,13 @@ async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 	// Keep budget migrations independent from any other SQLx-managed schema that
 	// may share this database.
 	migrator.dangerous_set_table_name(POSTGRES_MIGRATIONS_TABLE);
-	let result = migrator.run(&mut *connection).await;
+	let mut result = migrator.run_direct(None, &mut *connection, false).await;
+	if xds && result.is_ok() {
+		// Do not introduce an unknown migration into Standalone's history.
+		let mut receipts = sqlx_macros::migrate!("./src/http/budget/xds_migrations");
+		receipts.dangerous_set_table_name("_agentgateway_xds_budget_migrations");
+		result = receipts.run_direct(None, &mut *connection, false).await;
+	}
 	if let Err(err) = connection.close().await {
 		tracing::warn!(target: "budget", ?err, "failed to close budget database migration connection");
 	}
