@@ -73,20 +73,38 @@ exit "$rc"
 
 旧 RoleBinding 的 SHA-256 摘要可保留在[官方 ConfigMap 认证来源](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/llm/cost-controls/virtual-keys/)中。摘要无法还原明文。其他来源需要明文时请重新签发，再逐个撤销旧键。转换不迁移角色、授权、预算或使用记录。
 
-先检查来源处于活动状态，所有 subject 均有可信的 user 且属于同一个已核实的组。审核 virtualKey 与全局角色、预算和其他键集的 ID 是否冲突。使用新名称、专用标签，确认没有宽泛的 configMapSelector 会提前激活这些凭据。ConfigMap 不是保密存储，请限制读取，特别是低熵旧凭据应直接轮换。示例在仓库根目录执行，需 Python 3.9+ 和 PyYAML。
+先检查来源处于活动状态，所有 subject 均有可信的 user 且属于同一个已核实的组。审核 virtualKey 与全局角色、预算和其他键集的 ID 是否冲突。使用新名称、专用标签，确认没有宽泛的 configMapSelector 会提前激活这些凭据。**写权限是认证边界。** 控制器会合并同一命名空间内所有匹配标签的 ConfigMap。能创建、更新、补丁修改或重新打标签的主体可以自行增加凭据和伪造用户或组。迁移前用 Kubernetes RBAC 限制该命名空间 ConfigMap 的写入，或使用准入策略同时约束新建、换标、删除重建与内容变更。核实只有可信的凭据管理员能操作这些对象。不能保证时停止迁移。ConfigMap 不是保密存储，请限制读取，特别是低熵旧凭据应直接轮换。示例在仓库根目录执行，需 Python 3.9+、PyYAML 和 jq。
 
 ```bash
 set -eo pipefail
 umask 077
+src=$(mktemp)
 out=$(mktemp)
-kubectl -n team-a get enterpriseagentgatewayrolebindings.enterprise.agentgateway.dev staff -o json --show-managed-fields |
-  python deploy/enterprise/contracts/hashed_keys.py --name legacy-hashed --group finance > "$out"
+binding=enterpriseagentgatewayrolebindings.enterprise.agentgateway.dev
+kubectl -n team-a get "$binding" staff -o json --show-managed-fields > "$src"
+python deploy/enterprise/contracts/hashed_keys.py --name legacy-hashed --group finance < "$src" > "$out"
 kubectl create --dry-run=server -f "$out" -o name
 ```
 
 工具只接受单个旧版本对象，不读取集群。它保留命名空间及每个 keyHash，将 virtualKey 映射到数据项名称和 metadata.id，写入 metadata.user 与明确提供的 metadata.group。拒绝受控对象、重复 ID、重复摘要、缺失用户和无效摘要。GitOps 对象请在来源仓库核查和迁移。混合组不要统一赋予相同组。请勿打印或提交输出文件。
 
-核对源 resourceVersion 未变化、名称与标签仍可用、等效授权与预算已在隔离环境验证后，用 `kubectl create -f "$out"` 新建，已存在时停止并核查。替换同命名空间的 EnterpriseAgentgatewayPolicy 中原有的 apiKeyAuthentication 块，保留其余策略、目标和预算。不要同时保留 secretSelector 或 secretRef。
+冻结旧绑定写入，核实等效授权与预算已在隔离环境验证后，新建 ConfigMap。以下步骤校验源 UID 和 resourceVersion，限定选择器只匹配新建对象，并比较实际数据。任何一步失败立即停止，禁止覆盖同名对象。
+
+```bash
+selector=agentgateway.solo.io/virtual-key-set=legacy-hashed
+check_source() {
+  kubectl -n team-a get "$binding" staff -o json |
+    jq -e --slurpfile before "$src" '.metadata | [.uid,.resourceVersion] == ($before[0].metadata | [.uid,.resourceVersion])' >/dev/null
+}
+check_source
+kubectl -n team-a get configmaps -l "$selector" -o json | jq -e '.items | length == 0' >/dev/null
+kubectl create -f "$out" -o name
+kubectl -n team-a get configmaps -l "$selector" -o json |
+  jq -e --slurpfile planned "$out" '(.items | length) == 1 and .items[0].metadata.name == $planned[0].metadata.name and .items[0].data == $planned[0].data and ((.items[0].binaryData // {}) == {})' >/dev/null
+check_source
+```
+
+保持写入限制，在切换前再次确认选择器只匹配预期对象。替换同命名空间的 EnterpriseAgentgatewayPolicy 中原有的 apiKeyAuthentication 块，保留其余策略、目标和预算。不要同时保留 secretSelector 或 secretRef。
 
 ```yaml
 apiKeyAuthentication:
@@ -96,7 +114,7 @@ apiKeyAuthentication:
       agentgateway.solo.io/virtual-key-set: legacy-hashed
 ```
 
-逐一确认有效凭据、拒绝访问、归属和预算后再移除旧路径。回滚时先恢复原策略，确认新选择器不再生效。核查 ConfigMap 没有其他消费者后再清理。测试用临时 PG、envtest 和实际代理运行 TestBudgetDelivery，覆盖摘要命中、明文拒绝和移除原认证源。
+逐一确认有效凭据、拒绝访问、归属和预算后再移除旧路径。回滚前将已撤销、轮换、人员停用记录同步到旧来源，确认废弃凭据不会恢复后再还原原策略，确认新选择器不再生效。无法核实就不要回滚到旧来源。核查 ConfigMap 没有其他消费者后再清理。测试用临时 PG、envtest 和实际代理运行 TestBudgetDelivery，覆盖摘要命中、明文拒绝和移除原认证源。
 
 ### 旧版限流服务的资源契约
 
