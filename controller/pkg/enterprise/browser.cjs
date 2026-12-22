@@ -66,6 +66,7 @@ async function run() {
 		await expect(page.locator("body")).not.toContainText("Loading traffic");
 		await expect(row("ingress").first()).toBeVisible();
 		await snap(folder + "/dashboard");
+		await click("Toggle theme");
 		for (const label of ["Gateways", "Routes", "Destinations", "Models"]) {
 			await open(label);
 			if (label === "Models") await page.reload();
@@ -84,6 +85,21 @@ async function run() {
 			if (folder === "kubernetes" && label === "Models")
 				await expect(row("internal-mini")).toBeVisible();
 			await snap(folder + "/" + label.toLowerCase());
+			if (label === "Gateways") {
+				if (folder === "kubernetes")
+					await expect(row("ingress")).toContainText("Active");
+				await click("ingress");
+				await expect(by("link", "chat")).toBeVisible();
+				if (folder === "kubernetes")
+					await expect(page.getByText("192.0.2.15")).toBeVisible();
+				await snap(folder + "/gateway-details");
+				await by("tab", "Listeners").click();
+				if (folder === "kubernetes")
+					await expect(row("public")).toContainText("8081");
+				else await expect(row("ingress")).toContainText("17410");
+				await snap(folder + "/listeners");
+				await click("Back to list");
+			}
 			if (label === "Routes") {
 				await expect(
 					page.getByRole("combobox", { name: "Namespace", exact: true }),
@@ -92,11 +108,40 @@ async function run() {
 				await expect(page).toHaveURL(/resource=/);
 				await page.reload();
 				await expect(by("heading", "chat")).toBeVisible();
+				await expect(by("link", "ingress")).toBeVisible();
 				await snap(folder + "/route-details");
+				await by("tab", "Rules").click();
+				if (folder === "kubernetes") {
+					await expect(row("/chat")).toContainText("Weight 80");
+					await expect(row("/chat")).toContainText("Weight 20");
+				} else await expect(row("chat-provider")).toBeVisible();
+				await snap(folder + "/rules");
+				if (folder === "kubernetes") {
+					await by("tab", "Destinations").click();
+					await expect(by("link", "chat-provider")).toBeVisible();
+					await expect(by("link", "fallback")).toHaveCount(0);
+					await by("tab", "Gateways").click();
+					const gatewayURL = "**/api/config/resources/traffic.gateway";
+					await page.route(gatewayURL, (route) =>
+						route.fulfill({ json: { resources: [] } }),
+					);
+					await page.evaluate(() =>
+						window.dispatchEvent(new Event("visibilitychange")),
+					);
+					await expect(by("link", "ingress")).toHaveCount(0, {
+						timeout: 13000,
+					});
+					await page.unroute(gatewayURL);
+					await page.evaluate(() =>
+						window.dispatchEvent(new Event("visibilitychange")),
+					);
+					await expect(by("link", "ingress")).toBeVisible({ timeout: 13000 });
+				}
 				await click("Back to list");
 				await expect(by("button", "chat")).toBeVisible();
 			}
 		}
+		await click("Toggle theme");
 		for (const [label, title] of [
 			["Policies", "Policies"],
 			["Playground", "LLM Playground"],

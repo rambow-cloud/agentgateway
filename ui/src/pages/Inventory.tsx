@@ -10,6 +10,12 @@ import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
 import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
+import {
+	resourceKey,
+	TrafficDetails,
+	TrafficStatus,
+	trafficSummary
+} from '@/pages/TrafficInventory';
 
 export const collections = [
 	{
@@ -38,7 +44,7 @@ export const collections = [
 type Collection = (typeof collections)[number];
 
 function InventoryCount({ item }: { item: Collection }) {
-	const query = useConfigResourcesByKind(item.kind);
+	const query = useConfigResourcesByKind(item.kind, { watch: true });
 	const Icon = item.icon;
 	return (
 		<Link to="/inventory/$collection" params={{ collection: item.key }} className="inventory-count">
@@ -140,25 +146,6 @@ function summary(row: ConfigResource) {
 		Array.isArray(v?.[key]) ? v[key].filter(x => typeof x === 'string').join(', ') : '';
 	const text = (key: string) => (typeof v?.[key] === 'string' ? v[key] : '');
 	switch (row.kind) {
-		case 'traffic.gateway':
-			return [
-				text('class') || 'Gateway',
-				Array.isArray(v.listeners)
-					? v.listeners
-							.map(l => [l?.name, l?.protocol, l?.port].filter(Boolean).join(' · '))
-							.join(', ')
-					: String(v.port ?? '')
-			];
-		case 'traffic.route':
-			return [
-				list('gateways') || text('gateways'),
-				list('backends') ||
-					(Array.isArray(v.backends)
-						? `${v.backends.length} targets`
-						: (v.policies as { directResponse?: unknown })?.directResponse
-							? 'Direct response'
-							: '')
-			];
 		case 'llm.model':
 			return [
 				text('provider') || 'Model',
@@ -179,10 +166,6 @@ type InventoryState = {
 	change: (next: Filters, replace?: boolean) => void;
 	managed: boolean;
 };
-
-function identity(row: ConfigResource) {
-	return row.uid || `${row.source}:${row.id}`;
-}
 
 function InventoryFilters({
 	state,
@@ -226,14 +209,7 @@ function InventoryFilters({
 
 function ResourceDetails({ row, state }: { row: ConfigResource; state: InventoryState }) {
 	const [first, second] = summary(row);
-	const labels =
-		row.kind === 'traffic.gateway'
-			? ['Class', 'Listeners']
-			: row.kind === 'traffic.route'
-				? ['Gateways', 'Destinations']
-				: row.kind === 'llm.model'
-					? ['Provider', 'Match']
-					: ['Type', 'Name'];
+	const labels = row.kind === 'llm.model' ? ['Provider', 'Match'] : ['Type', 'Name'];
 	return (
 		<Panel>
 			<div className="key-toolbar">
@@ -265,7 +241,10 @@ function Resources({
 	preview?: boolean;
 	state?: InventoryState;
 }) {
-	const query = useConfigResourcesByKind(kind);
+	const query = useConfigResourcesByKind(kind, { watch: true });
+	const traffic = kind === 'traffic.gateway' || kind === 'traffic.route';
+	const routes = useConfigResourcesByKind('traffic.route', { enabled: kind === 'traffic.gateway' });
+	const related = routes.forbidden || routes.error ? [] : (routes.data?.resources ?? []);
 	const [localSearch, setSearch] = useState('');
 	const filters = state?.filters;
 	const search = filters?.q ?? localSearch;
@@ -289,25 +268,32 @@ function Resources({
 				(!filters?.cluster || filters.cluster === row.cluster) &&
 				(!filters?.namespace || filters.namespace === row.namespace)
 		)
-		.map(row => ({ ...row, details: summary(row) }))
+		.map(row => {
+			const info = traffic ? trafficSummary(row, related) : undefined;
+			return { ...row, details: info ? Object.values(info) : summary(row), info };
+		})
 		.filter(row =>
 			[row.id, row.cluster, row.namespace, ...row.details]
 				.join(' ')
 				.toLowerCase()
 				.includes(search.toLowerCase().trim())
 		);
-	const warning = query.data?.partial && (
+	const warning = (query.data?.partial || (kind === 'traffic.gateway' && routes.data?.partial)) && (
 		<StatusBanner state="warn" title="Partial results">
 			Some namespaces could not be read. Only verified resources are shown.
 		</StatusBanner>
 	);
 	if (state && filters?.resource && !query.isLoading) {
-		const selected = rows.find(row => identity(row) === filters.resource);
+		const selected = rows.find(row => resourceKey(row) === filters.resource);
 		if (selected)
 			return (
 				<>
 					{warning}
-					<ResourceDetails row={selected} state={state} />
+					{traffic ? (
+						<TrafficDetails row={selected} back={() => state.change({ resource: undefined })} />
+					) : (
+						<ResourceDetails row={selected} state={state} />
+					)}
 				</>
 			);
 		return (
@@ -385,7 +371,7 @@ function Resources({
 								<Button
 									type="link"
 									className="inventory-name"
-									onClick={() => state.change({ resource: identity(row) })}
+									onClick={() => state.change({ resource: resourceKey(row) })}
 								>
 									{name}
 								</Button>
@@ -402,27 +388,36 @@ function Resources({
 									(a[key] || '').localeCompare(b[key] || '')
 							}))
 						: []),
-					{
-						title:
-							kind === 'traffic.route' ? 'Gateways' : kind === 'llm.model' ? 'Provider' : 'Type',
-						render: (_, r) => r.details[0] || '—'
-					},
-					{
-						title:
-							kind === 'traffic.gateway'
-								? 'Listeners'
-								: kind === 'traffic.route'
-									? 'Destinations'
-									: 'Match',
-						render: (_, r) => r.details[1] || '—'
-					},
-					...(kind === 'llm.model'
+					...(traffic
 						? [
-								{ title: 'Visibility', dataIndex: ['details', 2] },
-								{ title: 'Gateways', dataIndex: ['details', 3] }
+								{
+									title: 'Status',
+									render: (_: unknown, r: (typeof rows)[number]) => (
+										<TrafficStatus status={r.info?.status ?? 'Pending'} />
+									)
+								},
+								...(kind === 'traffic.route'
+									? [{ title: 'Match', dataIndex: ['info', 'matches'] }]
+									: [{ title: 'Routes', dataIndex: ['info', 'associations'] }]),
+								{ title: 'Destinations', dataIndex: ['info', 'destinations'] },
+								...(kind === 'traffic.route'
+									? [
+											{ title: 'Gateways', dataIndex: ['info', 'associations'] },
+											{ title: 'p95', render: () => '—' }
+										]
+									: [])
 							]
-						: []),
-					{ title: 'Source', render: (_, r) => <Tag>{r.source}</Tag> }
+						: [
+								{ title: kind === 'llm.model' ? 'Provider' : 'Type', dataIndex: ['details', 0] },
+								{ title: 'Match', dataIndex: ['details', 1] },
+								...(kind === 'llm.model'
+									? [
+											{ title: 'Visibility', dataIndex: ['details', 2] },
+											{ title: 'Gateways', dataIndex: ['details', 3] }
+										]
+									: []),
+								{ title: 'Source', dataIndex: 'source' }
+							])
 				]}
 			/>
 		</Panel>

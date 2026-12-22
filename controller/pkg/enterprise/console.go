@@ -89,30 +89,30 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 
 // Never forward raw specs, annotations, inline credentials, headers or status
 // messages. A model's match can differ from the resource name.
-func projectInventory(kind string, o *object) fields {
+func projectInventory(kind string, o *object, scope visibility) fields {
 	spec, _, _ := unstructured.NestedMap(o.Object, "spec")
 	name := o.GetName()
 	v := fields{"name": name}
+	status, _ := o.Object["status"].(fields)
 	switch kind {
 	case "traffic.gateway":
-		v["class"] = value(spec, "gatewayClassName")
-		listeners := []fields{}
-		for _, l := range objects(spec, "listeners") {
-			listeners = append(listeners, fields{"name": l["name"], "protocol": l["protocol"], "port": l["port"], "hostname": l["hostname"]})
-		}
-		v["listeners"] = listeners
+		v = gatewayDetails(o, spec, status)
 	case "traffic.route":
-		v["gateways"] = refNames(spec, "parentRefs", o.GetNamespace())
-		var backends []string
-		for _, rule := range objects(spec, "rules") {
-			backends = append(backends, refNames(rule, "backendRefs", o.GetNamespace())...)
-		}
-		v["backends"] = backends
+		v = routeDetails(o, spec, status, scope)
 	case "llm.model":
 		if match := value(spec, "match", "model"); match != "" {
 			v["name"] = match
 		}
-		v["gateways"] = refNames(spec, "parentRefs", o.GetNamespace())
+		var gateways []string
+		if scope.gateways {
+			for _, ref := range objects(spec, "parentRefs") {
+				ns := value(ref, "namespace")
+				if ns == "" || scope.visible(ns) {
+					gateways = append(gateways, qualified(ref, o.GetNamespace()))
+				}
+			}
+		}
+		v["gateways"] = gateways
 		v["provider"] = value(spec, "provider")
 		if visibility := value(spec, "visibility"); visibility != "" {
 			v["visibility"] = strings.ToLower(visibility)
@@ -139,18 +139,6 @@ func objects(spec fields, key string) []fields {
 	return result
 }
 
-func refNames(spec fields, key, namespace string) []string {
-	names := []string{}
-	for _, ref := range objects(spec, key) {
-		name := value(ref, "name")
-		if ns := value(ref, "namespace"); ns != "" && ns != namespace {
-			name = ns + "/" + name
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
 func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, namespace string, allowed permissionCheck) {
 	gvr, ok := inventory[kind]
 	if !ok || !allowed(kind, "list", "") {
@@ -160,6 +148,13 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 	scope := []string{a.Namespace}
 	if a.Identity != nil {
 		scope = a.Identity.namespaces
+	}
+	refs := visibility{namespaces: scope}
+	if kind == "traffic.route" || kind == "llm.model" {
+		refs.gateways = allowed("traffic.gateway", "list", "")
+	}
+	if kind == "traffic.route" {
+		refs.backends = allowed("llm.provider", "list", "")
 	}
 	if namespace != "" {
 		if len(validation.IsDNS1123Label(namespace)) != 0 || (!slices.Contains(scope, metav1.NamespaceAll) && !slices.Contains(scope, namespace)) {
@@ -188,7 +183,7 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 			if a.Identity != nil && a.Identity.fine && kind == "traffic.route" && !allowed(kind, "get", key) {
 				continue
 			}
-			row := projectInventory(kind, obj)
+			row := projectInventory(kind, obj, refs)
 			row["namespace"], row["cluster"] = obj.GetNamespace(), "mgmt-cluster"
 			if a.Identity != nil {
 				row["cluster"] = a.Identity.cluster
