@@ -12,6 +12,8 @@ import (
 func TestRLSBudgetProjection(t *testing.T) {
 	var b nativeObject
 	require.NoError(t, yaml.Unmarshal([]byte(`
+apiVersion: enterpriseagentgateway.solo.io/v1alpha1
+kind: EnterpriseAgentgatewayBudget
 metadata: {name: limits, namespace: payments, uid: budget-uid}
 spec:
   budgets:

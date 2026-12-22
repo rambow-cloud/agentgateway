@@ -111,6 +111,16 @@ type AgwCollections struct {
 	IstioCaAddress string
 }
 
+// Secret informers contain raw credentials, including the RLS signing key.
+// They must never be registered with the admin snapshot handler.
+func secretCollection(client istiokube.Client, opts krtutil.KrtOptions) krt.Collection[*corev1.Secret] {
+	opts.Debugger = nil
+	return krt.WrapClient(kclient.NewFiltered[*corev1.Secret](client, kubetypes.Filter{
+		FieldSelector: apiclient.SecretsFieldSelector,
+		ObjectFilter:  client.ObjectFilter(),
+	}), opts.ToOptions("informer/Secrets")...)
+}
+
 // NewAgwCollections initializes the core krt collections.
 // Collections that rely on plugins aren't initialized here,
 // and InitPlugins must be called.
@@ -198,13 +208,7 @@ func NewAgwCollections(
 			ObjectFilter:    client.ObjectFilter(),
 		}, krtOptions.ToOptions("informer/Pods")...),
 
-		Secrets: krt.WrapClient(
-			kclient.NewFiltered[*corev1.Secret](client, kubetypes.Filter{
-				FieldSelector: apiclient.SecretsFieldSelector,
-				ObjectFilter:  client.ObjectFilter(),
-			}),
-			krtOptions.ToOptions("informer/Secrets")...,
-		),
+		Secrets:             secretCollection(client, krtOptions),
 		ConfigMaps:          configMaps,
 		ClusterTrustBundles: clusterTrustBundles,
 		Services: krt.WrapClient(
