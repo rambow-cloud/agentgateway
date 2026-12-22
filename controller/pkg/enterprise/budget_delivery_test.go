@@ -277,6 +277,17 @@ func TestBudgetDelivery(t *testing.T) {
 	check(t, err)
 	write("DELETE", current.GetResourceVersion(), 204)
 	deleted := waitAuth(2, 1)
+	// A stale confirmation must not revoke a replacement using the same ID.
+	write("DELETE", current.GetResourceVersion(), 403)
+	change.Metadata = original.Metadata
+	replacement := issue()
+	reissued := waitAuth(3, 1)
+	write("DELETE", current.GetResourceVersion(), 409)
+	latest, err := keys.Get(ctx, secret.GetName(), metav1.GetOptions{})
+	check(t, err)
+	require.Len(t, latest.Object["data"], 3)
+	write("DELETE", latest.GetResourceVersion(), 204)
+	removedAgain := waitAuth(2, 1)
 
 	// A digest can move to a label-selected ConfigMap. A raw entry cannot.
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("test-virtual-key")))
@@ -311,10 +322,16 @@ func TestBudgetDelivery(t *testing.T) {
 		require.Equal(t, 200, p.post(carol))
 		require.Equal(t, 401, p.post(alice))
 		require.Equal(t, 200, p.post("test-virtual-key-b"))
+		p.install([]*api.Policy{reissued})
+		require.Equal(t, 401, p.post(alice))
+		require.Equal(t, 200, p.post(replacement))
+		p.install([]*api.Policy{removedAgain})
+		require.Equal(t, 401, p.post(replacement))
+		require.Equal(t, 200, p.post(carol))
 		p.install([]*api.Policy{migrated})
 		require.Equal(t, 200, p.post("test-virtual-key"))
 		require.Equal(t, 401, p.post("test-raw-rejected"))
 		require.Equal(t, 401, p.post("test-virtual-key-b"))
-		require.Equal(t, int32(8), p.calls.Load())
+		require.Equal(t, int32(10), p.calls.Load())
 	})
 }

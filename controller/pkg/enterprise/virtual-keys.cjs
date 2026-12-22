@@ -154,10 +154,13 @@ async function run() {
 				throw Error("key retained");
 			if (mode === "kubernetes") await search.fill("procurement");
 			await del.click();
+			await expect(button("Delete")).toBeVisible();
+			await snap("delete");
 			await button("Delete").click();
 			await expect(del).toHaveCount(0);
 			await search.fill("");
 			await expect(carol).toHaveCount(1);
+			await snap("deleted");
 			await page.route("**/api/config/virtual-keys", (route) =>
 				route.fulfill({ status: 403 }),
 			);
