@@ -253,8 +253,8 @@ func TestNamespaceController(t *testing.T) {
 	eventually(t, func() bool { return reason("red") == "Attached" })
 	if os.Getenv("AGW_TEST_BROWSER") == "1" {
 		for _, row := range []struct{ kind, apiKind, name, spec string }{
-			{"traffic.gateway", "Gateway", "ingress", `{"gatewayClassName":"agentgateway","listeners":[{"name":"http","protocol":"HTTP","port":8080}]}`},
-			{"traffic.route", "HTTPRoute", "chat", `{"parentRefs":[{"name":"ingress"}],"rules":[{"backendRefs":[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"chat-provider"}]}]}`},
+			{"traffic.gateway", "Gateway", "ingress", `{"gatewayClassName":"agentgateway","listeners":[{"name":"http","protocol":"HTTP","port":8080},{"name":"public","protocol":"HTTP","port":8081}]}`},
+			{"traffic.route", "HTTPRoute", "chat", `{"parentRefs":[{"name":"ingress"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/chat"},"headers":[{"name":"X-Tenant","value":"private-match"}]}],"backendRefs":[{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"chat-provider","weight":80},{"group":"agentgateway.dev","kind":"AgentgatewayBackend","name":"fallback","weight":20}]}]}`},
 			{"llm.provider", "AgentgatewayBackend", "chat-provider", `{"ai":{"provider":{"openai":{"model":"gpt-4o-mini"}}},"policies":{"auth":{"secretRef":{"name":"private-provider"}}}}`},
 			{"llm.model", "AgentgatewayModel", "backend-only", `{"parentRefs":[{"name":"ingress"}],"visibility":"Internal","provider":"OpenAI","match":{"model":"internal-mini"}}`},
 			{"llm.model", "AgentgatewayModel", "general", `{"parentRefs":[{"name":"ingress"}],"provider":"OpenAI","match":{"model":"gpt-*"}}`},
@@ -263,8 +263,20 @@ func TestNamespaceController(t *testing.T) {
 			gvr := inventory[row.kind]
 			obj := &object{}
 			check(t, json.Unmarshal([]byte(`{"apiVersion":"`+gvr.GroupVersion().String()+`","kind":"`+row.apiKind+`","metadata":{"annotations":{"hidden":"private-annotation"},"name":"`+row.name+`"},"spec":`+row.spec+`}`), obj))
-			_, err := client.Resource(gvr).Namespace("red").Create(ctx, obj, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
+			created, err := client.Resource(gvr).Namespace("red").Create(ctx, obj, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
 			check(t, err)
+			if row.kind == "traffic.route" || row.kind == "traffic.gateway" {
+				cond := func(kind string) fields {
+					return fields{"type": kind, "status": "True", "reason": kind, "observedGeneration": created.GetGeneration(), "lastTransitionTime": time.Now().UTC().Format(time.RFC3339), "message": "private-diagnostic"}
+				}
+				if row.kind == "traffic.gateway" {
+					created.Object["status"] = fields{"conditions": []any{cond("Accepted"), cond("Programmed")}, "addresses": []any{fields{"type": "IPAddress", "value": "192.0.2.15"}}}
+				} else {
+					created.Object["status"] = fields{"parents": []any{fields{"parentRef": fields{"name": "ingress"}, "controllerName": "agentgateway.dev/agentgateway", "conditions": []any{cond("Accepted"), cond("ResolvedRefs")}}}}
+				}
+				_, err = client.Resource(gvr).Namespace("red").UpdateStatus(ctx, created, metav1.UpdateOptions{})
+				check(t, err)
+			}
 			body := fmt.Sprint(call("red", "GET", "config/resources/"+row.kind, "", "", 200))
 			if strings.Contains(body, "private-") || !strings.Contains(body, row.name) {
 				t.Fatalf("invalid projection: %s", body)
