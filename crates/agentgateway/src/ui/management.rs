@@ -323,7 +323,9 @@ impl Permissions {
 		let access = if read { View } else { Manage };
 		match path {
 			"/api/runtime" | "/api/auth/login" | "/api/cel" | "/cel" => true,
-			"/api/config" | "/api/config/raw" => self.allows("config", access, None, None),
+			"/api/config" | "/api/config/raw" | "/api/config/dimensions" => {
+				self.allows("config", access, None, None)
+			},
 			"/api/config/resources" => read && !self.grants.is_empty(),
 			"/api/logs/search" | "/api/logs/get" | "/api/logs/tail" => {
 				self.allows("logs", View, None, self.user.as_deref())

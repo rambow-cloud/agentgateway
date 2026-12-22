@@ -72,6 +72,7 @@ func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck
 		"governance": governance,
 		"features": fields{
 			"telemetry": false, "costManagement": a.CostManagement,
+			"dimensions":           a.CostManagement && a.Identity != nil && a.caller.coarse(true, false) != nil,
 			"costManagementWrites": a.CostManagement && !a.DisableCostWrites,
 			"catalog":              false, "configuration": false,
 			"playgroundRoutes": a.Playground != "" && a.Identity != nil,

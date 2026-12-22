@@ -53,6 +53,7 @@ async function run() {
 			"Playground",
 			"Tracing",
 			"Cost Management",
+			...(folder === "standalone" ? ["Dimensions"] : []),
 			"Virtual Keys",
 			"Gateways",
 			"Routes",
@@ -206,7 +207,11 @@ async function run() {
 			process.env.AGW_STANDALONE_URL &&
 			(await verifyConsole(process.env.AGW_STANDALONE_URL, "standalone"));
 		const managed = await verifyConsole(process.env.AGW_TEST_URL, "kubernetes");
-		if (standalone) expect(managed).toEqual(standalone);
+		// TokenReview accounts have no grant on the native dimensions ConfigMap.
+		if (standalone)
+			expect(managed).toEqual(
+				standalone.filter(([label]) => label !== "Dimensions"),
+			);
 		await open("Policies");
 		await expect(row("chat")).toContainText("Attached");
 		await click("Toggle theme");

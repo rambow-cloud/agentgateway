@@ -121,7 +121,7 @@ func (a API) dimensionConfig(ctx context.Context, w http.ResponseWriter, r *http
 		return
 	}
 	if !write {
-		respond(w, fields{"value": old, "resourceVersion": obj.GetResourceVersion(), "editable": allow("budgets", "create", "")})
+		respond(w, fields{"source": a.Identity.controllerNamespace + "/" + dimensions.Name, "ordered": true, "value": old, "resourceVersion": obj.GetResourceVersion(), "editable": allow("budgets", "create", "")})
 		return
 	}
 	if obj.GetResourceVersion() != r.Header.Get("If-Match") {
@@ -166,5 +166,5 @@ func (a API) dimensionConfig(ctx context.Context, w http.ResponseWriter, r *http
 		http.Error(w, "Cannot save dimensions", 503)
 		return
 	}
-	respond(w, fields{"value": cfg, "resourceVersion": updated.GetResourceVersion(), "editable": true})
+	respond(w, fields{"source": a.Identity.controllerNamespace + "/" + dimensions.Name, "ordered": true, "value": cfg, "resourceVersion": updated.GetResourceVersion(), "editable": true})
 }

@@ -20,6 +20,7 @@ import { AuditPage } from '@/pages/Audit';
 import { CelPage } from '@/pages/Cel';
 import { ClientSetupPage } from '@/pages/ClientSetup';
 import { CostsPage } from '@/pages/Costs';
+import { DimensionsPage } from '@/pages/Dimensions';
 import { FleetPage } from '@/pages/Fleet';
 import { LlmGetStartedPage, McpGetStartedPage, TrafficGetStartedPage } from '@/pages/GetStarted';
 import { GuardrailsPage } from '@/pages/Guardrails';
@@ -173,6 +174,11 @@ const ledgerRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/accounting',
 	component: AccountingPage
+});
+const dimensionsRoute = createRoute({
+	getParentRoute: () => appRoute,
+	path: '/llm/dimensions',
+	component: DimensionsPage
 });
 const costsRoute = createRoute({
 	getParentRoute: () => appRoute,
@@ -356,6 +362,7 @@ const router = createRouter({
 			guardrailsRoute,
 			ledgerRoute,
 			costsRoute,
+			dimensionsRoute,
 			logsRoute,
 			analyticsRoute,
 			legacyKeysRoute,
