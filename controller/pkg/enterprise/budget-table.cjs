@@ -45,12 +45,30 @@ async function run() {
 				await expect(page.getByRole("progressbar")).toHaveCount(2);
 			else
 				await expect(page.getByText("Usage unavailable").first()).toBeVisible();
+			if (mode === "kubernetes") {
+				await expect(row("global")).toContainText("PartiallyValid");
+				await expect(row("per-key-budgets")).toContainText(
+					"EnforcementUnavailable",
+				);
+				await row("global").click();
+				await expect(
+					page.getByText("Unknown time zone · Using UTC"),
+				).toBeVisible();
+			} else {
+				await expect(page.getByText("PartiallyValid")).toHaveCount(0);
+				await expect(page.getByText("EnforcementUnavailable")).toHaveCount(0);
+			}
 			await snap("list");
 			const input = page.getByRole("textbox", { name: "Search budgets" });
 			await input.fill("PER-key");
 			await expect(row("global")).toHaveCount(0);
 			await row("per-key-budgets").click();
 			await expect(page.getByText("user = alice")).toBeVisible();
+			if (mode === "kubernetes")
+				await expect(
+					page.getByText("Unknown dimension: department"),
+				).toBeVisible();
+			else await expect(page.getByText(/department/)).toHaveCount(0);
 			await snap("details");
 			await input.fill("no-such-budget");
 			await expect(page.getByText("No matching budgets")).toBeVisible();

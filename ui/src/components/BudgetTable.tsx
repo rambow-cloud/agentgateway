@@ -60,12 +60,37 @@ function Usage({ row }: { row: BudgetRow }) {
 	);
 }
 
+function reasonText(reason: string | undefined) {
+	switch (reason) {
+		case 'NotReferenced':
+			return 'No budget enforcement policy selects this budget.';
+		case 'DimensionsConfigNotFound':
+			return 'The budget dimensions ConfigMap is missing.';
+		case 'DimensionsConfigInvalid':
+			return 'The budget dimensions ConfigMap could not be parsed.';
+		case 'InvalidDimensionExpression':
+			return 'Check the dimension expressions in the gateway configuration.';
+		case 'EnforcementUnavailable':
+			return 'Check the subject dimensions. One invalid entry prevents enforcement of the entire budget.';
+		case 'UnsupportedUnresolvedSubjectAction':
+			return 'Blocking an unresolved subject requires the PostgreSQL backend.';
+	}
+}
+
 function Details({ row }: { row: BudgetRow }) {
 	return (
 		<div className="budget-details">
+			{row.enforced === 'False' && reasonText(row.reason) && <p>{reasonText(row.reason)}</p>}
 			{entries(row).map(entry => (
 				<div key={entry.name}>
 					<strong>{entry.name}</strong>
+					{row.entryWarnings &&
+						Object.hasOwn(row.entryWarnings, entry.name) &&
+						row.entryWarnings[entry.name].map(text => (
+							<Tag color="warning" key={text}>
+								{text}
+							</Tag>
+						))}
 					<span>
 						{Object.keys(entry.subject ?? {}).length
 							? Object.entries(entry.subject ?? {}).map(([key, value]) => (
@@ -259,6 +284,7 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 						render: (_, row) => (
 							<>
 								{row.id} {row.partial && <Tag>Partial</Tag>}
+								{row.partiallyValid && <Tag color="warning">PartiallyValid</Tag>}
 							</>
 						)
 					},

@@ -2,9 +2,12 @@ package enterprise
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -73,15 +76,7 @@ func (b budgetAccess) project(o *object) fields {
 	// Only expose current, non-sensitive status. Partial readers must not
 	// infer validation failures from entries they cannot see.
 	if complete {
-		status, _ := o.Object["status"].(fields)
-		for _, c := range objects(status, "conditions") {
-			if c["observedGeneration"] == o.GetGeneration() && c["type"] == "Enforced" {
-				row["enforced"] = c["status"]
-				if c["status"] == "False" {
-					row["reason"] = c["reason"]
-				}
-			}
-		}
+		projectBudgetStatus(row, o, items)
 	}
 	// Notification channels can contain credentials. Do not expose raw webhook
 	// URLs, bodies or headers to viewers, even for a self-assigned entry.
@@ -141,4 +136,57 @@ func (a *API) listBudgets(ctx context.Context, w http.ResponseWriter, ns string)
 		}
 	}
 	respond(w, fields{"resources": rows, "partial": partial || a.partialGrants})
+}
+
+// Build diagnostics only from data already visible in the spec. A raw condition
+// message can contain URLs, credentials, or details of other tenants.
+func projectBudgetStatus(row fields, o *object, items []fields) {
+	status, _ := o.Object["status"].(fields)
+	warnings := map[string][]string{}
+	for _, c := range objects(status, "conditions") {
+		if c["observedGeneration"] != o.GetGeneration() {
+			continue
+		}
+		reason := value(c, "reason")
+		switch c["type"] {
+		case "Accepted":
+			if reason != "PartiallyValid" {
+				continue
+			}
+			row["partiallyValid"] = true
+			for _, item := range items {
+				if zone := value(item, "window", "timeZone"); zone != "" {
+					if _, err := time.LoadLocation(zone); err != nil {
+						name := value(item, "name")
+						warnings[name] = append(warnings[name], "Unknown time zone · Using UTC")
+					}
+				}
+			}
+		case "Enforced":
+			row["enforced"] = c["status"]
+			if c["status"] != "False" {
+				continue
+			}
+			row["reason"] = reason
+			if reason != "EnforcementUnavailable" && reason != "InvalidDimensionExpression" {
+				continue
+			}
+			message := value(c, "message")
+			for _, item := range items {
+				name := value(item, "name")
+				subject, _ := item["subject"].(fields)
+				for _, key := range slices.Sorted(maps.Keys(subject)) {
+					switch {
+					case strings.Contains(message, fmt.Sprintf("budget %q uses unknown dimension %q", name, key)):
+						warnings[name] = append(warnings[name], "Unknown dimension: "+key)
+					case strings.Contains(message, fmt.Sprintf("Budget entry %q dimension %q: invalid CEL syntax.", name, key)):
+						warnings[name] = append(warnings[name], "Invalid CEL expression: "+key)
+					}
+				}
+			}
+		}
+	}
+	if len(warnings) > 0 {
+		row["entryWarnings"] = warnings
+	}
 }
