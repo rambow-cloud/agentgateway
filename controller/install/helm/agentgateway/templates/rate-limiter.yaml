@@ -132,16 +132,13 @@ spec:
         - {name: RL_PORT_GRPC, value: {{ $r.ports.grpc | quote }}}
         - {name: READY_PORT_HTTP, value: {{ $probe.port | quote }}}
         - {name: REDIS_SOCKET_TYPE, value: "tcp"}
-        {{- if $redis.external.url }}
-        {{- if not (regexMatch "^([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:]+\\]):[0-9]+$" $redis.external.url) }}
-        {{- fail "rateLimiter.redis.external.url must be host:port; put credentials in a Secret" }}
+        {{- $addr := $redis.external.url | default (printf "%s:%v" $redis.service.name $redis.service.port) }}
+        {{- $port := int (regexFind "[0-9]+$" $addr) }}
+        {{- if or (not (regexMatch `^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\]):[0-9]+$` $addr)) (lt $port 1) (gt $port 65535) }}
+        {{- fail "Redis requires host:port (1-65535). Put credentials in a Secret" }}
         {{- end }}
-        - {name: REDIS_DB, value: {{ $redis.external.db | quote }}}
-        - {name: REDIS_URL, value: {{ $redis.external.url | quote }}}
-        {{- else }}
-        - {name: REDIS_DB, value: {{ $redis.service.db | quote }}}
-        - {name: REDIS_URL, value: "{{ required "Redis service name required" $redis.service.name }}:{{ $redis.service.port }}"}
-        {{- end }}
+        - {name: REDIS_DB, value: {{ ternary $redis.external.db $redis.service.db (not (empty $redis.external.url)) | quote }}}
+        - {name: REDIS_URL, value: {{ $addr | quote }}}
         {{- if $local }}
         - name: REDIS_PASSWORD
           valueFrom:

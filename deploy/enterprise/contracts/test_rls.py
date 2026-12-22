@@ -50,6 +50,14 @@ class RLS(unittest.TestCase):
         self.assertEqual(manifest(docs, "Role", sa)["rules"][0]["resourceNames"],
                          ["agentgateway-enterprise-budget-dimensions"])
 
+    def test_cache_port(self):
+        docs = render(CHART, *LOCAL, "--set", "rateLimiter.redis.service.port=6380,extCache.service.port=6380")
+        cache = container(docs, "ext-cache")
+        self.assertEqual(env(cache)["REDIS_PORT"], "6380")
+        self.assertEqual(cache["readinessProbe"]["tcpSocket"]["port"], 6380)
+        self.assertEqual(manifest(docs, "Service", "ext-cache")["spec"]["ports"][0]["port"], 6380)
+        self.assertEqual(env(container(docs, "rate-limiter"))["REDIS_URL"], "ext-cache:6380")
+
     def test_external(self):
         docs = render(CHART, "--set", EXTERNAL + ",rateLimiter.redis.external.db=3,"
                       "rateLimiter.redis.auth.enabled=true,rateLimiter.redis.auth.secretName=auth,"
@@ -66,6 +74,9 @@ class RLS(unittest.TestCase):
     def test_invalid(self):
         for config in ("extCache.enabled=true", "extensionDeployer.enabled=false,rateLimiter.enabled=true",
                        EXTERNAL + ",rateLimiter.redis.auth.enabled=true", EXTERNAL + ",rateLimiter.watchNamespace=x",
-                       EXTERNAL.replace("managed", "user:passwd@managed"), EXTERNAL + ",rateLimiter.redis.clustered=true"):
+                       EXTERNAL.replace("managed", "user:passwd@managed"), EXTERNAL + ",rateLimiter.redis.clustered=true",
+                       EXTERNAL.replace("6380", "65536"), EXTERNAL.replace("6380", "0"),
+                       EXTERNAL.replace("external.url=managed:6380", "service.name=user:passwd@managed"),
+                       EXTERNAL.replace("external.url=managed:6380", "service.name=managed,rateLimiter.redis.service.port=0")):
             with self.subTest(config=config), self.assertRaises(subprocess.CalledProcessError):
                 render(CHART, "--set", config)

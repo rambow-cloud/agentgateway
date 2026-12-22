@@ -74,7 +74,11 @@ spec:
         resources:
           {{- toYaml $c.resources | nindent 10 }}
         readinessProbe:
-          {{- toYaml $c.pod.readinessProbe | nindent 10 }}
+          {{- $probe := deepCopy $c.pod.readinessProbe }}
+          {{- if $probe.tcpSocket }}
+          {{- $_ := set $probe.tcpSocket "port" $c.service.port }}
+          {{- end }}
+          {{- toYaml $probe | nindent 10 }}
         env:
         - name: REDIS_PASSWORD
           valueFrom:
