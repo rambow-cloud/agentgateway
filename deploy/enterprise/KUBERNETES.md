@@ -484,7 +484,7 @@ kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A
 
 启用前检查现有路由及 [EnterpriseAgentgatewayBackend](https://docs.solo.io/agentgateway/kubernetes/latest/reference/api/api/#enterpriseagentgatewaybackend)。原本无法解析的 backendRefs 可能开始转发。只有在另行配置并验证认证后才开放入口。HTTPRoute 和策略引用均需明确填写 `group: enterpriseagentgateway.solo.io`、`kind: EnterpriseAgentgatewayBackend` 和名称。名称相同的 AgentgatewayBackend 与企业后端独立解析，标签选择器只匹配对应类型和命名空间。跨命名空间使用 ReferenceGrant 时也必须填写正确的组和类型。
 
-当前支持与 AgentgatewayBackend 共用的 spec，包括 `mcp.targets`。无法完整解析的后端（例如使用 `entMcp`、`entBatch`、`policies.entConnector`）不会下发。此路径不回写企业后端 status，需检查代理下发和实际调用结果。企业原生认证策略不在此开关的实现范围内。
+当前支持与 AgentgatewayBackend 共用的 spec，包括 `mcp.targets`。无法完整解析的后端（例如使用 `entMcp`、`entBatch`、`policies.entConnector`）不会下发。企业后端暂不支持内联 MCP authentication 或在内联授权表达式中调用 ent.has_role。请用 EnterpriseAgentgatewayPolicy 绑定角色。backend.mcp.authorization 应指向整个后端，在 MCP 授权中指定 sectionName 会触发告警并拒绝该后端的全部工具访问。此路径不回写企业后端 status，需检查代理下发和实际调用结果。企业原生认证策略不在此开关的实现范围内。
 
 在隔离测试环境中，先对受保护路由验证未认证、已认证但角色不匹配、已认证且角色匹配三种请求。删除测试绑定后，确认相同凭据无法继续访问，再允许业务流量。不要通过关闭插件来撤权，关闭插件会移除对应的授权策略。
 

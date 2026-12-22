@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/cel-go/common/ast"
 	"istio.io/istio/pkg/kube/kclient"
 	"istio.io/istio/pkg/kube/krt"
 	"istio.io/istio/pkg/kube/kubetypes"
@@ -36,7 +37,46 @@ func projectBackend(raw *nativeObject) *agentgateway.AgentgatewayBackend {
 	if err != nil || dec.Decode(&b.Spec) != nil {
 		return nil
 	}
+	// Inline authorization has no role-binding snapshot. In particular,
+	// a Deny must never evaluate with an empty role context.
+	if p := b.Spec.Policies; p != nil {
+		if !validInlineAuthorization(p.Authorization) {
+			return nil
+		}
+		// MCP authentication is keyed by the OSS JWKS owner today. Never use
+		// a keyset registered by another backend with the same name.
+		if p.MCP != nil && (p.MCP.Authentication != nil || !validInlineAuthorization(p.MCP.Authorization)) {
+			return nil
+		}
+	}
+	if ai := b.Spec.AI; ai != nil {
+		for _, g := range ai.PriorityGroups {
+			for _, p := range g.Providers {
+				if p.Policies != nil && !validInlineAuthorization(p.Policies.Authorization) {
+					return nil
+				}
+			}
+		}
+	}
 	return b
+}
+
+func validInlineAuthorization(auth *agentgateway.Authorization) bool {
+	if auth == nil {
+		return true
+	}
+	for _, expr := range auth.Policy.MatchExpressions {
+		parsed, issues := celEnv.Parse(string(expr))
+		if issues.Err() != nil {
+			return false
+		}
+		hasRole := false
+		ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(func(node ast.Expr) { hasRole = hasRole || roleCall(node) }))
+		if hasRole {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *AgwCollections) watchEnterpriseBackends(filter kclient.Filter) {

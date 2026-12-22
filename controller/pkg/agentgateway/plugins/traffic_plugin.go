@@ -484,6 +484,13 @@ func ClonePoliciesForTarget(base []*api.Policy, policyTarget *api.PolicyTarget) 
 		clone := protomarshal.ShallowClone(p)
 		clone.Key += attachmentName(policyTarget)
 		clone.Target = policyTarget
+		// The enterprise CRD can admit section-level MCP authorization but
+		// the proxy rejects it. Deny tools on this backend until corrected.
+		if b := policyTarget.GetBackend(); b.GetKind() == EnterpriseBackendGVK.Kind && b.Section != nil && p.GetBackend().GetMcpAuthorization() != nil {
+			logger.Warn("section-level MCP authorization is unsupported; denying tools on the backend", "policy", clone.Key)
+			clone.Target = &api.PolicyTarget{Kind: utils.TypedBackendTarget[string](b.GetKind(), b.Namespace, b.Name, nil)}
+			clone.Kind = &api.Policy_Backend{Backend: &api.BackendPolicySpec{Kind: &api.BackendPolicySpec_McpAuthorization_{McpAuthorization: &api.BackendPolicySpec_McpAuthorization{Deny: []string{"true"}}}}}
+		}
 		out = append(out, clone)
 	}
 	return out
@@ -2551,6 +2558,9 @@ func attachmentName(target *api.PolicyTarget) string {
 		return b
 	case *api.PolicyTarget_Backend:
 		b := ":" + v.Backend.Namespace + "/" + v.Backend.Name
+		if v.Backend.GetKind() == EnterpriseBackendGVK.Kind {
+			b += "/kind=" + v.Backend.GetKind()
+		}
 		if v.Backend.Section != nil {
 			b += "/" + *v.Backend.Section
 		}

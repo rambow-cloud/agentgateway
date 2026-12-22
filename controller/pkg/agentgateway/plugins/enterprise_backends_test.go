@@ -56,4 +56,35 @@ spec:
 	require.Len(t, byLabel, 1)
 	require.Equal(t, targets, byLabel[0].PolicyTargets)
 	require.Empty(t, refs.PolicyTargetsBySelector(ctx, "other", selector))
+	oss, err := refs.PolicyTargets(ctx, "team", "tools", wellknown.AgentgatewayBackendGVK.GroupKind(), nil, nil)
+	require.NoError(t, err)
+	require.NotEqual(t, attachmentName(oss[0]), attachmentName(targets[0]))
+	selector.SectionName = new(gwv1.SectionName("echo"))
+	named, err := refs.PolicyTargets(ctx, "team", "tools", gk, selector.SectionName, nil)
+	require.NoError(t, err)
+	selected := refs.PolicyTargetsBySelector(ctx, "team", selector)
+	require.Len(t, selected, 1)
+	base := &api.Policy{Kind: &api.Policy_Backend{Backend: &api.BackendPolicySpec{Kind: &api.BackendPolicySpec_McpAuthorization_{McpAuthorization: &api.BackendPolicySpec_McpAuthorization{Allow: []string{"true"}}}}}}
+	for _, target := range []*api.PolicyTarget{named[0], selected[0].PolicyTargets[0]} {
+		denied := ClonePoliciesForTarget([]*api.Policy{base}, target)[0]
+		require.Nil(t, denied.Target.GetBackend().Section)
+		require.Equal(t, []string{"true"}, denied.GetBackend().GetMcpAuthorization().Deny)
+		require.Equal(t, "echo", target.GetBackend().GetSection())
+		require.Equal(t, []string{"true"}, base.GetBackend().GetMcpAuthorization().Allow)
+	}
+}
+
+func TestEnterpriseBackendRefusesUnsafeInlinePolicies(t *testing.T) {
+	for _, spec := range []string{
+		`mcp: {targets: [{name: echo, static: {host: localhost, port: 7777}}]}
+policies: {mcp: {authentication: {}}}`,
+		`policies: {authorization: {action: Deny, policy: {matchExpressions: ["ent.has_role('blocked')"]}}}`,
+		`policies: {mcp: {authorization: {action: Deny, policy: {matchExpressions: ["ent.has_role(jwt.team)"]}}}}`,
+		`ai: {groups: [{providers: [{name: x, openai: {}, policies: {authorization: {action: Deny, policy: {matchExpressions: ["true && ent.has_role('blocked')"]}}}}]}]}`,
+	} {
+		var body map[string]any
+		require.NoError(t, yaml.Unmarshal([]byte(spec), &body))
+		raw := &nativeObject{Object: map[string]any{"metadata": map[string]any{"name": "tools"}, "spec": body}}
+		require.Nil(t, projectBackend(raw), spec)
+	}
 }
