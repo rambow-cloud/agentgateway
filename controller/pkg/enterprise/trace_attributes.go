@@ -60,7 +60,12 @@ func traceAttributes(attrs fields, metadata map[string]bool, payload bool) field
 			// Only decoded JSON leaves qualify. Never treat typed maps,
 			// structs or raw JSON as allowlisted scalars.
 			switch v.(type) {
-			case nil, bool, string, float64, json.Number, []any:
+			case nil, bool, string, float64, json.Number:
+			case []any:
+				if !payload && !scalarArray(v.([]any)) {
+					hidden[path] = true
+					continue
+				}
 			default:
 				hidden[path] = true
 				continue
@@ -99,4 +104,15 @@ func traceParent(path string) string {
 		return ""
 	}
 	return path[:i]
+}
+
+func scalarArray(values []any) bool {
+	for _, item := range values {
+		switch item.(type) {
+		case nil, bool, string, float64, json.Number:
+		default:
+			return false
+		}
+	}
+	return true
 }

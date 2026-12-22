@@ -193,6 +193,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.virtualKeyRequest(ctx, w, r)
 		return
 	}
+	if r.URL.Path == "/api/logs/search" || r.URL.Path == "/api/logs/get" {
+		a.traces(ctx, w, r, r.URL.Path == "/api/logs/get")
+		return
+	}
 	if r.URL.Path == "/api/config/access/mappings" {
 		a.mappings(ctx, w, r, allowed)
 		return

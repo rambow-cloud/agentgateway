@@ -97,7 +97,7 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs, b
 		defer directory.Close()
 	}
 	var telemetry *sql.DB
-	if identity != nil && costs {
+	if identity != nil {
 		const path = "/etc/clickhouse-config"
 		if _, err := os.Stat(path); err == nil {
 			telemetry, err = usage.Open(os.DirFS(path), open, idle)
