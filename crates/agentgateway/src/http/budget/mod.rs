@@ -120,7 +120,7 @@ struct PendingBudgetUsage {
 	flushed: Decimal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct BudgetDefinition {
 	kubernetes_window: Option<KubernetesWindow>,
 	api_key_id: String,
@@ -137,6 +137,7 @@ struct BudgetDefinition {
 /// the configured unit. Requests with unavailable usage are logged but cannot be charged or blocked
 /// retroactively.
 #[apply(schema_de!)]
+#[derive(PartialEq)]
 pub struct Budget {
 	/// Stable name for this budget within its owning API key.
 	pub name: String,
@@ -359,7 +360,13 @@ pub struct BudgetPolicy {
 	/// Definitions collected while a local configuration is being normalized. Registration policies
 	/// share runtime counters with the process-wide policy but do not mutate them until reload succeeds.
 	#[serde(skip)]
-	registration: Option<Arc<DashMap<String, BudgetDefinition>>>,
+	registration: Option<Arc<PendingRegistration>>,
+}
+
+#[derive(Debug, Default)]
+struct PendingRegistration {
+	keys: DashMap<String, BudgetDefinition>,
+	legacy: DashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -441,7 +448,7 @@ impl BudgetPolicy {
 			counters: self.counters.clone(),
 			database: self.database.clone(),
 			flush_lock: self.flush_lock.clone(),
-			registration: Some(Arc::new(DashMap::new())),
+			registration: Some(Arc::default()),
 		}
 	}
 
@@ -452,6 +459,7 @@ impl BudgetPolicy {
 				.registration
 				.as_ref()
 				.expect("registration policy")
+				.keys
 				.iter()
 				.map(|definition| (definition.key().clone(), definition.value().clone()))
 				.collect(),
@@ -518,7 +526,29 @@ impl BudgetPolicy {
 				};
 				if let Some(registration) = &self.registration {
 					BudgetCounter::configured(&definition, now)?;
-					registration.insert(budget_id, definition);
+					// Independently compiled routes may share a key. Migrations must
+					// be one-to-one across the entire candidate configuration.
+					if let Some(old) = &definition.legacy_id {
+						anyhow::ensure!(
+							*registration
+								.legacy
+								.entry(old.clone())
+								.or_insert_with(|| budget_id.clone())
+								== budget_id,
+							"ambiguous legacy API key budget mapping for {}",
+							budget.name
+						);
+					}
+					match registration.keys.entry(budget_id) {
+						Entry::Vacant(entry) => {
+							entry.insert(definition);
+						},
+						Entry::Occupied(entry) => anyhow::ensure!(
+							entry.get() == &definition,
+							"conflicting API key budget definitions for {}",
+							budget.name
+						),
+					}
 					continue;
 				}
 				self.configure_counter(&budget_id, &definition, now)?;
@@ -838,6 +868,25 @@ mod tests {
 			budget_id_for("sk-old", without_id.clone()),
 			budget_id_for("sk-new", without_id)
 		);
+	}
+
+	#[test]
+	fn cross_route_budget_mappings_must_be_unambiguous() {
+		let policy = BudgetPolicy::default().registration_policy();
+		let register = |key: &str, id: &str, unit: &str| {
+			let keys: crate::http::apikey::LocalAPIKeys = serde_json::from_value(serde_json::json!({
+				"keys": [{"key":key, "metadata":{"name":"client","agentgateway.dev/id":id},
+					"budgets":[{"name":"daily", "limit":{"unit":unit,"amount":10},"onBudgetExceeded":"Block"}]}]
+			}))
+			.unwrap();
+			policy.register(&keys.compile().unwrap().users, true)
+		};
+		register("first", "a", "Tokens").unwrap();
+		register("first", "a", "Tokens").unwrap();
+		assert!(register("first", "a", "USD").is_err());
+		assert!(register("second", "a", "Tokens").is_err());
+		assert!(register("first", "b", "Tokens").is_err());
+		assert_eq!(policy.registration(Default::default()).keys.len(), 1);
 	}
 
 	#[test]
