@@ -143,7 +143,7 @@ POLICY=enterpriseagentgatewayrbacpolicies.enterpriseagentgateway.solo.io
 kubectl wait --for=condition=Established "crd/$POLICY"
 sed "s/namespace: agentgateway-system/namespace: $NS/" deploy/enterprise/contracts/samples/admins.yaml |
   kubectl -n "$NS" create -f -
-helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reuse-values --wait \
+helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reset-then-reuse-values --wait \
   --set ui.rbac.mode=fine-grained
 kubectl -n "$NS" wait --for=condition=Accepted "$POLICY/admins"
 kubectl -n "$NS" get "$POLICY/admins" -o json | jq -e '.status.observedGeneration == .metadata.generation'
@@ -171,7 +171,7 @@ kubectl -n "$NS" auth can-i list agentgatewaymodels.agentgateway.dev
 
 ```bash
 AUDIENCE=enterprise.agentgateway.dev
-helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reuse-values \
+helm upgrade access "$CHART/agentgateway-enterprise" -n "$NS" --reset-then-reuse-values \
   --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
   --set ui.enabled=true --set ui.features.costManagement=true \
   --set-string audience="$AUDIENCE" --set-string tlsSecret=access-ui-tls

@@ -214,3 +214,10 @@ class BudgetUsage(unittest.TestCase):
         self.assertIn({"name": "clickhouse-config", "secret": {"secretName": "analytics"}}, pod["volumes"])
         self.assertIn({"name": "clickhouse-config", "mountPath": "/etc/clickhouse-config", "readOnly": True},
                       pod["containers"][0]["volumeMounts"])
+
+    def test_upgrade_from_release_without_clickhouse(self):
+        for enabled in ("false", "true"):
+            docs = render("-f", HERE / "oidc.yaml", "--set",
+                          f"ui.enabled={enabled},ui.features.costManagement=true,"
+                          "ui.clickhouse=null,ui.backend.clickhouse=null")
+            self.assertNotIn("clickhouse", str(docs))

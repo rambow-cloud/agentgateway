@@ -3,8 +3,8 @@
 {{- end -}}
 {{- $ui := .Values.ui -}}
 {{- $ch := $ui.backend.clickhouse -}}
-{{- $external := $ui.clickhouse.external -}}
-{{- if and $ui.enabled $ui.oidc.issuer $ui.features.costManagement $ch.generateConfig }}
+{{- $external := ($ui.clickhouse | default dict).external -}}
+{{- if and $ui.enabled $ui.oidc.issuer $ui.features.costManagement $ch $ch.generateConfig }}
 apiVersion: v1
 kind: Secret
 metadata:

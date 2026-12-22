@@ -53,7 +53,7 @@ FROM (
   SELECT JSONExtractString(charge,'entry') AS entry, JSONExtractString(charge,'scope') AS scope,
    JSONExtractInt(charge,'start') AS winStart, JSONExtractInt(charge,'end') AS winEnd,
    JSONExtractString(charge,'event') AS event,
-   max(toUnixTimestamp64Milli(Timestamp)) AS lastEvent, max(toDecimal128OrNull(JSONExtractString(charge,'amount'),9)) AS amount
+   max(toUnixTimestamp64Milli(Timestamp)) AS lastEvent, max(toDecimal256OrNull(JSONExtractString(charge,'amount'),28)) AS amount
   FROM (
    SELECT Timestamp, arrayJoin(JSONExtractArrayRaw(if(empty(JSONExtractString(attrs,'agw.ai.budgets.charges')),
     JSONExtractString(attrs,'agw','ai','budgets','charges'),JSONExtractString(attrs,'agw.ai.budgets.charges')))) AS charge

@@ -1,7 +1,7 @@
 {{- $ui := .Values.ui | default dict -}}
 {{- if $ui.enabled }}
 {{- $features := $ui.features | default dict -}}
-{{- $usage := and $features.costManagement $ui.oidc.issuer -}}
+{{- $usage := and $features.costManagement $ui.oidc.issuer $ui.backend.clickhouse -}}
 {{- $ch := $ui.backend.clickhouse -}}
 {{- $name := printf "%s-ui" .Release.Name -}}
 {{- $review := printf "%s-%s" .Release.Namespace $name -}}
