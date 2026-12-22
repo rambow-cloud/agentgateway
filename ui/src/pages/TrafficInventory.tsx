@@ -6,7 +6,7 @@ import type { ConfigResource } from '@/api/configResourcesApi';
 import { Panel } from '@/components/Primitives';
 import type { LocalAttachedRoute, LocalGateway } from '@/gateway-config';
 import { useConfigResourcesByKind } from '@/hooks';
-import { localGateways, localListeners } from '@/trafficInventory';
+import { localGateways, localListeners, refersToBackend, resourceKey } from '@/trafficInventory';
 
 type Conditions = Partial<
 	Record<
@@ -48,11 +48,6 @@ type Traffic = {
 	rules?: Rule[];
 	hostnames?: string[];
 };
-
-export function resourceKey(row: ConfigResource) {
-	if (row.resourceKind === 'Backend' && row.source === 'file') return `backend:${row.id}`;
-	return row.uid || `${row.source}:${row.id}`;
-}
 
 function conditions(c?: Conditions) {
 	return (
@@ -188,13 +183,11 @@ export function relatedRows(
 export function destinationRoutes(destination: ConfigResource, routes: ConfigResource[]) {
 	if (destination.source !== 'managed') {
 		if (destination.resourceKind !== 'Backend') return [];
-		// Match the data plane's local_backend_reference, including explicit namespaces.
-		const key = (name: string) => (name.includes('/') ? name : `/${name}`);
 		return routes.filter(
 			row =>
 				row.source !== 'managed' &&
-				(row.value as LocalAttachedRoute).backends?.some(
-					b => typeof b.backend === 'string' && key(b.backend) === key(destination.id)
+				(row.value as LocalAttachedRoute).backends?.some(b =>
+					refersToBackend(b.backend, destination.id)
 				)
 		);
 	}

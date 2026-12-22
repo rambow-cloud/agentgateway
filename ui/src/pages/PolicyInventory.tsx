@@ -5,7 +5,8 @@ import { useState } from 'react';
 import type { ConfigResource } from '@/api/configResourcesApi';
 import { Panel } from '@/components/Primitives';
 import { useConfigResourcesByKind } from '@/hooks';
-import { resourceKey, TrafficStatus } from '@/pages/TrafficInventory';
+import { TrafficStatus } from '@/pages/TrafficInventory';
+import { resourceKey } from '@/trafficInventory';
 
 type Ref = {
 	group: string;

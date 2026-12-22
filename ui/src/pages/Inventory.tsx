@@ -12,12 +12,8 @@ import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/h
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
 import { PolicyDetails, policySummary } from '@/pages/PolicyInventory';
 import { destinationSummary, listenerSummary, TargetDetails } from '@/pages/ResourceTargets';
-import {
-	resourceKey,
-	TrafficDetails,
-	TrafficStatus,
-	trafficSummary
-} from '@/pages/TrafficInventory';
+import { TrafficDetails, TrafficStatus, trafficSummary } from '@/pages/TrafficInventory';
+import { resourceKey } from '@/trafficInventory';
 
 export const collections = [
 	{
@@ -387,7 +383,7 @@ function Resources({
 				)}
 			</div>
 			<Table<(typeof rows)[number]>
-				rowKey={row => JSON.stringify([row.source, row.id, row.uid])}
+				rowKey={resourceKey}
 				scroll={{ x: 640 }}
 				pagination={preview ? false : { hideOnSinglePage: true, pageSize: 15 }}
 				loading={query.isLoading}

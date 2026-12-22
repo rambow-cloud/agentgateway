@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { localGateways, localListeners } from '#trafficInventory.ts';
+import { localGateways, localListeners, refersToBackend, resourceKey } from '#trafficInventory.ts';
 
 test('local listeners inherit their gateway port and infer protocol without exposing TLS material', () => {
 	const tls = { cert: 'server.pem', key: 'private.key' };
@@ -21,4 +21,21 @@ test('local listeners inherit their gateway port and infer protocol without expo
 	);
 	assert.deepEqual(localGateways(), ['default']);
 	assert.deepEqual(localGateways('web/api'), ['web/api']);
+});
+
+test('a provider and file backend with the same name have separate rows and links', () => {
+	const row = { id: 'same', source: 'file' } as const;
+	assert.notEqual(
+		resourceKey({ ...row, resourceKind: 'Backend' }),
+		resourceKey({ ...row, resourceKind: 'Provider' })
+	);
+});
+
+test('backend references follow the proxy namespace rules', () => {
+	assert.ok(refersToBackend('chat', 'chat'));
+	assert.ok(refersToBackend('/chat', 'chat'));
+	assert.ok(refersToBackend('/team/chat', 'team/chat'));
+	assert.ok(!refersToBackend('team/chat', 'team/chat'));
+	assert.ok(!refersToBackend('team/chat', 'chat'));
+	assert.ok(!refersToBackend(undefined, 'chat'));
 });
