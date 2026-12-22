@@ -610,7 +610,7 @@ ui:
 
 - 读取 Timestamp、TraceId、SpanId、ParentSpanId、Duration（纳秒）、ResourceAttributes 和 SpanAttributes。两类属性支持 ClickHouse JSON 或 Map(String,String)。Collector 必须覆盖资源属性 cluster_name 为 `ui.cluster`。限制了 watchNamespaces 时还需覆盖资源属性 k8s.namespace.name 为实际工作负载命名空间。不要接受客户端自行提供的资源归属，也不要把跨租户代理的共享命名空间当作业务归属边界。
 - [Routes](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/explore/) 列表按最近 5 分钟显示 Active HTTPRoute 的 p95，一次最多查询 200 条，可通过搜索缩小范围。详情最多查询 30 天。按集群和 `route` 或 `agw.route` 的 `namespace/name` 汇总 HTTP 请求跨度，4xx 和 5xx 计为错误。结果受采样影响，包含同名路由重建前及所有后端的流量。无样本时保留空白，不补零。
-- Gateways 详情仅汇总当前网关可见的 Active 路由，按请求跨度的 `gateway` 或 `agw.gateway` 精确匹配网关的 `namespace/name`。缺少网关标签的跨度不计入。汇总曲线和关联表的 p95 使用同一时间范围。未能完整读取路由列表时不展示网关汇总。View JSON 只显示清单已返回的安全字段。
+- Gateways 详情仅汇总当前网关可见的 Active 路由，按请求跨度的 `gateway` 或 `agw.gateway` 精确匹配网关的 `namespace/name`。缺少网关标签的跨度不计入。汇总曲线和关联表的 p95 使用同一时间范围。未能完整读取路由列表时不展示网关汇总。View JSON 只显示清单已返回的安全字段。按[官方操作](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/explore/#gateways)，拖选网关图表中的时间段可放大查看，双击复位。三张趋势图同步显示，汇总和路由表始终按顶部时间范围计算。
 - 列表、搜索和按 ID 查看都在查询中限定集群与监听范围，缺少必需标签的记录不可见。搜索窗口最多 30 天，单次最多 100 条、8 MiB。按 ID 查看时可以访问保留期内的历史请求。使用 trace ID 或 `traceId.spanId` 定位。搜索只匹配 ID 和公开元数据，不检索正文。
 - coarse 模式按全局角色读取。fine-grained 模式默认允许查看元数据，只有匹配 `agentgateway:traces:payloads` 的 view 或覆盖它的通配授权才可查看载荷，global.Admin 单独不生效。授权覆盖整个可见范围。在 UI 获取数据前即脱敏。数据库和独立导出仍须单独管控。
 - `ui.rbac.traces.metadataAllowlist` 只扩展明确的标量及标量数组属性。对象不会暴露其子属性，不支持通配符。下例将请求中的用户标识公开给所有能查看这条 Trace 的人员，部署前确认符合隐私要求。
