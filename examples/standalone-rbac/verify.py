@@ -324,6 +324,7 @@ ui:
         write("saveGroup", user="owner", value=dict(dept, grants=changed))
         assert not get("owner")["reviews"]
         write("saveGroup", user="owner", value=dept)
+        bind("dev", "viewer", models=[])
         denied = write("reviewAccess", user="owner", scope=scope("dev"), keep=False)
         eventually(lambda: r.generation() == denied["generation"])
         r.models(inherited["key"], 401)
@@ -344,7 +345,21 @@ ui:
         print("Department inheritance, tenant isolation and key revocation verified")
 
         original = next(o for o in get()["organizations"] if o["id"] == "a")
+        write("saveOrganization", value=dict(original, admins=[]), status=422)
+        write("offboardUser", id="owner", status=422)
+        write("saveOrganization", value=dict(original, admins=["owner", "dev"]))
         write("saveOrganization", value=dict(original, provisioner="sync-a"))
+        changes = request(
+            port, "/api/audit?resource=organizationMember&organization=a", **auth("auditor")
+        )["events"]
+        assert {
+            "Organization role member → administrator + member",
+            "Organization role administrator + member → member",
+        } <= {
+            e["summary"]
+            for e in changes
+            if e["target"] == "dev" and e["actor"] == "platform-admin" and e["status"] == 200
+        }
         scim = "/api/scim/a/v2/"
         service = auth("sync-a")
         request(port, scim + "Users", status=403, **auth("owner"))
@@ -410,6 +425,17 @@ ui:
         assert w.models(temporary["key"]) == ["team/fast"]
         write("removeBinding", user="owner", scope=scope("dev"))
         w.models(temporary["key"], 401)
+        changes = request(
+            port, "/api/audit?resource=membership&organization=a", **auth("auditor")
+        )["events"]
+        assert {
+            ("revokeAccess", "Effective role Developer → none. Revoke 1 keys with no remaining membership"),
+            ("removeBinding", "Direct role Developer → none. Revoke 1 keys with no remaining membership"),
+        } <= {
+            (e["action"], e["summary"])
+            for e in changes
+            if e["target"] == "dev" and e["actor"] == "owner" and e["status"] == 200
+        }
         write("proposeAccess", user="dev", invitation=False, binding=proposal)
         application = get("owner")["pending"][0]["id"]
         write("decideAccess", user="dev", id=application, accept=True, status=403)
@@ -679,6 +705,14 @@ ui:
         )["events"]
         assert any(
             "developer → viewer" in e["summary"] and "grants changed" in e["summary"]
+            for e in history
+        )
+        assert any(
+            e["action"] == "removeBinding"
+            and e["actor"] == "owner"
+            and e["target"] == "dev"
+            and e["summary"] == "Direct role Developer → none"
+            and e["status"] == 200
             for e in history
         )
         assert w.models(key) == []

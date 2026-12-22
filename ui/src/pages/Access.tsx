@@ -575,7 +575,7 @@ function DirectoryPage({
 											render: (_, g) => (
 												<>
 													<strong>{g.name}</strong> · {g.id} <Tag>{g.kind}</Tag>{' '}
-													{managedGroup(data, g) && <Tag>SCIM</Tag>}
+													{managedGroup(data, g) && <Tag>SCIM · read-only members</Tag>}
 												</>
 											)
 										},
@@ -813,11 +813,16 @@ function DirectoryPage({
 											render: (_, b) => (
 												<>
 													{roles[b.role]}{' '}
-													{inherited.has(scopeId(b.scope)) && (
-														<Tag>
-															{direct.has(scopeId(b.scope)) ? 'Direct + inherited' : 'Inherited'}
-														</Tag>
-													)}
+													<Tag>
+														{inherited.has(scopeId(b.scope))
+															? direct.has(scopeId(b.scope))
+																? 'Direct + inherited'
+																: 'Inherited from group'
+															: 'Direct'}
+													</Tag>
+													{(!writable ||
+														!direct.has(scopeId(b.scope)) ||
+														!editable.has(scopeId(b.scope))) && <Tag>Read only</Tag>}
 												</>
 											)
 										},
@@ -1002,6 +1007,10 @@ function AccessEditor({
 			: e.kind === 'confirm' && e.change.action === 'removeBinding'
 				? e.change.scope
 				: undefined;
+	const inherited = affected && data.inherited?.some(s => scopeId(s) === scopeId(affected));
+	const direct =
+		affected &&
+		(data.directBindings ?? data.bindings).find(b => scopeId(b.scope) === scopeId(affected));
 	const synced = e.kind === 'group' && managedGroup(data, e.value);
 	const existing = 'value' in e && !!e.value;
 	const org =
@@ -1158,10 +1167,19 @@ function AccessEditor({
 			onCancel={() => !saving && close()}
 		>
 			{error && <Alert type="error" message={error} />}
-			{affected && data.inherited?.some(s => scopeId(s) === scopeId(affected)) && (
+			{direct && (
 				<Alert
-					type="warning"
-					message="This changes only the direct grant. Inherited roles and model access remain active."
+					type="info"
+					message={`Direct role · ${roles[direct.role]} · ${scopeName(direct.scope)}`}
+					description={
+						inherited
+							? 'Group access remains. The effective role and model grants may change. Other workspaces are unaffected.'
+							: e.kind === 'confirm'
+								? direct.expiresAt
+									? 'This removes temporary access and revokes managed keys in this workspace only.'
+									: 'Revoke any keys in this workspace first. This removes access to this workspace only.'
+								: 'Changes apply only to this workspace.'
+					}
 				/>
 			)}
 			<Form
@@ -1433,7 +1451,15 @@ function AccessEditor({
 						>
 							<Input maxLength={256} />
 						</Form.Item>
-						<Form.Item name="admins" label="Organization administrators">
+						<Form.Item
+							name="admins"
+							label="Organization administrators"
+							extra={
+								e.value?.admins.length
+									? 'Assign an active replacement before removing the last administrator.'
+									: undefined
+							}
+						>
 							<Select mode="multiple" options={users} />
 						</Form.Item>
 						<Form.Item

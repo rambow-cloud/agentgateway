@@ -64,7 +64,13 @@ pub(super) fn persistence(state: &'static str) {
 }
 
 pub(super) fn summary(change: String) {
-	let _ = TARGET.try_with(|v| v.borrow_mut().summary = change);
+	let _ = TARGET.try_with(|v| {
+		let mut target = v.borrow_mut();
+		if !target.summary.is_empty() {
+			target.summary.push_str(". ");
+		}
+		target.summary.push_str(&change);
+	});
 }
 
 pub(super) fn key_id(id: &str) {
@@ -109,6 +115,42 @@ fn record(mut first: Target, additional: Vec<Target>) {
 
 pub(super) fn resource(action: &str, kind: ConfigResourceKind, id: &str, value: &Value) {
 	record(describe(action, kind, id, value), Vec::new());
+}
+
+pub(super) fn organization_members(
+	old: Option<&crate::rbac::Organization>,
+	next: &crate::rbac::Organization,
+) {
+	let mut changes = std::collections::BTreeMap::new();
+	for (i, org) in [old, Some(next)].into_iter().enumerate() {
+		let Some(org) = org else { continue };
+		for user in &org.members {
+			changes.entry(user).or_insert(["none"; 2])[i] = "member";
+		}
+		for user in &org.admins {
+			let role = &mut changes.entry(user).or_insert(["none"; 2])[i];
+			*role = if matches!(*role, "member" | "administrator + member") {
+				"administrator + member"
+			} else {
+				"administrator"
+			};
+		}
+	}
+	let _ = TARGET.try_with(|v| {
+		let mut target = v.borrow_mut();
+		for (id, [before, after]) in changes {
+			if before != after {
+				target.additional.push(Target {
+					action: "saveOrganization".into(),
+					resource: "organizationMember".into(),
+					organization: safe(&next.id),
+					target: safe(id),
+					summary: format!("Organization role {before} → {after}"),
+					..Default::default()
+				});
+			}
+		}
+	});
 }
 
 pub(super) fn onboard(
