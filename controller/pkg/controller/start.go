@@ -186,7 +186,7 @@ func Plugins(agw *agwplugins.AgwCollections, resolver remotehttp.Resolver, jwksL
 		agwplugins.NewBackendTLSPlugin(agw),
 		agentgatewaybackend.NewBackendPlugin(agw, resolver, jwksLookup, credentialResolver),
 	}
-	if agw.Settings.BudgetBackend == "postgres" {
+	if agw.Settings.BudgetBackend == "postgres" || agw.BudgetRLS != nil {
 		plugins = append(plugins, agwplugins.NewBudgetPlugin(agw))
 	}
 	if agw.Settings.EnableTrafficRoles {

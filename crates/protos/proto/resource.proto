@@ -2730,9 +2730,17 @@ message BudgetEnforcement {
     string alignment = 7;
     optional string time_zone = 8;
     string on_exceeded = 9;
+    // Short-lived capability scoped to one budget. Do not log.
+    string rls_domain = 10;
+  }
+  message RateLimitService {
+    string address = 1;
+    bytes ca_cert = 2;
   }
   repeated Entry entries = 1;
   bool block_unmatched = 2;
   // A more-specific enterprise traffic policy can opt out of inherited limits.
   bool disabled = 3;
+  // Absent on the Postgres backend.
+  RateLimitService rls = 4;
 }

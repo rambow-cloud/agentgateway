@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 
 	"istio.io/istio/pkg/kube/controllers"
@@ -18,8 +19,24 @@ import (
 
 	"github.com/agentgateway/agentgateway/api"
 	"github.com/agentgateway/agentgateway/controller/pkg/budgets"
+	"github.com/agentgateway/agentgateway/controller/pkg/budgets/rls"
 	"github.com/agentgateway/agentgateway/controller/pkg/dimensions"
 )
+
+// The controller reads the signing key once. Store only the public CA
+// and budget UIDs in the shared policy collections.
+type BudgetRLS struct {
+	service *api.BudgetEnforcement_RateLimitService
+	sign    func(string) string
+}
+
+func NewBudgetRLS(namespace string, port uint16, ca, key []byte) *BudgetRLS {
+	return &BudgetRLS{
+		service: &api.BudgetEnforcement_RateLimitService{Address: fmt.Sprintf("https://rate-limiter.%s.svc:%d", namespace, port), CaCert: ca},
+		sign:    func(uid string) string { return rls.Domain(key, uid) },
+	}
+}
+func (b *BudgetRLS) Sign(uid string) string { return b.sign(uid) }
 
 // Budget discovery can cross namespace boundaries independently of the
 // namespace filter for policy targets. Only send resolved, valid entries.
@@ -73,7 +90,11 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 			// for built-ins. This differs from a valid selector matching no budgets.
 			snapshot := &api.BudgetEnforcement{Disabled: keys == nil}
 			if !snapshot.Disabled {
-				snapshot.BlockUnmatched = cfg["onNoMatchingBudget"] == "Block"
+				if c.BudgetRLS != nil {
+					snapshot.Rls = c.BudgetRLS.service
+				} else {
+					snapshot.BlockUnmatched = cfg["onNoMatchingBudget"] == "Block"
+				}
 				var all []*core.Namespace
 				if from, _, _ := unstructured.NestedString(cfg, "discovery", "namespaces", "from"); from == "All" || from == "Selector" {
 					all = krt.Fetch(ctx, c.Namespaces)
@@ -84,7 +105,7 @@ func NewBudgetPlugin(c *AgwCollections) AgwPlugin {
 				}
 				for _, ns := range sets.List(namespaces) {
 					for _, b := range index.Fetch(ctx, ns) {
-						snapshot.Entries = append(snapshot.Entries, budgetEntries(b, keys)...)
+						snapshot.Entries = append(snapshot.Entries, budgetEntries(b, keys, c.BudgetRLS != nil)...)
 					}
 				}
 				slices.SortFunc(snapshot.Entries, func(a, b *api.BudgetEnforcement_Entry) int { return cmp.Compare(a.Name, b.Name) })
@@ -109,7 +130,7 @@ func budgetKeys(cm *core.ConfigMap) budgets.Dimensions {
 	return budgets.Keys(cm.Data[dimensions.Key])
 }
 
-func budgetEntries(b *nativeObject, keys budgets.Dimensions) []*api.BudgetEnforcement_Entry {
+func budgetEntries(b *nativeObject, keys budgets.Dimensions, legacy bool) []*api.BudgetEnforcement_Entry {
 	if b.GetDeletionTimestamp() != nil {
 		return nil
 	}
@@ -130,6 +151,13 @@ func budgetEntries(b *nativeObject, keys budgets.Dimensions) []*api.BudgetEnforc
 		}
 		if tz := str("window", "timeZone"); tz != "" {
 			entry.TimeZone = &tz
+		}
+		if legacy {
+			if entry.Alignment != "Fixed" || b.GetUID() == "" {
+				continue
+			}
+			entry.BlockUnresolved = false
+			entry.RlsDomain = string(b.GetUID())
 		}
 		out = append(out, entry)
 	}

@@ -1,6 +1,10 @@
 package plugins
 
 import (
+	"crypto/x509"
+	"fmt"
+	"os"
+
 	networkingclient "istio.io/client-go/pkg/apis/networking/v1"
 	"istio.io/istio/pilot/pkg/serviceregistry/ambient"
 	"istio.io/istio/pkg/config/schema/gvr"
@@ -31,6 +35,7 @@ import (
 )
 
 type AgwCollections struct {
+	BudgetRLS *BudgetRLS
 	OurClient kgwversioned.Interface
 	Client    apiclient.Client
 	KrtOpts   krtutil.KrtOptions
@@ -104,6 +109,16 @@ type AgwCollections struct {
 	IstioClusterId string
 	IstioNetwork   string
 	IstioCaAddress string
+}
+
+// Secret informers contain raw credentials, including the RLS signing key.
+// They must never be registered with the admin snapshot handler.
+func secretCollection(client istiokube.Client, opts krtutil.KrtOptions) krt.Collection[*corev1.Secret] {
+	opts.Debugger = nil
+	return krt.WrapClient(kclient.NewFiltered[*corev1.Secret](client, kubetypes.Filter{
+		FieldSelector: apiclient.SecretsFieldSelector,
+		ObjectFilter:  client.ObjectFilter(),
+	}), opts.ToOptions("informer/Secrets")...)
 }
 
 // NewAgwCollections initializes the core krt collections.
@@ -193,13 +208,7 @@ func NewAgwCollections(
 			ObjectFilter:    client.ObjectFilter(),
 		}, krtOptions.ToOptions("informer/Pods")...),
 
-		Secrets: krt.WrapClient(
-			kclient.NewFiltered[*corev1.Secret](client, kubetypes.Filter{
-				FieldSelector: apiclient.SecretsFieldSelector,
-				ObjectFilter:  client.ObjectFilter(),
-			}),
-			krtOptions.ToOptions("informer/Secrets")...,
-		),
+		Secrets:             secretCollection(client, krtOptions),
 		ConfigMaps:          configMaps,
 		ClusterTrustBundles: clusterTrustBundles,
 		Services: krt.WrapClient(
@@ -249,6 +258,17 @@ func NewAgwCollections(
 	}
 	agwCollections.SetupIndexes()
 
+	if settings.RlsPort != 0 {
+		key, err := os.ReadFile("/etc/rls/signing-key")
+		if err != nil || len(key) < 32 {
+			return nil, fmt.Errorf("invalid budget signing key")
+		}
+		ca, err := os.ReadFile("/etc/rls/ca.crt")
+		if err != nil || !x509.NewCertPool().AppendCertsFromPEM(ca) {
+			return nil, fmt.Errorf("invalid rate limiter CA")
+		}
+		agwCollections.BudgetRLS = NewBudgetRLS(systemNamespace, settings.RlsPort, ca, key)
+	}
 	return agwCollections, nil
 }
 

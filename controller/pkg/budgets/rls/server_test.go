@@ -136,3 +136,13 @@ func TestRedisBudgets(t *testing.T) {
 	_, err = client.ShouldRateLimit(ctx, &v3.RateLimitRequest{Domain: uid, Descriptors: []*desc{probe}})
 	require.Equal(t, codes.NotFound, status.Code(err))
 }
+
+func TestDomainExpiry(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	key := make([]byte, 32)
+	signed := sign(key, "budget", slot(now))
+	for _, age := range []time.Duration{-Rotation, 0, Rotation, 2 * Rotation} {
+		_, ok := valid(key, signed, now.Add(age))
+		require.Equal(t, age == 0 || age == Rotation, ok)
+	}
+}
