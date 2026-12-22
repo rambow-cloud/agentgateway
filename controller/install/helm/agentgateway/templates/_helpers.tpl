@@ -113,7 +113,7 @@ true
 
 {{- define "agentgateway.cachePassword" -}}
 {{- $auth := .Values.extCache.auth -}}
-{{- if $auth.enabled -}}
+{{- if and $auth.enabled (not (include "agentgateway.classBudgets" .)) -}}
 {name: {{ required "extCache.auth.secretName required" $auth.secretName | quote }}, key: {{ required "extCache.auth.passwordKey required" $auth.passwordKey | quote }}}
 {{- else -}}
 {name: ext-cache-password, key: password}
@@ -126,5 +126,14 @@ true
       (.Capabilities.APIVersions.Has "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgatewayParameters")
       (.Capabilities.APIVersions.Has "ratelimit.solo.io/v1alpha1/RateLimitConfig") -}}
 true
+{{- end -}}
+{{- end -}}
+
+{{/* Shared Helm Redis credentials and endpoints must never leak into another GatewayClass. */}}
+{{- define "agentgateway.budgetRedis" -}}
+{{- if include "agentgateway.classBudgets" . -}}
+{{- dict "external" dict "auth" dict "certs" dict "service" (dict "name" "ext-cache" "db" "0" "port" .Values.extCache.service.port "socket" "tcp") | toJson -}}
+{{- else -}}
+{{- .Values.rateLimiter.redis | toJson -}}
 {{- end -}}
 {{- end -}}
