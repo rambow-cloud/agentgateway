@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "budgets": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "description": "Where budgets are enforced for every Gateway.",
+          "enum": [
+            "rls",
+            "postgres"
+          ]
+        }
+      }
+    },
+    "database": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Reference to an existing Secret holding the Postgres URL, not the URL itself.",
+          "type": "object",
+          "properties": {
+            "secretName": {
+              "type": "string"
+            },
+            "secretKey": {
+              "type": "string"
+            }
+          }
+        },
+        "maxConnections": {
+          "description": "Connection pool size of each proxy.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    }
+  }
+}

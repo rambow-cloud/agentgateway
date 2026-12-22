@@ -156,6 +156,26 @@ spec:
               value: {{ .caAddress | quote }}
             {{- end }}
             {{- end }}
+            {{- $database := .Values.database | default dict }}
+            {{- $url := $database.url | default dict }}
+            {{- $backend := (.Values.budgets | default dict).backend | default "rls" }}
+            {{- if or $url.secretName $url.secretKey }}
+            - name: AGW_DATABASE_URL_SECRET_NAME
+              value: {{ required "database.url.secretName and database.url.secretKey must be set together" $url.secretName | quote }}
+            - name: AGW_DATABASE_URL_SECRET_KEY
+              value: {{ required "database.url.secretName and database.url.secretKey must be set together" $url.secretKey | quote }}
+            {{- else if eq $backend "postgres" }}
+            {{- fail "budgets.backend=postgres requires database.url.secretName and database.url.secretKey" }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $database.maxConnections) }}
+            {{- if not $url.secretName }}
+            {{- fail "database.maxConnections requires database.url.secretName and database.url.secretKey" }}
+            {{- end }}
+            - name: AGW_DATABASE_MAX_CONNECTIONS
+              value: {{ $database.maxConnections | int64 | quote }}
+            {{- end }}
+            - name: AGW_BUDGET_BACKEND
+              value: {{ $backend | quote }}
             {{- if .Values.controller.extraEnv }}
             {{- $extraEnv := .Values.controller.extraEnv }}
             {{- range $key := keys $extraEnv | sortAlpha }}
