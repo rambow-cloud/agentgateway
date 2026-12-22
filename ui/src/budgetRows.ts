@@ -35,6 +35,8 @@ export interface BudgetStatus {
 }
 
 export interface BudgetMetadata {
+	editable?: boolean;
+	resourceVersion?: string;
 	partial?: boolean;
 	enforced?: 'True' | 'False' | 'Unknown';
 	reason?: string;

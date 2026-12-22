@@ -54,6 +54,7 @@ export interface RuntimeInfo {
 			catalog?: boolean;
 			costManagement?: boolean;
 			costManagementWrites?: boolean;
+			budgetDatabase?: boolean;
 			playground?: boolean;
 			playgroundRoutes?: boolean;
 			configuration?: boolean;
