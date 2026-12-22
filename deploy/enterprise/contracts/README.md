@@ -134,7 +134,9 @@ kubectl -n red patch enterpriseagentgatewaypolicies.enterprise.agentgateway.dev 
 go test -count=1 ./controller/pkg/agentgateway/translator -run '^TestEnterpriseModel'
 cargo build --locked -p agentgateway-app --features ui,schema
 : "${AGW_TEST_TENANT_DATABASE_URL:?set a disposable PostgreSQL URL}"
-AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controller/pkg/enterprise -run '^TestAutoBudgetProxy$'
+AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controller/pkg/enterprise -run '^Test(AutoBudget|RetryModelBudget)Proxy$'
 ```
 
 每次推理返回 110 tokens。两个 Degrade 和一个 Audit 的阈值均为 100，Block 为 220。Auto 在第二次请求从 premium 降至 standard，直连连续两次保留 gpt-4o-mini。两组的第三次请求均返回 429，上游未收到请求。
+
+重试用例以 gpt-4o-mini 为客户端模型，先向 OpenAI 格式的 primary 发起请求。上游返回 503，代理切换到 secondary 的 backup 后成功。预算同时匹配 requestedModel、model 和 provider。检查管理端状态，只有最终条目扣除 110 tokens，后续无效密钥返回 401，超限返回 429，两次都不增加用量。
