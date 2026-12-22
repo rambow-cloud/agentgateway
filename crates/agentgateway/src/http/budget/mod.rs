@@ -353,7 +353,7 @@ pub struct BudgetPolicy {
 	#[serde(skip)]
 	xds_postgres: bool,
 	#[serde(skip)]
-	attributes: Arc<arc_swap::ArcSwap<AttributeBudgets>>,
+	attributes: Arc<std::sync::RwLock<Arc<AttributeBudgets>>>,
 	/// All known counters, including preloaded rows whose configuration has not been registered.
 	#[serde(skip)]
 	counters: Arc<DashMap<String, BudgetCounter>>,
@@ -484,8 +484,12 @@ impl BudgetPolicy {
 				counter.definition = None;
 			}
 		}
-		self.register_fixed(&registration.attributes)?;
-		self.attributes.store(registration.attributes);
+		{
+			// Reconfiguring a shared scope and publishing its rules must not race admission.
+			let mut current = self.attributes.write().unwrap();
+			self.register_fixed(&registration.attributes)?;
+			*current = registration.attributes;
+		}
 		// TODO: temporary migration from stable key ids.
 		if self.database.get().is_some()
 			&& registration
@@ -690,6 +694,16 @@ impl BudgetPolicy {
 				tracing::warn!(target: "budget", "budget counter was not registered before settlement");
 				continue;
 			};
+			// Local IDs identify the scope, not the unit or window. A response
+			// initiated before an incompatible reload cannot charge its successor.
+			if budgets.attribute
+				&& budgets.kubernetes_window.is_none()
+				&& !counter.definition.as_ref().is_some_and(|d| {
+					d.budget.limit.unit == budget.limit.unit && d.budget.window == budget.window
+				}) {
+				tracing::warn!(target: "budget", "skipping settlement for replaced budget unit or window");
+				continue;
+			}
 			counter.refresh(now);
 			counter.amount += charged;
 			counter.pending += charged;

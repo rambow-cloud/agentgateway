@@ -254,7 +254,7 @@ impl BudgetPolicy {
 		// Wildcard scopes are created lazily. An idle replica must still see
 		// usage written by other replicas before its first matching request.
 		if !self.xds_postgres
-			&& self.attributes.load().is_empty()
+			&& self.attributes.read().unwrap().is_empty()
 			&& !self
 				.counters
 				.iter()

@@ -198,6 +198,8 @@ AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controll
 |`agw.metering.event_id`|启用计量且记录尝试时对应 `agw_usage_events.id`。用 `agw_charges.event_id` 查各次尝试。预算扣费的 `agw.ai.budgets.charges[].event` 是另一标识。|
 |`agw.metering.scope`|计量归属为 `resolved` 或 `unresolved`。它表示是否存在可信租户映射，不能代替各预算维度的匹配结果。|
 
+Standalone 仅变更维度映射时，已开始的请求继续用原表达式。若预算规则也已变更，尚未准入的旧请求会收到 503，客户端可以重试。已准入请求返回时，旧单位或旧周期的用量不会写入不兼容的新预算，历史使用记录仍按原归属计量。变更单位或周期前应先停止新流量，排空在途请求并完成写回。
+
 使用上节的代理二进制和独立空库运行 `AGENTGATEWAY_BIN="$PWD/target/debug/agentgateway" go test -count=1 -v ./controller/pkg/enterprise -run '^TestIdentitySnapshotProxy$'`。测试使用固定的 Operator 虚拟密钥名、两代密钥和两个计费主体，不把凭据写入审计字段。报表使用请求当时的账本主体，不按当前目录重新分摊。不要将密钥、Authorization 或令牌原文配置为自定义日志字段或维度。
 
 ## 校验可选的 Identity Service 资源

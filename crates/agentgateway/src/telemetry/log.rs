@@ -3363,6 +3363,57 @@ mod tests {
 	}
 
 	#[test]
+	fn inflight_local_budget_cannot_replace_reloaded_scope() {
+		use crate::http::budget::{AttributeBudgets, BudgetPolicy, BudgetRegistration};
+		let policy = BudgetPolicy::default();
+		let req = crate::http::Request::default();
+		let resource = |unit: &str| {
+			serde_json::json!({
+				"name":"staff","subject":{"user":"alice"},"limit":{"unit":unit,"amount":500},"onBudgetExceeded":"Block"
+			})
+		};
+		let start = |unit: &str, user: &str| {
+			let mut log = test_request_log();
+			let raw = crate::RawStandardAttributes {
+				user: Some(format!("'{user}'")),
+				..Default::default()
+			};
+			let mut fields = crate::config::standard_attributes(Some(&raw)).unwrap();
+			let entry = serde_json::from_value(resource(unit)).unwrap();
+			fields.budgets = Arc::new(AttributeBudgets::compile(&[entry], &fields, true, None).unwrap());
+			let mut reg = BudgetRegistration::default();
+			reg.attributes = fields.budgets.clone();
+			policy.apply_registration(reg).unwrap();
+			log.cel.standard_attributes = Arc::new(fields);
+			log
+		};
+		let admit =
+			|log: &mut RequestLog| policy.apply_attributes(None, &req, "mini", "openai", Some(log));
+		let mut admitted = start("Tokens", "alice");
+		let mut waiting = start("Tokens", "alice");
+		let mut bob = start("Tokens", "bob");
+		admit(&mut admitted).unwrap();
+		assert_eq!(admitted.budget_settlements.len(), 1);
+		admit(&mut bob).unwrap();
+		assert!(bob.budget_settlements.is_empty());
+		let mut active = start("USD", "alice");
+		admit(&mut active).unwrap();
+		let mut usage = crate::cel::LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(110);
+		usage.provider_input_tokens = Some(110);
+		usage.cost = Some(Default::default());
+		usage.cost.as_mut().unwrap().input = rust_decimal::Decimal::ONE;
+		active.budget_settlements.pop().unwrap().settle(&usage);
+		assert!(matches!(
+			admit(&mut waiting),
+			Err(crate::proxy::ProxyError::MeteringUnavailable)
+		));
+		admitted.budget_settlements.pop().unwrap().settle(&usage);
+		let status = policy.attribute_status(&resource("USD"), None).unwrap();
+		assert_eq!(status.usage.used, "1");
+	}
+
+	#[test]
 	fn attribute_budget_retries_count_one_miss_and_never_charge_a_denial() {
 		use crate::http::budget::{AttributeBudgets, BudgetPolicy, LocalNoMatchingBudget};
 		let policy = BudgetPolicy::default();
@@ -3385,8 +3436,6 @@ mod tests {
 				.unwrap()
 				.budgets = reg.attributes.clone();
 			policy.apply_registration(reg).unwrap();
-			// Simulate a reload after this request started but before its body arrived.
-			policy.apply_registration(Default::default()).unwrap();
 			for _ in 0..2 {
 				let outcome = policy.apply_attributes(None, &req, "mini", "openai", Some(&mut log));
 				if name == "ALLOW" {

@@ -13,7 +13,7 @@ pub(crate) struct ResetScope {
 
 impl BudgetPolicy {
 	pub(crate) fn active_attributes(&self) -> Arc<AttributeBudgets> {
-		self.attributes.load_full()
+		self.attributes.read().unwrap().clone()
 	}
 
 	/// The UI authorizes the target against a freshly loaded resource and its active scopes.
@@ -26,7 +26,7 @@ impl BudgetPolicy {
 		let pool = self.database.get().context("budget database unavailable")?;
 		let id = attribute_id(&serde_json::to_string(&(&target.name, &target.subject))?);
 		let _guard = self.flush_lock.lock().await;
-		if self.xds_postgres || !Arc::ptr_eq(active, &self.attributes.load()) {
+		if self.xds_postgres || !Arc::ptr_eq(active, &self.attributes.read().unwrap()) {
 			return Ok(false);
 		}
 		let now = Utc::now();
