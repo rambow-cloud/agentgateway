@@ -24,7 +24,7 @@ func checkMCPRoles(t *testing.T, auth *api.Policy, allow, revoked *api.TrafficRo
 	impl := &mcp.Implementation{Name: "role-test", Version: "1"}
 	server := mcp.NewServer(impl, nil)
 	var calls atomic.Int32
-	for _, name := range []string{"echo", "hidden"} {
+	for _, name := range []string{"echo", "hidden", "other"} {
 		mcp.AddTool(server, &mcp.Tool{Name: name}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			calls.Add(1)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
@@ -34,7 +34,7 @@ func checkMCPRoles(t *testing.T, auth *api.Policy, allow, revoked *api.TrafficRo
 	defer upstream.Close()
 	rule := func(grants *api.TrafficRoleBindings) *api.Resource {
 		r := &api.Resource{}
-		check(t, protojson.Unmarshal([]byte(`{"policy":{"key":"mcp-roles","target":{"backend":{"kind":"EnterpriseAgentgatewayBackend","namespace":"red","name":"tools"}},"backend":{"mcpAuthorization":{"allow":["true"],"require":["ent.has_role('ai-user')"],"deny":["mcp.tool.name == 'hidden'"]}}}}`), r))
+		check(t, protojson.Unmarshal([]byte(`{"policy":{"key":"mcp-roles","target":{"backend":{"kind":"EnterpriseAgentgatewayBackend","namespace":"red","name":"tools"}},"backend":{"mcpAuthorization":{"allow":["mcp.tool.name in ['echo','hidden']"],"require":["ent.has_role('ai-user')"],"deny":["mcp.tool.name == 'hidden'"]}}}}`), r))
 		r.GetPolicy().GetBackend().GetMcpAuthorization().RoleBindings = grants
 		return r
 	}
@@ -69,6 +69,8 @@ func checkMCPRoles(t *testing.T, auth *api.Policy, allow, revoked *api.TrafficRo
 		require.Equal(t, "echo", tools[0].Name)
 		call("echo", true)
 		call("hidden", false)
+		call("other", false)
+		require.Equal(t, int32(1), calls.Load())
 		p.update("mcp-roles", rule(revoked))
 		require.Empty(t, list())
 		call("echo", false)
