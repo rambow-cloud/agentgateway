@@ -171,8 +171,18 @@ func TestWatchRecovery(t *testing.T) {
 	policy := samplePolicy(t, "admins")
 	policy.SetNamespace("blue")
 	policy.SetGeneration(1)
-	policy.Object["status"] = fields{"observedGeneration": int64(1), "conditions": []any{fields{"type": "Accepted", "status": "True", "observedGeneration": int64(1)}}}
-	_, err := client.Resource(managementPolicies).Namespace("blue").Create(ctx, policy, metav1.CreateOptions{})
+	store := client.Resource(managementPolicies).Namespace("blue")
+	waitForGeneration := func(generation int64) {
+		eventually(t, func() bool {
+			current, err := store.Get(ctx, policy.GetName(), metav1.GetOptions{})
+			check(t, err)
+			status, err := statusOf(current)
+			check(t, err)
+			return status.ObservedGeneration == generation && len(status.Conditions) == 1 && status.Conditions[0].Status == metav1.ConditionTrue && status.Conditions[0].ObservedGeneration == generation
+		})
+	}
+	policy.SetResourceVersion("1")
+	_, err := store.Create(ctx, policy, metav1.CreateOptions{})
 	check(t, err)
 	second.Add(policy.DeepCopy())
 	second.Add(policy.DeepCopy())
@@ -185,8 +195,14 @@ func TestWatchRecovery(t *testing.T) {
 			t.Fatal("unexpected grants", gs)
 		}
 	}
+	waitForGeneration(1)
 	checkAccess(1)
 	api.Identity = &Identity{fine: true, namespaces: []string{"red"}}
+	policy.SetGeneration(2)
+	policy.SetResourceVersion("2")
+	_, err = store.Update(ctx, policy, metav1.UpdateOptions{})
+	check(t, err)
 	second.Modify(policy.DeepCopy())
+	waitForGeneration(2)
 	checkAccess(0)
 }
