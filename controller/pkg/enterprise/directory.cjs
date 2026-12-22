@@ -1,0 +1,114 @@
+const {
+	chromium,
+	expect,
+} = require("../../../ui/node_modules/@playwright/test");
+const path = require("node:path");
+
+async function run() {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage({
+			viewport: { width: 1440, height: 900 },
+		});
+		page.setDefaultTimeout(7000);
+		const errors = [];
+		page.on("pageerror", () => errors.push("page error"));
+		await page.addInitScript(() => localStorage.setItem("theme", "dark"));
+		const [standalone, kubernetes] = process.argv.slice(2);
+		const open = async (origin) => {
+			await page.goto(origin + "/ui/access/directory");
+			await expect(
+				page.getByRole("button", { name: "Add organization" }),
+			).toBeVisible();
+		};
+		const snap = async (name) => {
+			if (!process.env.AGW_SCREENSHOTS) return;
+			await page.mouse.move(0, 0);
+			await page.evaluate(() => document.fonts.ready);
+			await page.screenshot({
+				path: path.join(process.env.AGW_SCREENSHOTS, name + ".png"),
+				animations: "disabled",
+				fullPage: true,
+			});
+		};
+		const button = (name) => page.getByRole("button", { name, exact: true });
+		const row = (name) => page.getByRole("row").filter({ hasText: name });
+		const dialog = page.getByRole("dialog");
+		async function save(id, name) {
+			if (id) await dialog.getByLabel("ID", { exact: true }).fill(id);
+			await dialog.getByLabel("Name", { exact: true }).fill(name);
+			const write = page.waitForResponse(
+				(r) =>
+					r.url().includes("/api/config/access?") &&
+					r.request().method() === "PUT",
+			);
+			await dialog.getByRole("button", { name: "Save", exact: true }).click();
+			const response = await write;
+			expect(response.status()).toBe(200);
+			await expect(dialog).toHaveCount(0);
+		}
+		await open(standalone);
+		await button("Add organization").click();
+		await save("engineering", "Engineering");
+		await expect(row("Engineering")).toBeVisible();
+		await open(kubernetes);
+		await row("Engineering")
+			.getByRole("button", { name: "Add workspace" })
+			.click();
+		await save("design", "Design");
+		const tab = page.getByRole("tab", { name: "Workspaces", exact: true });
+		await tab.click();
+		await expect(row("Design")).toBeVisible();
+		await open(standalone);
+		await tab.click();
+		await row("Design")
+			.getByRole("button", { name: "Edit", exact: true })
+			.click();
+		await save(null, "Product Design");
+		const generation = await page.evaluate(
+			async () => (await (await fetch("/api/config/access")).json()).generation,
+		);
+		for (const [label, origin] of [
+			["kubernetes", kubernetes],
+			["standalone", standalone],
+		]) {
+			await open(origin);
+			await expect(row("Engineering")).toBeVisible();
+			await expect(page.getByText("Access unavailable")).toHaveCount(0);
+			await snap(label + "-organizations");
+			await tab.click();
+			await expect(row("Product Design")).toBeVisible();
+			await snap(label + "-workspaces");
+			const status = await page.evaluate(
+				async (revision) =>
+					(
+						await fetch("/api/config/access?waitForReload=true", {
+							method: "PUT",
+							headers: {
+								"X-Requested-With": "agentgateway",
+								"Content-Type": "application/json",
+								"If-Match": String(revision - 1),
+								"X-Agentgateway-Expected-Subject": encodeURIComponent(
+									JSON.stringify("alice"),
+								),
+							},
+							body: JSON.stringify({
+								action: "removeWorkspace",
+								organization: "engineering",
+								id: "design",
+							}),
+						})
+					).status,
+				generation,
+			);
+			expect(status).toBe(412);
+		}
+		expect(errors).toEqual([]);
+	} finally {
+		await browser.close();
+	}
+}
+run().catch((e) => {
+	console.error(e.message.slice(0, 550));
+	process.exitCode = 1;
+});

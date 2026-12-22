@@ -63,7 +63,7 @@ func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			token = session.connectorToken
+			token = session.forwardToken
 		}
 	case 1:
 		// EnterpriseIdentityConfig.trust can accept agent tokens that must

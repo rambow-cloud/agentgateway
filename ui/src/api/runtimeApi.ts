@@ -33,6 +33,7 @@ export interface RuntimeInfo {
 		metering?: boolean;
 		auditArchive?: boolean;
 		fleet?: { name: string; gateway: string };
+		directorySubject?: string;
 		access?: {
 			subject: string | null;
 			platformAdmin: boolean;

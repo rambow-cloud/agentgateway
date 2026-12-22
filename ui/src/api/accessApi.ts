@@ -111,6 +111,7 @@ export function changeDirectory(change: Change, generation: number, subject: str
 		method: 'PUT',
 		headers: {
 			'If-Match': String(generation),
+			'X-Requested-With': 'agentgateway',
 			'X-Agentgateway-Expected-Subject': encodeURIComponent(JSON.stringify(subject))
 		},
 		body: JSON.stringify(change)

@@ -33,7 +33,6 @@ import {
 	type Workspace
 } from '@/api/accessApi';
 import { ApiError } from '@/api/base';
-import type { RuntimeInfo } from '@/api/runtimeApi';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
@@ -95,30 +94,32 @@ function groupTree(groups: Group[]) {
 
 export function AccessPage() {
 	const ui = useRuntimeInfo().data?.ui;
+	const expected =
+		ui?.access ?? (ui?.directorySubject ? { subject: ui.directorySubject } : undefined);
 	return (
 		<div className="page-stack">
-			{ui?.access ? (
+			{expected ? (
 				<DirectoryPage
-					key={JSON.stringify(ui.access)}
-					access={ui.access}
-					readOnly={!!ui.configReadOnly}
+					key={JSON.stringify(expected)}
+					expected={expected}
+					readOnly={!!ui?.configReadOnly}
 				/>
 			) : (
 				<PageHeader title="Organizations & access" />
 			)}
-			{!ui?.access && !ui?.governance && (
+			{!expected && !ui?.governance && (
 				<Alert type="info" message="Enable config.rbac with hybrid storage to manage access." />
 			)}
-			<GovernancePanel kind="access" />
+			{(!expected || ui?.governance?.permissions.access) && <GovernancePanel kind="access" />}
 		</div>
 	);
 }
 
 function DirectoryPage({
-	access,
+	expected,
 	readOnly
 }: {
-	access: NonNullable<RuntimeInfo['ui']['access']>;
+	expected: { subject: string | null; platformAdmin?: boolean };
 	readOnly: boolean;
 }) {
 	const client = useQueryClient();
@@ -131,12 +132,13 @@ function DirectoryPage({
 	const [search, setSearch] = useState('');
 	const [tab, setTab] = useState('organizations');
 	const query = useQuery({
-		queryKey: ['accessDirectory', access],
+		queryKey: ['accessDirectory', expected],
 		queryFn: async () => {
 			const directory = await getDirectory();
 			if (
-				directory.principal.subject !== access.subject ||
-				directory.principal.platformAdmin !== access.platformAdmin
+				directory.principal.subject !== expected.subject ||
+				(expected.platformAdmin !== undefined &&
+					directory.principal.platformAdmin !== expected.platformAdmin)
 			) {
 				void client.invalidateQueries({ queryKey: ['runtime'] });
 				throw new Error('The signed-in account changed. Refreshing access…');
@@ -158,6 +160,7 @@ function DirectoryPage({
 			/>
 		);
 	if (!data) return <Table loading columns={[]} />;
+	const access = data.principal;
 	const activeKey = data.keys.find(k => k.id === activity && k.activity);
 	const p = data.permissions;
 	const managedOrgs = new Set(p.manageWorkspaces);

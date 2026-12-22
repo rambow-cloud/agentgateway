@@ -172,6 +172,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user, allowed = session.user, a.managementAccess(ctx, session.subject)
+		raw = session.forwardToken
 		a.browserSession = true
 	}
 	if allowed == nil {
@@ -192,6 +193,10 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if name, found := strings.CutPrefix(r.URL.Path, "/api/config/resources/llm.budget/"); found {
 		a.writeBudget(ctx, w, r, name)
+		return
+	}
+	if a.Identity != nil && a.Identity.directory != nil && (r.URL.Path == "/api/config/access" || strings.HasPrefix(r.URL.Path, "/api/config/access/")) {
+		a.Identity.directory.serve(ctx, w, r, raw, a.caller.actor.sub)
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/api/config/access/directory" {
