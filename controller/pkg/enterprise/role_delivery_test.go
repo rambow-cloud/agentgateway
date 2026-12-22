@@ -1,6 +1,8 @@
 package enterprise
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,6 +41,22 @@ func TestTrafficRoleDelivery(t *testing.T) {
 	refs := plugins.BuildReferenceIndex(nil, nil, plugins.DefaultReferenceTypes(c))
 	plugin := plugins.NewTrafficRolePlugin(c)
 	_, col := plugin.ContributesPolicies[enterprisePolicies.GroupVersion().WithKind("EnterpriseAgentgatewayPolicy").GroupKind()].Build(plugins.PolicyPluginInput{References: refs})
+	model := contractSample(t, "model")
+	model.Object["spec"].(fields)["policies"] = fields{"authorization": fields{
+		"action": "Require", "roles": fields{"anyOf": []any{"ai-user"}},
+		"policy": fields{"matchExpressions": []any{"request.method == 'POST'"}}}}
+	model, err = admin.Resource(enterpriseModels).Namespace(systemNS).Create(ctx, model, metav1.CreateOptions{FieldValidation: "Strict"})
+	check(t, err)
+	projected, _, ok := plugins.ProjectModel(model)
+	require.True(t, ok)
+	modelRules := krt.NewCollection(krt.NewStaticCollection(nil, []*object{model}), func(h krt.HandlerContext, _ *object) *plugins.AgwPolicy {
+		rbac, err := c.ModelAuthorization(h, projected)
+		if err != nil {
+			t.Errorf("model authorization: %v", err)
+			return nil
+		}
+		return &plugins.AgwPolicy{Policy: &api.Policy{Key: "model", Kind: &api.Policy_Traffic{Traffic: &api.TrafficPolicySpec{Kind: &api.TrafficPolicySpec_Authorization{Authorization: rbac}}}}}
+	}, c.KrtOpts.ToOptions("test/model-roles")...)
 	go client.RunAndWait(ctx.Done())
 	maps := admin.Resource(configMaps).Namespace(systemNS)
 	cm, err := maps.Create(ctx, &object{Object: fields{"apiVersion": "v1", "kind": "ConfigMap", "metadata": fields{"name": dimensions.Name}, "data": fields{dimensions.Key: "hierarchy: [{id: group, expression: apiKey.group}]"}}}, metav1.CreateOptions{})
@@ -46,10 +64,20 @@ func TestTrafficRoleDelivery(t *testing.T) {
 	bindings := admin.Resource(trafficBindings)
 	binding, err := bindings.Create(ctx, contractSample(t, "role"), metav1.CreateOptions{})
 	check(t, err)
-	wait := func(subjects int) *api.Policy {
+	wait := func(subjects int) (*api.Policy, *api.TrafficPolicySpec_RBAC) {
+		var modelRule *api.TrafficPolicySpec_RBAC
 		t.Helper()
 		var policy *api.Policy
 		eventually(t, func() bool {
+			rules := modelRules.List()
+			if len(rules) != 1 {
+				return false
+			}
+			modelRule = rules[0].Policy.GetTraffic().GetAuthorization()
+			require.Equal(t, []string{"ent.has_role(\"ai-user\") && (request.method == 'POST'\n)"}, modelRule.Require)
+			if got := modelRule.GetRoleBindings().GetBindings(); (subjects == 0 && len(got) != 0) || (subjects > 0 && (len(got) != 1 || len(got[0].Subjects) != subjects)) {
+				return false
+			}
 			entries := col.List()
 			if len(entries) != 2 {
 				return false
@@ -79,9 +107,9 @@ func TestTrafficRoleDelivery(t *testing.T) {
 			return true
 		})
 		require.NotNil(t, policy)
-		return policy
+		return policy, modelRule
 	}
-	before := wait(1)
+	before, allow := wait(1)
 	cm.Object["data"] = fields{dimensions.Key: "hierarchy: [{id: group, expression: apiKey.group}, {id: user, expression: apiKey.user}]"}
 	_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
 	check(t, err)
@@ -95,8 +123,25 @@ func TestTrafficRoleDelivery(t *testing.T) {
 	check(t, err)
 	wait(2)
 	check(t, bindings.Delete(ctx, binding.GetName(), metav1.DeleteOptions{}))
-	after := wait(0)
+	after, revoked := wait(0)
 	auth := &api.Policy{}
 	check(t, protojson.Unmarshal([]byte(`{"key":"auth","name":{"kind":"AgentgatewayPolicy","namespace":"red","name":"auth"},"traffic":{"apiKeyAuth":{"mode":"STRICT","apiKeys":[{"key":"test-virtual-key","metadata":{"group":"platform"}}]}}}`), auth))
+	for _, tc := range []struct {
+		rule *api.TrafficPolicySpec_RBAC
+		code int
+	}{{allow, 200}, {revoked, 403}} {
+		raw, err := protojson.Marshal(tc.rule)
+		check(t, err)
+		runProxy(t, []*api.Policy{auth}, nil, false, func(p proxyProbe) {
+			require.Equal(t, tc.code, p.post("test-virtual-key"))
+			if tc.code == 403 {
+				require.Zero(t, p.calls.Load())
+			}
+		}, func(resources map[string]string) {
+			resources["route"] = strings.Replace(resources["route"], "red/model", "red/router", 1)
+			resources["router"] = `{"backend":{"key":"red/router","name":{"name":"router","namespace":"red"},"modelRouter":{"routerKey":"red/router"}}}`
+			resources["model"] = fmt.Sprintf(`{"modelRoute":{"key":"red/mini","listenerKey":"red/ingress.http","routerKey":"red/router","match":{"model":"gpt-4o-mini"},"authorization":%s,"concreteModel":{"modelVisibility":"PUBLIC","backend":{"backend":"red/model"}}}}`, raw)
+		})
+	}
 	exerciseProxy(t, []*api.Policy{auth, before}, []*api.Policy{auth, after}, false)
 }

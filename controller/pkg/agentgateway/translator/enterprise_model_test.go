@@ -138,7 +138,26 @@ func TestEnterpriseModelRejectionAndRecovery(t *testing.T) {
 	} {
 		auth := map[string]any{"action": "Deny", "policy": map[string]any{"matchExpressions": []any{expr}}}
 		require.NoError(t, unstructured.SetNestedMap(raw.Object, auth, "spec", "policies", "authorization"))
-		_, _, ok := plugins.ProjectModel(raw)
-		require.Equal(t, valid, ok, expr)
+		model, _, ok := plugins.ProjectModel(raw)
+		require.True(t, ok)
+		source := plugins.ModelSource{GVK: gvk, Models: krt.NewStaticCollection(nil, []*agentgateway.AgentgatewayModel{model})}
+		ctx := RouteContextInputs{
+			Collections: &plugins.AgwCollections{ModelSources: map[schema.GroupKind]plugins.ModelSource{gvk.GroupKind(): source}},
+		}.WithCtx(krt.TestingDummyContext{})
+		parent := RouteParentReference{ParentGateway: gateway, ListenerKey: "prod/gateway.http"}
+		direct, err := convertAgentgatewayModel(ctx, model, parent)
+		require.Equal(t, valid, err == nil, "%s: %v", expr, err)
+		target := agentgateway.FailoverModelTarget{}
+		target.ModelRef.Name = "chat"
+		virtual := &agentgateway.AgentgatewayModel{Name: "adaptive", Namespace: "prod"}
+		virtual.SetGroupVersionKind(gvk)
+		virtual.Spec.VirtualModel = &agentgateway.VirtualModel{Failover: &agentgateway.FailoverModelRouting{Targets: []agentgateway.FailoverModelTarget{target}}}
+		backend, err := modelFailoverBackend(ctx, virtual, parent)
+		require.Equal(t, valid, err == nil, "%s: %v", expr, err)
+		if !valid {
+			require.Empty(t, direct)
+			require.Nil(t, backend)
+			require.ErrorContains(t, err, "requires traffic roles")
+		}
 	}
 }

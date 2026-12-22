@@ -480,7 +480,7 @@ kubectl get enterpriseagentgatewayrolebindings.enterpriseagentgateway.solo.io
 kubectl get enterpriseagentgatewaypolicies.enterpriseagentgateway.solo.io -A
 ```
 
-控制面复用现有目标解析与策略下发路径。仅处理 traffic.authorization、backend.authorization 和 backend.mcp.authorization。支持现有控制面可解析的 Gateway、Route 和后端目标。独立的 EnterpriseAgentgatewayBackend 目标解析、原生认证策略和 AuthorizationValid 回写仍需单独验证。静态 roles.anyOf 和 ent.has_role 的字符串常量只下发引用的角色。ent.has_role 使用运行时计算的参数时，代理会收到全部有效的角色映射。绑定中的主体信息仅应提供给受信任的代理。
+控制面复用现有目标解析与策略下发路径。支持 traffic.authorization、backend.authorization、backend.mcp.authorization 和[企业模型的 spec.policies.authorization](contracts/README.md#自动选模)。支持现有控制面可解析的 Gateway、Route 和后端目标。独立的 EnterpriseAgentgatewayBackend 目标解析、原生认证策略和 AuthorizationValid 回写仍需单独验证。静态 roles.anyOf 和 ent.has_role 的字符串常量只下发引用的角色。ent.has_role 使用运行时计算的参数时，代理会收到全部有效的角色映射。绑定中的主体信息仅应提供给受信任的代理。
 
 在隔离测试环境中，先对受保护路由验证未认证、已认证但角色不匹配、已认证且角色匹配三种请求。删除测试绑定后，确认相同凭据无法继续访问，再允许业务流量。不要通过关闭插件来撤权，关闭插件会移除对应的授权策略。
 

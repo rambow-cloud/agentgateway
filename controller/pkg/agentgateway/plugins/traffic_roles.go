@@ -43,6 +43,28 @@ func NewTrafficRolePlugin(c *AgwCollections) AgwPlugin {
 		return roles
 	})
 	config := krt.WrapClient(kclient.NewFiltered[*core.ConfigMap](c.Client, kclient.Filter{Namespace: c.SystemNamespace, FieldSelector: fields.OneTermEqualSelector("metadata.name", dimensions.Name).String()}), c.KrtOpts.ToOptions("informer/TrafficRoleDimensions")...)
+	c.trafficRoles = func(ctx krt.HandlerContext, requested roleReferences) *api.TrafficRoleBindings {
+		var snapshot *api.TrafficRoleBindings
+		if requested.dynamic || len(requested.names) > 0 {
+			cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
+			var matching []*nativeObject
+			if requested.dynamic {
+				matching = krt.Fetch(ctx, bindings)
+			} else {
+				seen := sets.New[string]()
+				for role := range requested.names {
+					for _, binding := range byRole.Fetch(ctx, role) {
+						if !seen.Has(binding.GetName()) {
+							seen.Insert(binding.GetName())
+							matching = append(matching, binding)
+						}
+					}
+				}
+			}
+			snapshot = trafficSnapshot(cm, matching, requested)
+		}
+		return snapshot
+	}
 	build := func(input PolicyPluginInput) (krt.StatusCollection[controllers.Object, any], krt.Collection[AgwPolicy]) {
 		return nil, krt.NewManyCollection(policies, func(ctx krt.HandlerContext, raw *nativeObject) []AgwPolicy {
 			policy, requested := rolePolicy(raw)
@@ -53,25 +75,7 @@ func NewTrafficRolePlugin(c *AgwCollections) AgwPlugin {
 			if len(out) == 0 {
 				return nil
 			}
-			var snapshot *api.TrafficRoleBindings
-			if requested.dynamic || len(requested.names) > 0 {
-				cm := ptr.Flatten(krt.FetchOne(ctx, config, krt.FilterKey(c.SystemNamespace+"/"+dimensions.Name)))
-				var matching []*nativeObject
-				if requested.dynamic {
-					matching = krt.Fetch(ctx, bindings)
-				} else {
-					seen := sets.New[string]()
-					for role := range requested.names {
-						for _, binding := range byRole.Fetch(ctx, role) {
-							if !seen.Has(binding.GetName()) {
-								seen.Insert(binding.GetName())
-								matching = append(matching, binding)
-							}
-						}
-					}
-				}
-				snapshot = trafficSnapshot(cm, matching, requested)
-			}
+			snapshot := c.trafficRoles(ctx, requested)
 			for _, item := range out {
 				p := item.Policy
 				// Route attachments can share the same policy pointer.
@@ -95,6 +99,8 @@ func NewTrafficRolePlugin(c *AgwCollections) AgwPlugin {
 	}
 	return AgwPlugin{ContributesPolicies: map[schema.GroupKind]PolicyPlugin{nativeGV.WithKind(nativePolicyKind).GroupKind(): {Build: build}}}
 }
+
+type roleLookup func(krt.HandlerContext, roleReferences) *api.TrafficRoleBindings
 
 type roleReferences struct {
 	names   sets.Set[string]
@@ -127,6 +133,43 @@ func (refs *roleReferences) inspect(expr ast.Expr) {
 	}
 }
 
+// Combine roles with each CEL expression before translating the common policy.
+func (requested *roleReferences) project(auth map[string]any) {
+	roles, _, _ := unstructured.NestedStringSlice(auth, "roles", "anyOf")
+	exprs, _, _ := unstructured.NestedStringSlice(auth, "policy", "matchExpressions")
+	invalid := false
+	for _, expr := range exprs {
+		// Check the original before wrapping. A stray closing parenthesis
+		// must not turn into an alternative to the generated role check.
+		parsed, issues := celEnv.Parse(expr)
+		if issues.Err() != nil {
+			invalid = true
+			continue
+		}
+		ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(requested.inspect))
+	}
+	if len(roles) > 0 {
+		requested.names.Insert(roles...)
+		for i, name := range roles {
+			roles[i] = strconv.Quote(name)
+		}
+		check := "ent.has_role(" + strings.Join(roles, ",") + ")"
+		if len(exprs) == 0 {
+			exprs = []string{check}
+		} else {
+			for i, expr := range exprs {
+				exprs[i] = check + " && (" + expr + "\n)"
+			}
+		}
+	}
+	if invalid || len(exprs) == 0 {
+		auth["action"] = "Deny"
+		exprs = []string{"true"}
+	}
+	delete(auth, "roles")
+	_ = unstructured.SetNestedStringSlice(auth, exprs, "policy", "matchExpressions")
+}
+
 // Project only authorization fields. Other policy sections have independent
 // translators and must not be interpreted as OSS fields by coincidence.
 func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, roleReferences) {
@@ -148,39 +191,7 @@ func rolePolicy(raw *nativeObject) (*agw.AgentgatewayPolicy, roleReferences) {
 			continue
 		}
 		found = true
-		roles, _, _ := unstructured.NestedStringSlice(auth, "roles", "anyOf")
-		exprs, _, _ := unstructured.NestedStringSlice(auth, "policy", "matchExpressions")
-		invalid := false
-		for _, expr := range exprs {
-			// Check the original before wrapping. A stray closing parenthesis
-			// must not turn into an alternative to the generated role check.
-			parsed, issues := celEnv.Parse(expr)
-			if issues.Err() != nil {
-				invalid = true
-				continue
-			}
-			ast.PreOrderVisit(parsed.NativeRep().Expr(), ast.NewExprVisitor(requested.inspect))
-		}
-		if len(roles) > 0 {
-			requested.names.Insert(roles...)
-			for i, name := range roles {
-				roles[i] = strconv.Quote(name)
-			}
-			check := "ent.has_role(" + strings.Join(roles, ",") + ")"
-			if len(exprs) == 0 {
-				exprs = []string{check}
-			} else {
-				for i, expr := range exprs {
-					exprs[i] = check + " && (" + expr + "\n)"
-				}
-			}
-		}
-		if invalid || len(exprs) == 0 {
-			auth["action"] = "Deny"
-			exprs = []string{"true"}
-		}
-		delete(auth, "roles")
-		_ = unstructured.SetNestedStringSlice(auth, exprs, "policy", "matchExpressions")
+		requested.project(auth)
 		_ = unstructured.SetNestedMap(projected, auth, path...)
 	}
 	if !found {
