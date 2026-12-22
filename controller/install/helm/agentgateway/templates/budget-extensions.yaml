@@ -1,0 +1,12 @@
+{{- if include "agentgateway.classBudgets" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agentgateway.fullname" . }}-budget-extensions
+  namespace: {{ .Release.Namespace }}
+data:
+  limiter.yaml: |
+    {{- include "agentgateway.limiterWorkloads" . | nindent 4 }}
+  cache.yaml: |
+    {{- include "agentgateway.cacheWorkloads" . | nindent 4 }}
+{{- end }}
