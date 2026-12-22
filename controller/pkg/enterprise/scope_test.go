@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
@@ -127,6 +129,18 @@ func TestWatchRecovery(t *testing.T) {
 	id := &Identity{fine: true, namespaces: []string{"red", "blue"}}
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{managementPolicies: "EnterpriseAgentgatewayRBACPolicyList"})
 	var recovered atomic.Bool
+	first := watch.NewRaceFreeFake()
+	second := watch.NewRaceFreeFake()
+	var attempts atomic.Int32
+	client.PrependWatchReactor("*", func(action clienttesting.Action) (bool, watch.Interface, error) {
+		if action.GetNamespace() != "blue" {
+			return false, nil, nil
+		}
+		if attempts.Add(1) == 1 {
+			return true, first, nil
+		}
+		return true, second, nil
+	})
 	client.PrependReactor("list", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		if !recovered.Load() && action.GetNamespace() == "red" {
 			return true, nil, errors.New("offline")
@@ -149,4 +163,30 @@ func TestWatchRecovery(t *testing.T) {
 	eventually(t, func() bool { return watched("blue") })
 	recovered.Store(true)
 	eventually(t, func() bool { return watched("red") })
+	first.Stop()
+	eventually(t, func() bool { return attempts.Load() >= 2 })
+
+	// Events enqueue status reconciliation only. Replays cannot restore a removed
+	// namespace, duplicate a grant or bypass a fresh read of its status.
+	policy := samplePolicy(t, "admins")
+	policy.SetNamespace("blue")
+	policy.SetGeneration(1)
+	policy.Object["status"] = fields{"observedGeneration": int64(1), "conditions": []any{fields{"type": "Accepted", "status": "True", "observedGeneration": int64(1)}}}
+	_, err := client.Resource(managementPolicies).Namespace("blue").Create(ctx, policy, metav1.CreateOptions{})
+	check(t, err)
+	second.Add(policy.DeepCopy())
+	second.Add(policy.DeepCopy())
+	api := API{Identity: id, Operator: op}
+	caller := subject{user: "alice", groups: []string{"platform-admins"}}
+	checkAccess := func(want int) {
+		gs, err := api.grantsFor(ctx, caller)
+		check(t, err)
+		if len(gs) != want {
+			t.Fatal("unexpected grants", gs)
+		}
+	}
+	checkAccess(1)
+	api.Identity = &Identity{fine: true, namespaces: []string{"red"}}
+	second.Modify(policy.DeepCopy())
+	checkAccess(0)
 }
