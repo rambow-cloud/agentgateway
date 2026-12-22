@@ -1987,11 +1987,26 @@ async fn budget_status(
 	Extension(auth): Extension<AuthorizationContext>,
 	State(app): State<App>,
 	Query(query): Query<BudgetStatusQuery>,
+	admin: Option<Extension<AdminListener>>,
+	stores: Option<Extension<crate::store::Stores>>,
 ) -> Result<Json<crate::http::budget::BudgetStatusResponse>, ErrorResponse> {
 	let mut status = app
 		.state
 		.budget_policy
 		.status(query.api_key_name.as_deref())?;
+	// Only the private admin listener may inspect native budgets. Configured
+	// public UI listeners and per-key queries keep their existing scope.
+	if admin.is_some()
+		&& auth.permissions.is_none()
+		&& query.api_key_name.is_none()
+		&& let Some(Extension(stores)) = stores
+	{
+		let policies = stores.binds.read().budget_policies();
+		app
+			.state
+			.budget_policy
+			.append_native_status(&mut status, &policies);
+	}
 	if let Some(p) = &auth.permissions {
 		// Legacy per-key counters have no verified budget subject. Never infer
 		// ownership from the API key's display name.
