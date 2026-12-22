@@ -1,4 +1,5 @@
 import Editor from '@monaco-editor/react';
+import { useLayoutEffect, useRef } from 'react';
 
 import { celEditorOptions, celLanguage, configureCelMonaco } from '@/celMonaco';
 import { EditorLoading } from '@/components/EditorLoading';
@@ -17,6 +18,10 @@ export type MiniMonacoProps = {
 export function MiniMonaco(props: MiniMonacoProps) {
 	const monacoLanguage = props.language === 'cel' ? celLanguage : props.language;
 	const { theme } = useTheme();
+	const submit = useRef(props.onSubmit);
+	useLayoutEffect(() => {
+		submit.current = props.onSubmit;
+	}, [props.onSubmit]);
 	return (
 		<Editor
 			beforeMount={
@@ -34,7 +39,7 @@ export function MiniMonaco(props: MiniMonacoProps) {
 			onMount={(editor, monaco) => {
 				editor.layout();
 				if (props.onSubmit) {
-					editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => props.onSubmit?.());
+					editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => submit.current?.());
 				}
 			}}
 			options={{

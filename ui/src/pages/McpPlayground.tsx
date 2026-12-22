@@ -597,12 +597,12 @@ function ToolArgumentsForm(props: {
 						<FieldGroup label={label} key={name}>
 							<EnumSelector
 								ariaLabel={name}
-								value={value === undefined ? String(property.enum[0] ?? '') : String(value)}
+								value={JSON.stringify(value === undefined ? property.enum[0] : value)}
 								options={property.enum.map(option => ({
-									value: String(option),
+									value: JSON.stringify(option),
 									label: String(option)
 								}))}
-								onChange={next => props.onChange({ ...props.values, [name]: next })}
+								onChange={next => props.onChange({ ...props.values, [name]: JSON.parse(next) })}
 							/>
 							{property.description ? <small>{property.description}</small> : null}
 						</FieldGroup>
@@ -648,11 +648,11 @@ function ToolArgumentsForm(props: {
 						<FieldGroup label={label} hint={property.description} key={name}>
 							<MiniMonacoEditor
 								language="json"
-								value={value === undefined ? '' : JSON.stringify(value, null, 2)}
+								value={typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
 								onChange={next =>
 									props.onChange({
 										...props.values,
-										[name]: parseJsonDraft(next)
+										[name]: next
 									})
 								}
 								onSubmit={props.onSubmit}
@@ -706,7 +706,7 @@ function defaultArgumentsFromSchema(schema: unknown) {
 			continue;
 		}
 		if (property.enum?.length) {
-			values[name] = String(property.enum[0]);
+			values[name] = property.enum[0];
 			continue;
 		}
 		const type = schemaType(property);
@@ -724,16 +724,17 @@ function argumentsFromForm(schema: unknown, values: Record<string, unknown>) {
 	for (const [name, property] of Object.entries(schema.properties ?? {})) {
 		const value = values[name];
 		const type = schemaType(property);
-		if (value === '' || value === undefined) continue;
-		if (
-			(type === 'number' || type === 'integer') &&
-			typeof value === 'number' &&
-			Number.isFinite(value)
-		) {
+		if (value === undefined || (value === '' && !property.enum?.includes(''))) continue;
+		if (type === 'object' || type === 'array') {
+			const parsed = typeof value === 'string' ? parseJsonDraft(value) : value;
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== (type === 'array'))
+				throw Error(`Enter a JSON ${type} for ${name}.`);
+			next[name] = parsed;
+		} else if (
+			(type !== 'integer' && type !== 'number') ||
+			(typeof value === 'number' && Number.isFinite(value))
+		)
 			next[name] = value;
-		} else if (type !== 'number' && type !== 'integer') {
-			next[name] = value;
-		}
 	}
 	return next;
 }
