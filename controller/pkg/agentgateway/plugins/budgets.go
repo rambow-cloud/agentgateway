@@ -110,7 +110,8 @@ func NewBudgetPlugin(c *AgwCollections, credentials kubeutils.CredentialResolver
 				}
 				namespaces, err := budgets.Namespaces(p.Namespace, cfg, all)
 				if err != nil {
-					return nil
+					// A bad discovery selector must not detach authentication.
+					snapshot = &api.BudgetEnforcement{Disabled: true}
 				}
 				for _, ns := range sets.List(namespaces) {
 					for _, b := range index.Fetch(ctx, ns) {
