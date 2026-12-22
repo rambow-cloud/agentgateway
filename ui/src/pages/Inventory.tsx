@@ -10,7 +10,7 @@ import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
 import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
-import { destinationSummary, TargetDetails } from '@/pages/ResourceTargets';
+import { destinationSummary, listenerSummary, TargetDetails } from '@/pages/ResourceTargets';
 import {
 	resourceKey,
 	TrafficDetails,
@@ -152,7 +152,7 @@ function summary(row: ConfigResource) {
 				text('provider') || 'Model',
 				text('name'),
 				text('visibility') || 'public',
-				list('gateways') || text('gateways')
+				row.source === 'managed' ? listenerSummary(row) : list('gateways') || text('gateways')
 			];
 		case 'llm.provider':
 			return [text('type') || text('provider') || 'Provider', text('name')];
@@ -448,7 +448,10 @@ function Resources({
 								...(kind === 'llm.model'
 									? [
 											{ title: 'Visibility', dataIndex: ['details', 2] },
-											{ title: 'Gateways', dataIndex: ['details', 3] }
+											{
+												title: state?.managed ? 'Listeners / rules' : 'Gateways',
+												dataIndex: ['details', 3]
+											}
 										]
 									: []),
 								{ title: 'Source', dataIndex: state?.managed ? 'resourceKind' : 'source' }

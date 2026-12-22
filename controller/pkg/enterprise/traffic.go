@@ -19,7 +19,7 @@ func observed(data fields, generation int64) fields {
 		switch key := value(c, "type"); key {
 		case "Accepted", "Programmed", "ResolvedRefs":
 			status[key] = c["status"]
-			if c["status"] == "False" {
+			if c["status"] == "False" || c["reason"] == "PartiallyValid" {
 				status[key+"Reason"] = c["reason"]
 			}
 		}
@@ -70,20 +70,7 @@ func routeParents(o *object, spec, status fields, scope visibility) []fields {
 		if !scope.visible(ns) || cmp.Or(value(ref, "kind"), "Gateway") != "Gateway" || cmp.Or(value(ref, "group"), "gateway.networking.k8s.io") != "gateway.networking.k8s.io" {
 			continue
 		}
-		item := fields{"namespace": ns, "name": ref["name"], "sectionName": ref["sectionName"], "port": ref["port"]}
-		for _, parent := range objects(status, "parents") {
-			actual, _ := parent["parentRef"].(fields)
-			if actual["name"] != ref["name"] || cmp.Or(value(actual, "namespace"), o.GetNamespace()) != ns ||
-				actual["sectionName"] != ref["sectionName"] || actual["port"] != ref["port"] ||
-				cmp.Or(value(actual, "kind"), "Gateway") != "Gateway" || cmp.Or(value(actual, "group"), "gateway.networking.k8s.io") != "gateway.networking.k8s.io" {
-				continue
-			}
-			if value(parent, "controllerName") != "agentgateway.dev/agentgateway" {
-				continue
-			}
-			item["conditions"] = observed(parent, o.GetGeneration())
-			break
-		}
+		item := parentDetails(o, status, ref, ns, "Gateway")
 		parents = append(parents, item)
 	}
 	return parents
@@ -148,4 +135,22 @@ func qualified(ref fields, namespace string) string {
 		return ns + "/" + value(ref, "name")
 	}
 	return value(ref, "name")
+}
+
+func parentDetails(o *object, status, ref fields, ns, kind string) fields {
+	item := fields{"kind": kind, "namespace": ns, "name": ref["name"], "sectionName": ref["sectionName"], "port": ref["port"]}
+	for _, parent := range objects(status, "parents") {
+		actual, _ := parent["parentRef"].(fields)
+		if actual["name"] != ref["name"] || cmp.Or(value(actual, "namespace"), o.GetNamespace()) != ns ||
+			actual["sectionName"] != ref["sectionName"] || actual["port"] != ref["port"] ||
+			cmp.Or(value(actual, "kind"), "Gateway") != kind || cmp.Or(value(actual, "group"), "gateway.networking.k8s.io") != "gateway.networking.k8s.io" {
+			continue
+		}
+		if value(parent, "controllerName") != "agentgateway.dev/agentgateway" {
+			continue
+		}
+		item["conditions"] = observed(parent, o.GetGeneration())
+		break
+	}
+	return item
 }

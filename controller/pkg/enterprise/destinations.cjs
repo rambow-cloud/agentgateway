@@ -27,6 +27,7 @@ async function run() {
 		const button = (name) => page.getByRole("button", { name, exact: true });
 		await page.goto(process.argv[2] + "/ui/inventory/destinations");
 		await expect(button("chat")).toHaveCount(3);
+		await expect(cell("Partial")).toBeVisible();
 		await snap("destinations");
 		const target = (kind) =>
 			page
@@ -48,7 +49,7 @@ async function run() {
 		await expect(cell("gpt-*")).toBeVisible();
 		await expect(button("gpt-5.4-nano")).toBeVisible();
 		await snap("models");
-		await page.getByRole("textbox", { name: "Search models" }).fill("5.4");
+		await page.getByRole("textbox", { name: "Search models" }).fill("#tls");
 		await expect(cell("gpt-*")).toHaveCount(0);
 		await button("gpt-5.4-nano").click();
 		await expect(page.getByText("https://api.openai.com/v1")).toBeVisible();

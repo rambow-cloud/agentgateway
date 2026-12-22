@@ -164,6 +164,7 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 		}
 		switch kind {
 		case "llm.provider":
+			refs.backends = true
 			include(enterpriseBackends)
 			include(services)
 			endpoints, failed := a.serviceEndpoints(ctx, scope)

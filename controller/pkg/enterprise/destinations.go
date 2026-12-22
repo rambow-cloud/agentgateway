@@ -54,20 +54,10 @@ func modelDetails(o *object, spec, status fields, scope visibility) fields {
 		default:
 			continue
 		}
-		names = append(names, qualified(ref, o.GetNamespace()))
-		count := len(listeners)
-		for _, parent := range objects(status, "parents") {
-			actual, _ := parent["parentRef"].(fields)
-			if actual["name"] != ref["name"] || cmp.Or(value(actual, "namespace"), o.GetNamespace()) != ns ||
-				cmp.Or(value(actual, "kind"), "Gateway") != kind || cmp.Or(value(actual, "group"), "gateway.networking.k8s.io") != "gateway.networking.k8s.io" ||
-				ref["sectionName"] != nil && actual["sectionName"] != ref["sectionName"] || ref["port"] != nil && actual["port"] != ref["port"] {
-				continue
-			}
-			listeners = append(listeners, fields{"kind": kind, "namespace": ns, "name": ref["name"], "sectionName": actual["sectionName"], "port": actual["port"], "conditions": observed(parent, o.GetGeneration()), "controller": parent["controllerName"]})
+		if kind == "Gateway" {
+			names = append(names, qualified(ref, o.GetNamespace()))
 		}
-		if len(listeners) == count {
-			listeners = append(listeners, fields{"kind": kind, "namespace": ns, "name": ref["name"], "sectionName": ref["sectionName"], "port": ref["port"]})
-		}
+		listeners = append(listeners, parentDetails(o, status, ref, ns, kind))
 	}
 	result["parents"], result["gateways"] = listeners, names
 	return result
@@ -122,6 +112,19 @@ func destinationDetails(o *object, spec, status fields, scope visibility) fields
 		host := publicHost(value(data, "host"))
 		if host != "" {
 			endpoints = append(endpoints, fields{"host": host, "port": data["port"], "priority": priority})
+		}
+		if !scope.backends {
+			return
+		}
+		ref, _ := data["backendRef"].(fields)
+		port := data["port"]
+		if custom, ok := data["custom"].(fields); ok {
+			ref, _ = custom["backendRef"].(fields)
+			port = ref["port"]
+		}
+		group, kind := value(ref, "group"), cmp.Or(value(ref, "kind"), "Service")
+		if name := value(ref, "name"); name != "" && (group == "" && kind == "Service" || group == "agentgateway.dev" && kind == "AgentgatewayBackend" || group == enterpriseBackends.Group && kind == "EnterpriseAgentgatewayBackend") {
+			endpoints = append(endpoints, fields{"reference": kind + " / " + name, "port": port, "priority": priority})
 		}
 	}
 	for _, kind := range []string{"ai", "entMcp", "mcp", "static", "dynamicForwardProxy", "a2a", "aws", "entBatch"} {

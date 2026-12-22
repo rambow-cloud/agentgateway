@@ -44,7 +44,14 @@ func TestDestinationsAndListeners(t *testing.T) {
 		fields{"addresses": []any{"192.0.2.10"}, "conditions": fields{"ready": true}, "nodeName": "private-node"}, fields{"addresses": []any{"192.0.2.11"}, "conditions": fields{"ready": false}},
 	}})
 	create(enterpriseBackends, "EnterpriseAgentgatewayBackend", fields{"spec": fields{"static": fields{"host": "chat.example.test", "port": int64(443)}}})
-	create(inventory["llm.provider"], "AgentgatewayBackend", fields{"spec": fields{"ai": fields{"provider": fields{"openai": fields{"model": "chat"}}}}})
+	backend := create(inventory["llm.provider"], "AgentgatewayBackend", fields{"spec": fields{"ai": fields{"provider": fields{"openai": fields{"model": "chat"}}}}})
+	generation := backend.GetGeneration()
+	cond := func(kind, state, reason string) fields {
+		return fields{"type": kind, "status": state, "reason": reason, "observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339), "message": "private-status"}
+	}
+	backend.Object["status"] = fields{"conditions": []any{cond("Accepted", "True", "PartiallyValid")}}
+	_, err := api.namespaced(inventory["llm.provider"]).UpdateStatus(ctx, backend, metav1.UpdateOptions{})
+	check(t, err)
 	body := list("llm.provider")
 	for _, want := range []string{"192.0.2.10", "192.0.2.11", "chat.example.test", "AgentgatewayBackend", "EnterpriseAgentgatewayBackend", "Service"} {
 		if !strings.Contains(body, want) {
@@ -59,9 +66,6 @@ func TestDestinationsAndListeners(t *testing.T) {
 	}
 	model, err := api.namespaced(enterpriseModels).Create(ctx, contractSample(t, "model"), metav1.CreateOptions{FieldValidation: "Strict"})
 	check(t, err)
-	cond := func(kind, state, reason string) fields {
-		return fields{"type": kind, "status": state, "reason": reason, "observedGeneration": model.GetGeneration(), "lastTransitionTime": time.Now().UTC().Format(time.RFC3339), "message": "private-status"}
-	}
 	parent := func(name, state, reason string) fields {
 		return fields{"parentRef": fields{"name": "agentgateway-proxy", "sectionName": name}, "controllerName": "agentgateway.dev/agentgateway", "conditions": []any{cond("Accepted", "True", "Accepted"), cond("ResolvedRefs", state, reason)}}
 	}
@@ -69,6 +73,7 @@ func TestDestinationsAndListeners(t *testing.T) {
 	spec["parentRefs"] = append(spec["parentRefs"].([]any), fields{"name": "agentgateway-proxy", "sectionName": "tls"})
 	model, err = api.namespaced(enterpriseModels).Update(ctx, model, metav1.UpdateOptions{})
 	check(t, err)
+	generation = model.GetGeneration()
 	model.Object["status"] = fields{"parents": []any{parent("http", "True", "ResolvedRefs"), parent("tls", "False", "BackendNotFound")}}
 	_, err = api.namespaced(enterpriseModels).UpdateStatus(ctx, model, metav1.UpdateOptions{})
 	check(t, err)
@@ -93,5 +98,36 @@ func TestModelRedaction(t *testing.T) {
 	b, _ := json.Marshal(v)
 	if strings.Contains(string(b), "private") {
 		t.Fatal(string(b))
+	}
+}
+
+func TestModelParentIdentity(t *testing.T) {
+	o := &object{}
+	o.SetNamespace("red")
+	ref := fields{"name": "edge", "sectionName": "http"}
+	entry := func(controller string) fields {
+		return fields{"parentRef": ref, "controllerName": controller, "conditions": []any{fields{"type": "Accepted", "status": "True", "observedGeneration": int64(0)}}}
+	}
+	spec := fields{"parentRefs": []any{fields{"name": "edge"}, ref, fields{"name": "edge", "port": int64(80)}}}
+	for _, controller := range []string{"example.org/other", "agentgateway.dev/agentgateway"} {
+		v := modelDetails(o, spec, fields{"parents": []any{entry(controller)}}, visibility{namespaces: []string{"red"}, gateways: true})
+		parents := v["parents"].([]fields)
+		if len(parents) != 3 || parents[0]["conditions"] != nil || parents[2]["conditions"] != nil || (parents[1]["conditions"] != nil) != (controller == "agentgateway.dev/agentgateway") {
+			t.Fatal(parents)
+		}
+	}
+}
+
+func TestDestinationReferences(t *testing.T) {
+	for _, spec := range []fields{
+		{"mcp": fields{"targets": []any{fields{"static": fields{"port": int64(9090), "backendRef": fields{"name": "tools"}}}}}},
+		{"ai": fields{"provider": fields{"custom": fields{"backendRef": fields{"name": "tools", "port": int64(9090)}}}}},
+	} {
+		for _, visible := range []bool{false, true} {
+			endpoints := destinationDetails(&object{}, spec, nil, visibility{backends: visible})["endpoints"].([]fields)
+			if !visible && len(endpoints) != 0 || visible && (len(endpoints) != 1 || endpoints[0]["reference"] != "Service / tools" || endpoints[0]["port"] != int64(9090) || endpoints[0]["ready"] != nil) {
+				t.Fatal(endpoints)
+			}
+		}
 	}
 }
