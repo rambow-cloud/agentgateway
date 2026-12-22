@@ -54,7 +54,11 @@ func run(ctx context.Context, ns, audience, tls, ui, playground string, costs bo
 	if err != nil {
 		return err
 	}
-	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{Operator: operator, Reviews: reviews, Audience: audience, CostManagement: costs, Playground: playground})
+	identity, err := enterprise.LoadIdentity(ctx, reviews, ns)
+	if err != nil {
+		return err
+	}
+	handler, err := enterprise.NewUI(os.DirFS(ui), enterprise.API{Operator: operator, Reviews: reviews, Identity: identity, Audience: audience, CostManagement: costs, Playground: playground})
 	if err != nil {
 		return err
 	}

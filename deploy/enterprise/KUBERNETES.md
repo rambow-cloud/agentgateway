@@ -75,9 +75,36 @@ curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $CLIENT_
 
 ## 启用共用管理界面
 
-按 [Solo 企业版的 UI 部署方式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/ui-observability/)，控制器只负责调谐。旧版 Operator 的 8080 页面和令牌输入框已移除。新版本默认关闭 UI。升级需使用包含本次更改的镜像和配套 Chart，旧版 enterprise-v0.1.0 不支持这些参数。若原来配置了 tlsSecret 和入口，升级前先准备新后端与身份代理，然后切换入口。
+按 [Solo 企业版的 UI 部署方式](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/about/architecture/ui-observability/)，控制器只负责调谐。旧版 Operator 的 8080 页面和令牌输入框已移除。新版本默认关闭 UI。升级需使用包含本次更改的镜像和配套 Chart，旧版 enterprise-v0.1.0 不支持这些参数。若原来配置了 tlsSecret 和入口，升级前先准备新后端与登录方式，然后切换入口。
 
 Standalone 和 Kubernetes 共用同一个 React 应用、主导航、登录页和业务路由。两侧均提供 `/api/runtime` 和 `/api/config/resources/{kind}`。Standalone 从文件和 PostgreSQL 读取，集群后端只读当前命名空间的 Gateway、HTTPRoute、AgentgatewayBackend 和 AgentgatewayModel，返回清单所需字段。集群策略、绑定和预算仍由 CRD 管理，控制台不会另写一份本地配置。
+
+### 直接连接外部 OIDC
+
+使用包含本功能的镜像。按[官方客户端指南](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/generic-oidc/)创建独立的公开 PKCE 客户端和机密后端客户端。为两个客户端注册 `https://你的域名/callback` 和 `https://你的域名/logout`。HTTPS 入口只接受该主机，保留 Host，向 `https://access-ui.red.svc:443` 转发整个站点并验证证书。将 UI Pod 的 8443 入站限制为入口流量，允许 Pod 访问 Kubernetes API、DNS 以及受信 IdP 的发现、令牌和 JWKS 地址。提前准备覆盖服务名称的 `access-ui-tls`。
+
+官方 [OIDC values 样例](contracts/oidc.yaml)中的变量需先展开。生产环境优先使用已有 Secret，避免将凭据写进 Helm 发布记录。将 `BACKEND_SECRET_FILE` 指向受保护的文件，再设置公开的 `BACKEND_ISSUER`、`FRONTEND_CLIENT_ID` 和 `BACKEND_CLIENT_ID`。以下命令用于首次安装或从默认值启用 UI。升级已有部署时也需传入原有 values，确认没有保留内联的 `ui.backend.oidc.secret`。
+
+```bash
+kubectl -n "$NS" create secret generic ui-oidc \
+  --from-file="clientSecret=${BACKEND_SECRET_FILE:?}"
+helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait \
+  --set-string image="$REGISTRY/agentgateway-enterprise:$TAG" \
+  --set ui.enabled=true --set-string tlsSecret=access-ui-tls \
+  --set-string ui.oidc.issuer="${BACKEND_ISSUER:?}" \
+  --set-string ui.oidc.clientId="${FRONTEND_CLIENT_ID:?}" \
+  --set-string ui.backend.oidc.clientId="${BACKEND_CLIENT_ID:?}" \
+  --set-string ui.backend.oidc.secretRef=ui-oidc
+kubectl -n "$NS" rollout status deploy/access-ui
+```
+
+- 打开 `/ui/inventory/routes`，经 SSO 返回原页面。浏览器登录校验 ID token 的 nonce、客户端和主体，按 ID token 声明映射身份。访问令牌必须是同一主体的签名 JWT，受众包含任一客户端 ID 或 `ui.oidc.audience`。管理 API 直接接受 Bearer JWT，按该令牌自身的声明授权。需要更多 scope 时使用 `ui.oidc.additionalScopes` 列表。
+- 默认用户字段为 `preferred_username`，组字段为 `Groups`。请在 ID token 及直接调用 API 的令牌中提供对应声明。[官方角色映射](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/about/#role-mapping)直接读取声明，默认表达式需要组列表。若 IdP 发送单个组字符串，改用适配字符串的 CEL 表达式。变更用户字段前先迁移策略、虚拟密钥及预算的归属。没有匹配角色且未设置默认角色时返回 403。
+- 当前支持外部 IdP 的 coarse 模式。原有管理授权和 TokenReview 不再参与此模式，切换前请核对 IdP 中的 admins、writers 和 readers。预算和密钥仍使用旧版 CRD，依照版本限制开放操作。UI 会话仅保存在单副本内存里，最长持续到任一令牌过期。使用外部 Secret 轮换、手动更新 ConfigMap 后执行 `kubectl -n "$NS" rollout restart deploy/access-ui`，用户需要重新登录。后端检查挂载的凭据，签名校验走 JWKS，公开客户端的授权码交换不携带机密。
+- **空 issuer 差异**。原版会启动仅供演示的 [autoAuth](https://docs.solo.io/agentgateway/kubernetes/latest/documentation/install/ui/access-control/identity-providers/)。此版本保留旧代理路径，避免现有集群升级时改变认证方式。回退前先恢复代理、TokenReview 及原有授权，确认入口不会绕过代理。
+- Standalone 保持 [ui.policies.oidc](contracts/standalone.yaml)，使用独立的回调配置和管理 API 身份验证，不需要集群 Secret。
+
+### 保留旧版身份代理
 
 先升级管理授权 CRD，再给需要看清单的组配置 `inventory: list` 及相应原生资源的 `list` 权限，参见[授权样例](../../examples/kubernetes-enterprise/resources.yaml)。Helm 不会自动更新已安装的 CRD。原生 list 权限允许用户通过 kubectl 读取完整对象，请只授权给受信任的组。工作负载凭据应使用 Secret 引用。
 

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,7 +14,7 @@ import (
 )
 
 // NewUI mounts the same Vite output used by the Standalone gateway.
-// An OIDC proxy supplies the caller's bearer token on the server side.
+// Legacy deployments rely on an authenticating ingress.
 func NewUI(dist fs.FS, api API) (http.Handler, error) {
 	if api.Playground != "" {
 		u, err := url.Parse(api.Playground)
@@ -33,7 +34,20 @@ func NewUI(dist fs.FS, api API) (http.Handler, error) {
 	}
 	html := strings.Replace(string(index), "<head>", `<head><base href="/ui/">`, 1)
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/auth/login", http.RedirectHandler("/ui/", http.StatusFound))
+	formAction := "'self'"
+	if api.Identity == nil {
+		mux.Handle("GET /api/auth/login", http.RedirectHandler("/ui/", http.StatusFound))
+	} else {
+		api.Identity.registerLogin(mux)
+		// Chromium applies form-action to the logout redirect chain as well.
+		if endpoint := api.Identity.browser.logoutURL; endpoint != "" {
+			u, _ := url.Parse(endpoint)
+			if len(validation.IsDNS1123Subdomain(u.Hostname())) != 0 && net.ParseIP(u.Hostname()) == nil {
+				return nil, errors.New("invalid logout origin")
+			}
+			formAction += " https://" + u.Host
+		}
+	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// A proxy may authenticate via a cookie. Never accept a form submission.
 		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "agentgateway" {
@@ -54,7 +68,7 @@ func NewUI(dist fs.FS, api API) (http.Handler, error) {
 		nonce := rand.Text()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'"+connect+"; script-src 'self' 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'"+connect+"; script-src 'self' 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'self'; frame-ancestors 'none'; form-action "+formAction)
 		_, _ = w.Write([]byte(strings.Replace(html, "<script>", `<script nonce="`+nonce+`">`, 1)))
 	})
 	return http.NewCrossOriginProtection().Handler(mux), nil

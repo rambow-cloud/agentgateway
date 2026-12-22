@@ -1,0 +1,48 @@
+{{- define "enterprise.oidcSecret" -}}
+{{- $ref := .Values.ui.backend.oidc.secretRef -}}
+{{- if or (not $ref) (eq $ref "ui-backend-oidc-secret") -}}
+{{- printf "%s-oidc-secret" (default "enterprise-agentgateway-ui" .Values.ui.nameOverride) -}}
+{{- else -}}
+{{- $ref -}}
+{{- end -}}
+{{- end -}}
+
+{{- $ui := .Values.ui -}}
+{{- if and $ui.enabled $ui.oidc.issuer }}
+{{- $backend := $ui.backend.oidc -}}
+{{- if not (or $backend.secret $backend.secretRef) -}}
+{{- fail "ui.backend.oidc.secret or ui.backend.oidc.secretRef must be set" -}}
+{{- end -}}
+{{- if ne $ui.rbac.mode "coarse" -}}
+{{- fail "Only coarse OIDC authorization is supported until fine-grained grants are installed" -}}
+{{- end -}}
+{{- if $backend.secret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "enterprise.oidcSecret" . | quote }}
+type: Opaque
+data:
+  {{ $backend.secretKey | quote }}: {{ $backend.secret | b64enc | quote }}
+---
+{{- end }}
+{{- $roles := $ui.rbac.roleMapping }}
+{{- $defaults := $roles.defaultRoles }}
+{{- if kindIs "invalid" $defaults }}
+{{- $defaults = list }}
+{{- else if not (kindIs "slice" $defaults) }}
+{{- fail "rbac.roleMapping.defaultRoles must be a list of role names or null" }}
+{{- end }}
+{{- range $defaults }}
+{{- if not (kindIs "string" .) }}
+{{- fail "rbac.roleMapping.defaultRoles entries must be strings" }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ default "enterprise-agentgateway-ui" $ui.nameOverride }}-rbac-config
+data:
+  config: |
+    {{ dict "roleMapper" $roles.roleMapper "roleMappings" $roles.roleMappings "defaultRoles" $defaults | toJson }}
+{{- end }}

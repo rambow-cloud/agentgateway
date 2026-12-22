@@ -15,3 +15,27 @@ ui:
   enabled: false
   features:
     costManagement: false
+    costManagementWrites: true
+  oidc:
+    clientId: enterprise-agentgateway-ui
+    issuer: ""
+    additionalScopes: []
+    audience: ""
+  backend:
+    oidc:
+      clientId: enterprise-agentgateway-ui-backend
+      secretRef: ui-backend-oidc-secret
+      secret: ""
+      secretKey: clientSecret
+  rbac:
+    mode: coarse
+    subjectMapping:
+      userClaim: preferred_username
+      groupsClaim: Groups
+    roleMapping:
+      roleMapper: "has(claims.Groups) ? claims.Groups.transformList(i, v, v in rolesMap, rolesMap[v]) : []"
+      roleMappings:
+        admins: global.Admin
+        readers: global.Reader
+        writers: global.Writer
+      defaultRoles: null

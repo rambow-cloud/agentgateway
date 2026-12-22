@@ -1,0 +1,11 @@
+{{- if .Values.ui.enabled }}
+{{- if not .Values.ui.oidc.issuer }}
+WARNING: No ui.oidc.issuer configured. This release requires an authenticating
+ingress and Kubernetes TokenReview. The upstream autoAuth evaluation provider
+is not installed. Configure an HTTPS issuer for native OIDC.
+{{- else }}
+Register the public UI origin with /callback and /logout at the issuer.
+Before rollout verify the backend credential and role mappings.
+Changing userClaim requires migrating policy, key and budget owners.
+{{- end }}
+{{- end }}
