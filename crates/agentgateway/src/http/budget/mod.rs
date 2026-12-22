@@ -624,7 +624,18 @@ impl BudgetPolicy {
 		let now = Utc::now();
 		for budget in &budgets.budgets {
 			let charged = match budget.limit.unit {
-				BudgetLimitUnit::Usd => response.cost.as_ref().map(|cost| cost.total()),
+				// A catalog hit can yield a zero-valued breakdown even when
+				// the stream ended without any provider usage. Do not turn
+				// that absence into a measured zero or advance updated_at.
+				BudgetLimitUnit::Usd => response
+					.cost
+					.as_ref()
+					.map(|cost| cost.total())
+					.filter(|cost| {
+						!cost.is_zero()
+							|| response.provider_input_tokens.is_some()
+							|| response.output_tokens.is_some()
+					}),
 				BudgetLimitUnit::Tokens => response.total_tokens.map(Decimal::from),
 			};
 			let Some(charged) = charged else {
@@ -720,6 +731,50 @@ mod tests {
 			budget: budget.clone(),
 			legacy_id: None,
 		}
+	}
+
+	#[test]
+	fn usage_on_completion_uses_current_window_and_distinguishes_unreported_cost() {
+		let policy = BudgetPolicy::new(true);
+		let group = MatchedBudgets {
+			kubernetes_window: Some(KubernetesWindow::new("Day", "Fixed", None).unwrap()),
+			entry_id: Some("team/limits/usd".into()),
+			api_key_id: "scope".into(),
+			api_key: String::new(),
+			attribute: true,
+			budgets: vec![
+				serde_json::from_value(serde_json::json!({
+						"name":"team/limits/usd","limit":{"unit":"USD","amount":1},"onBudgetExceeded":"Block"
+				}))
+				.unwrap(),
+			],
+		};
+		policy.register_scope(&group).unwrap();
+		let id = group.id(&group.budgets[0]);
+		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+		usage.cost = Some(Default::default());
+		assert!(policy.settle(&group, &usage).is_none());
+		usage.provider_input_tokens = Some(5);
+		assert_eq!(policy.settle(&group, &usage).unwrap().amount, "0");
+
+		// Admission saw a previous window. Simulate crossing its boundary
+		// while waiting for the provider without sleeping or changing clocks.
+		assert!(policy.check(&group).unwrap().is_none());
+		let previous_end = {
+			let mut counter = policy.counters.get_mut(&id).unwrap();
+			counter.amount = Decimal::ONE;
+			counter.pending = Decimal::ONE;
+			counter.window_end = counter.window_start;
+			counter.window_start -= chrono::Duration::days(1);
+			counter.window_end.timestamp_millis()
+		};
+		usage.cost.as_mut().unwrap().input = Decimal::new(4, 2);
+		let charge = policy.settle(&group, &usage).unwrap();
+		assert_eq!(charge.amount, "0.04");
+		assert!(charge.start >= previous_end);
+		let counter = policy.counters.get(&id).unwrap();
+		assert_eq!(counter.amount, Decimal::new(4, 2));
+		assert_eq!(counter.pending, counter.amount);
 	}
 
 	#[test]

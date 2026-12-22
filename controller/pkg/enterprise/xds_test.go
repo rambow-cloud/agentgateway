@@ -108,8 +108,13 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	if db == "" {
 		t.Fatal("use an empty disposable PostgreSQL database")
 	}
+	streams := streamProbe{resume: make(chan struct{})}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode := r.Header.Get("X-Stream-Probe"); mode != "" {
+			streams.respond(t, w, r, mode)
+			return
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		if r.Method == http.MethodGet && r.URL.Path == "/probe" {
 			_, _ = io.WriteString(w, "origin ready")
@@ -369,6 +374,17 @@ func exerciseProxy(t *testing.T, before, after []*api.Policy, checkBudget bool) 
 	if native != nil {
 		require.NotNil(t, missing)
 		assertAdmission(t, native, missing, after, install, func() (int, []byte) { return send("test-virtual-key") }, &calls, misses)
+		list := make([]*api.Policy, 0, len(before))
+		for _, p := range before {
+			if p == native {
+				p = streamBudget(p)
+			}
+			list = append(list, p)
+		}
+		retry := &api.Policy{}
+		check(t, protojson.Unmarshal([]byte(`{"key":"stream-retry","traffic":{"retry":{"retryStatusCodes":[502],"attempts":1}}}`), retry))
+		install(append(list, retry))
+		streams.verify(t, ctx, addr, budgetStatus, charges)
 	}
 	install(after)
 	eventually(t, func() bool { code := post("test-virtual-key"); return code == 401 || code == 403 })
