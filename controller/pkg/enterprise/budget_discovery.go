@@ -18,6 +18,7 @@ const gatewayController = "agentgateway.dev/agentgateway"
 
 type targetKey struct {
 	kind, namespace, name, section string
+	port                           int64
 }
 
 type enforcement struct {
@@ -95,8 +96,9 @@ func managedGateways(classes, gateways []*object) map[types.NamespacedName]*obje
 	return result
 }
 
-func sectionExists(target *object, section string) bool {
-	if section == "" {
+func sectionExists(target *object, ref fields) bool {
+	section := value(ref, "sectionName")
+	if section == "" && ref["port"] == nil {
 		return true
 	}
 	key := "listeners"
@@ -104,7 +106,9 @@ func sectionExists(target *object, section string) bool {
 		key = "rules"
 	}
 	spec, _ := target.Object["spec"].(fields)
-	return slices.ContainsFunc(objects(spec, key), func(item fields) bool { return item["name"] == section })
+	return slices.ContainsFunc(objects(spec, key), func(item fields) bool {
+		return (section == "" || item["name"] == section) && (ref["port"] == nil || item["port"] == ref["port"])
+	})
 }
 
 func routeGateways(route *object, owned map[types.NamespacedName]*object) sets.Set[types.NamespacedName] {
@@ -117,7 +121,7 @@ func routeGateways(route *object, owned map[types.NamespacedName]*object) sets.S
 		}
 		parent := types.NamespacedName{Namespace: cmp.Or(value(ref, "namespace"), route.GetNamespace()), Name: value(ref, "name")}
 		gw := owned[parent]
-		if gw == nil || !sectionExists(gw, value(ref, "sectionName")) {
+		if gw == nil || !sectionExists(gw, ref) {
 			continue
 		}
 		details := parentDetails(route, status, ref, parent.Namespace, "Gateway")
@@ -166,7 +170,7 @@ func (in budgetInputs) build() budgetIndex {
 			}
 			attached := false
 			for _, target := range targets {
-				if target.GetDeletionTimestamp() != nil || target.GetNamespace() != id.Namespace || !match(target) || !sectionExists(target, section) {
+				if target.GetDeletionTimestamp() != nil || target.GetNamespace() != id.Namespace || !match(target) || !sectionExists(target, ref) {
 					continue
 				}
 				if kind == "Gateway" {
@@ -181,7 +185,8 @@ func (in budgetInputs) build() budgetIndex {
 					}
 					entry.gateways.Insert(parents.UnsortedList()...)
 				}
-				key := targetKey{kind, id.Namespace, target.GetName(), section}
+				port, _ := ref["port"].(int64)
+				key := targetKey{kind, id.Namespace, target.GetName(), section, port}
 				if result.targets[key] == nil {
 					result.targets[key] = sets.New[types.NamespacedName]()
 				}
@@ -205,7 +210,7 @@ func (in budgetInputs) build() budgetIndex {
 }
 
 func targetMatcher(ref fields, selector bool) (func(*object) bool, error) {
-	if ref["group"] != gatewayGroup || (ref["kind"] != "Gateway" && ref["kind"] != "HTTPRoute") || ref["port"] != nil || ref["namespace"] != nil {
+	if ref["group"] != gatewayGroup || (ref["kind"] != "Gateway" && ref["kind"] != "HTTPRoute") || (ref["port"] != nil && (ref["kind"] != "Gateway" || ref["sectionName"] != nil)) || ref["namespace"] != nil {
 		return nil, fmt.Errorf("expected a local Gateway or HTTPRoute target")
 	}
 	if !selector {

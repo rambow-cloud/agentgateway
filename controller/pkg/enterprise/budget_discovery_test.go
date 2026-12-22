@@ -93,8 +93,8 @@ func TestBudgetDiscoveryAttachments(t *testing.T) {
 	selector := fields{"kind": "Gateway", "group": gatewayGroup, "matchLabels": fields{"env": "prod"}, "sectionName": "public"}
 	spec["targetSelectors"] = []any{selector}
 	in.policies = append(in.policies, g)
-	route := targetKey{"HTTPRoute", systemNS, "httpbun", ""}
-	gw := targetKey{"Gateway", systemNS, "proxy", "public"}
+	route := targetKey{"HTTPRoute", systemNS, "httpbun", "", 0}
+	gw := targetKey{"Gateway", systemNS, "proxy", "public", 0}
 	idx := in.build()
 	require.Equal(t, sets.New(identityOf(p)), idx.targets[route])
 	require.Equal(t, sets.New(identityOf(g)), idx.targets[gw])
@@ -120,6 +120,11 @@ func TestBudgetDiscoveryAttachments(t *testing.T) {
 			delete(selector, k)
 		}
 	}
+	delete(selector, "sectionName")
+	selector["port"] = int64(81)
+	require.Empty(t, in.build().targets)
+	selector["port"] = int64(80)
+	require.Len(t, in.build().targets[targetKey{"Gateway", systemNS, "proxy", "", 80}], 1)
 	in.classes[0].Object["spec"].(fields)["controllerName"] = "example.org/other"
 	require.Empty(t, in.build().targets)
 	delete(spec["traffic"].(fields), "entBudgetEnforcement")
