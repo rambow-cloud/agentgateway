@@ -6,6 +6,7 @@ import {
 	budgetLimit,
 	budgetPeriod,
 	budgetState,
+	currentUsage,
 	decimalAmount,
 	entries,
 	filterBudgets,
@@ -157,4 +158,19 @@ test('filter by a custom dimension and its value across budget sources', () => {
 	for (const query of ['COSTCENTER', 'research', 'costCenter = research']) {
 		assert.deepEqual(filterBudgets(rows, 'all', query), [local, managed]);
 	}
+});
+
+test('independent scope allowances are never added together', () => {
+	const measured = (used: string, expired = false) => ({
+		window: { ...window, expired },
+		usage: { used, exceeded: Number(used) >= 100 }
+	});
+	const row = {
+		...base,
+		source: 'file',
+		budgetScopes: [measured('8'), measured('95'), measured('110', true)]
+	} as unknown as BudgetRow;
+	assert.equal(currentUsage(row, entry)?.used, '95');
+	assert.equal(budgetState(row), 'within');
+	assert.equal(budgetState({ ...row, budgetScopes: [] }), 'unknown');
 });

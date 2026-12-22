@@ -59,3 +59,13 @@ python3 examples/standalone-rbac/verify.py --owners
 1. 冻结配置和密钥变更。检查带预算的文件密钥，不要把 64 位小写十六进制串用作自定义 `agentgateway.dev/id`，以免与历史凭据摘要混淆。遇到冲突先核对账本归属。
 2. 停流，等各副本完成用量写回，记录当前窗口和用量。停止全部旧副本，备份配置和数据库。新旧版迁移方向相反，禁止共用数据库滚动升级。
 3. 跨路由引用同一密钥及同名预算时，确保管理 ID 和预算定义一致。一个管理 ID 对应的同名预算不能映射到不同凭据。保持密钥、预算名称、单位及窗口不变，启动新版。网关在事务中把旧 ID 对应的兼容用量合入当前密钥账本。核对迁移日志和各副本当前窗口用量，确认符合预期后再放流和开放轮换。如需回退，停流后先单独核对升级后的新增用量，再恢复备份和旧版本。禁止直接用旧版连接迁移后的数据库。
+
+## 查看和重置个人额度
+
+在 Cost Management 的 Budgets 页展开预算。每个范围单独显示已用、剩余和周期。达到 80% 时显示 Near limit，达到上限时显示 Exceeded。实际已用可超过上限，剩余最低为零。没有设置 `window` 的预算显示 Never resets。Usage unavailable 表示当前没有可验证的数据。
+
+- `self-service` 只能查看 `subject.user` 精确匹配本人的预算。如果还指定了 `subject.group`，用户也必须属于该组。仅指定组或使用用户通配符都不属于个人预算。
+- `viewer` 可以查看获准访问的预算。只有对目标持有 `llm.budget` 的 `manage` 权限时，才能从具体范围的操作菜单选择 **Reset usage**。确认后仅清空该范围当前窗口的用量，无窗口时清空累计用量。限额、同一用户的其他预算及已产生的日志都保留。
+- 使用 PostgreSQL 或 SQLite。其他副本尚未写回的用量可能随后出现。通配符明细只列出本副本已观察到的范围，重启后会在再次匹配时关联数据库中的计数。不要将凭据或敏感信息用作自定义维度值。K8s 沿用 Budget 条目授权和遥测视图，无此 Standalone 重置操作。
+
+依据[官方属性预算文档](https://docs.solo.io/agentgateway/standalone/latest/documentation/llm/cost-controls/budget-limits/attribute-budgets/#manage-budgets-in-the-ui)。按上文准备独立空测试库和浏览器，执行 `python3 examples/standalone-rbac/verify.py --budgets`。测试使用本地模拟模型，标准属性中的固定测试身份只用于构造样例流量。

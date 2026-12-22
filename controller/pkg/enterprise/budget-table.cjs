@@ -41,7 +41,9 @@ async function run() {
 			await expect(
 				page.getByRole("tab", { name: "Budgets", exact: true }),
 			).toHaveAttribute("aria-selected", "true");
-			await expect(row("per-key-budgets")).toContainText("25 tokens");
+			await expect(row("per-key-budgets")).toContainText(
+				reader && mode !== "standalone" ? "100 tokens" : "25 tokens",
+			);
 			await expect(row("global")).toHaveCount(mode === "restricted" ? 0 : 1);
 			const input = page.getByRole("textbox", { name: "Search budgets" });
 			if (reader && (mode === "kubernetes" || mode === "reader")) {
@@ -64,8 +66,11 @@ async function run() {
 				await expect(row("global")).toHaveCount(0);
 				await input.fill("PER-key");
 				await row("per-key-budgets").click();
-				const used = page.getByText("Used 27 tokens · Remaining 0 tokens");
+				const used = page.getByText("Used 110 tokens · Remaining 0 tokens");
 				await expect(used).toBeVisible();
+				await expect(
+					page.getByRole("button", { name: "Scope actions" }),
+				).toHaveCount(0);
 				await expect(
 					page.getByText("Used $3.25 · Remaining $6.75"),
 				).toBeVisible();

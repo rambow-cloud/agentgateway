@@ -22,6 +22,8 @@ pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBu
 mod database;
 mod kubernetes;
 pub use kubernetes::KubernetesWindow;
+mod reset;
+pub(crate) use reset::ResetScope;
 mod status;
 
 pub use status::{

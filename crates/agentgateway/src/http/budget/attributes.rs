@@ -218,6 +218,14 @@ impl KubernetesBudgets {
 }
 
 impl AttributeBudget {
+	fn covers(&self, scope: &BTreeMap<String, String>) -> bool {
+		self.subject.len() == scope.len()
+			&& self
+				.subject
+				.iter()
+				.all(|(k, want)| scope.get(k).is_some_and(|v| want == "*" || want == v))
+	}
+
 	fn budget(&self) -> Budget {
 		Budget {
 			name: self.name.clone(),
@@ -523,12 +531,7 @@ impl BudgetPolicy {
 			else {
 				continue;
 			};
-			if entry.subject.len() != scope.len()
-				|| !entry
-					.subject
-					.iter()
-					.all(|(k, want)| scope.get(k).is_some_and(|v| want == "*" || want == v))
-			{
+			if !entry.covers(&scope) {
 				continue;
 			}
 			// Limit and action may have changed without changing the counter identity.
@@ -542,24 +545,80 @@ impl BudgetPolicy {
 		status.budgets.extend(rows.into_iter().map(|(_, row)| row));
 	}
 
+	// Disk contents may be ahead of the last successfully applied revision.
+	fn active_attribute(
+		&self,
+		resource: &serde_json::Value,
+		exact: Option<&str>,
+	) -> Option<AttributeBudget> {
+		let mut entry: AttributeBudget = serde_json::from_value(resource.clone()).ok()?;
+		if let Some(text) = exact {
+			entry.limit.amount = BudgetAmount(Decimal::from_str_exact(text).ok()?);
+		}
+		self
+			.attributes
+			.load()
+			.entries
+			.contains(&entry)
+			.then_some(entry)
+	}
+
 	pub(crate) fn attribute_status(
 		&self,
 		resource: &serde_json::Value,
 		exact: Option<&str>,
 	) -> Option<BudgetStatus> {
-		// Disk contents may be ahead of the last successfully applied revision.
-		let mut entry: AttributeBudget = serde_json::from_value(resource.clone()).ok()?;
-		if let Some(text) = exact {
-			entry.limit.amount = BudgetAmount(Decimal::from_str_exact(text).ok()?);
-		}
+		let entry = self.active_attribute(resource, exact)?;
 		if entry.subject.values().any(|v| v == "*") {
 			return None;
 		}
-		let attrs = self.attributes.load();
-		let active = attrs.entries.iter().find(|e| **e == entry)?;
-		let scope = serde_json::to_string(&(&active.name, &active.subject)).ok()?;
+		let scope = serde_json::to_string(&(&entry.name, &entry.subject)).ok()?;
 		let counter = self.counters.get(&attribute_id(&scope))?;
-		Self::snapshot(&counter, Utc::now())
+		let mut status = Self::snapshot(&counter, Utc::now())?;
+		status.subject = Some(entry.subject);
+		Some(status)
+	}
+
+	// Only counters observed by this gateway have labels. Never reverse-map digests
+	// loaded from a different gateway or include scopes outside the current rule.
+	pub(crate) fn wildcard_status(
+		&self,
+		resource: &serde_json::Value,
+		exact: Option<&str>,
+	) -> Vec<BudgetStatus> {
+		let Some(entry) = self.active_attribute(resource, exact) else {
+			return vec![];
+		};
+		let now = Utc::now();
+		let mut rows = vec![];
+		for counter in self.counters.iter() {
+			let Some(def) = &counter.definition else {
+				continue;
+			};
+			if !counter.key().starts_with("attribute:")
+				|| entry.name != def.budget.name
+				|| entry.limit.unit != def.budget.limit.unit
+				|| entry.window != def.budget.window
+			{
+				continue;
+			}
+			let Ok((_, subject)) =
+				serde_json::from_str::<(String, BTreeMap<String, String>)>(&def.api_key_id)
+			else {
+				continue;
+			};
+			if !entry.covers(&subject) {
+				continue;
+			}
+			let mut copy = counter.value().clone();
+			copy.definition.as_mut().unwrap().budget = entry.budget();
+			if let Some(mut status) = Self::snapshot(&copy, now) {
+				status.subject = Some(subject);
+				rows.push(status);
+			}
+		}
+		rows.sort_by(|a, b| a.subject.cmp(&b.subject));
+		rows
 	}
 
 	pub(super) fn register_scope(&self, group: &MatchedBudgets) -> anyhow::Result<()> {
@@ -755,6 +814,51 @@ mod tests {
 			assert!(restarted.check(&group).unwrap().is_none());
 		}
 		assert!(restarted.status(None).unwrap().budgets.is_empty());
+	}
+	#[tokio::test]
+	async fn reset_is_scoped_to_one_active_window() {
+		let pool =
+			crate::database::DatabasePool::connect_with_max_connections("sqlite::memory:", Some(1))
+				.await
+				.unwrap();
+		let policy = Arc::new(BudgetPolicy::default());
+		policy.initialize(pool.clone()).await.unwrap();
+		let attrs = Arc::new(rules());
+		policy.attributes.store(attrs.clone());
+		let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+		usage.total_tokens = Some(110);
+		for team in ["A", "B"] {
+			let mut req = crate::http::Request::default();
+			req.headers_mut().insert("x-team", team.parse().unwrap());
+			let group = &attrs.matches(None, &req, "mini", "openai").unwrap()[1];
+			policy.register_scope(group).unwrap();
+			policy.settle(group, &usage);
+		}
+		policy.flush().await.unwrap();
+		let value = serde_json::json!({"name":"team","subject":{"model":"mini","team":"*","provider":"openai"},"limit":{"unit":"Tokens","amount":1},"onBudgetExceeded":"Block","onUnresolvedSubject":"Block"});
+		let statuses = || policy.wildcard_status(&value, None);
+		let rows = statuses();
+		assert_eq!(rows.len(), 2);
+		let mut target = ResetScope {
+			name: "team".into(),
+			subject: rows[0].subject.clone().unwrap(),
+			window_start: 1,
+		};
+		assert!(!policy.reset_scope(&target, &attrs).await.unwrap());
+		target.window_start = rows[0].window.start;
+		assert!(
+			!policy
+				.reset_scope(&target, &Arc::new(rules()))
+				.await
+				.unwrap()
+		);
+		assert_eq!(statuses()[0].usage.used, "110");
+		assert!(policy.reset_scope(&target, &attrs).await.unwrap());
+		policy.flush().await.unwrap();
+		let rows = statuses();
+		assert_eq!(rows[0].usage.used, "0");
+		assert_eq!(rows[1].usage.used, "110");
+		assert_eq!(rows[0].window.end, None);
 	}
 	#[test]
 	fn kubernetes_budget_preference_is_read_only_and_pre_route() {

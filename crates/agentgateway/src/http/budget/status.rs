@@ -17,6 +17,8 @@ pub struct BudgetStatusResponse {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetStatus {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub subject: Option<std::collections::BTreeMap<String, String>>,
 	/// Display name of the API key that the budget belongs to.
 	pub api_key_name: String,
 	/// Name of the budget.
@@ -116,6 +118,7 @@ impl BudgetPolicy {
 		};
 		let remaining = (limit - used).max(Decimal::ZERO);
 		Some(BudgetStatus {
+			subject: None,
 			api_key_name: definition.api_key.clone(),
 			name: definition.budget.name.clone(),
 			limit: BudgetStatusLimit {

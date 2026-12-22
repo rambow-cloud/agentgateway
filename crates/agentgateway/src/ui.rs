@@ -196,6 +196,7 @@ pub fn router(
 		.route("/api/costs/refresh-base", post(refresh_base_costs))
 		.route("/api/config/budget-window", get(preview_budget_window))
 		.route("/api/budgets/status", get(budget_status))
+		.route("/api/budgets/reset", post(reset_budget))
 		.route_layer(axum::middleware::from_fn_with_state(
 			app.clone(),
 			authorize_route,
@@ -673,6 +674,10 @@ struct UiConfigResource {
 	value: ResourceValue,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	budget_status: Option<crate::http::budget::BudgetStatus>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	budget_scopes: Vec<crate::http::budget::BudgetStatus>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	reset_version: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	resource_version: Option<String>,
 	source: ConfigResourceSource,
@@ -727,6 +732,8 @@ impl From<ConfigResource> for UiConfigResource {
 			uid: resource.uid,
 			value: ResourceValue::Json(resource.value),
 			budget_status: None,
+			budget_scopes: vec![],
+			reset_version: None,
 			resource_version: None,
 			source: ConfigResourceSource::Database,
 			revision: Some(resource.revision),
@@ -747,6 +754,8 @@ impl From<PreparedResource> for UiConfigResource {
 			uid: None,
 			value: ResourceValue::Json(resource.value),
 			budget_status: None,
+			budget_scopes: vec![],
+			reset_version: None,
 			resource_version: None,
 			source: ConfigResourceSource::File,
 			revision: None,
@@ -1263,20 +1272,26 @@ async fn list_resources(
 			&& let ResourceValue::Json(value) = &row.value
 		{
 			if app.budget_writes() && auth.allows(row.kind, &row.id, value, management::Access::Manage) {
-				row.resource_version = match row.source {
-					ConfigResourceSource::File if app.state.storage.mode == ConfigStoreMode::File => {
-						Some(file_budget_tag(value, precise.get(&row.id))?)
-					},
-					ConfigResourceSource::Database => {
-						Some(stored_budget_tag(row.uid.as_deref(), row.revision))
-					},
-					_ => None,
-				};
+				row.reset_version = Some(match row.source {
+					ConfigResourceSource::File => file_budget_tag(value, precise.get(&row.id))?,
+					ConfigResourceSource::Database => stored_budget_tag(row.uid.as_deref(), row.revision),
+				});
+				if app.state.storage.mode == ConfigStoreMode::File
+					|| matches!(row.source, ConfigResourceSource::Database)
+				{
+					row.resource_version.clone_from(&row.reset_version);
+				}
 			}
-			row.budget_status = app
-				.state
-				.budget_policy
-				.attribute_status(value, precise.get(&row.id).map(String::as_str));
+			let exact = precise.get(&row.id).map(String::as_str);
+			let policy = &app.state.budget_policy;
+			if value["subject"]
+				.as_object()
+				.is_some_and(|s| s.values().any(|v| v == "*"))
+			{
+				row.budget_scopes = policy.wildcard_status(value, exact);
+			} else {
+				row.budget_status = policy.attribute_status(value, exact);
+			}
 		}
 		if row.kind == ConfigResourceKind::LlmBudget
 			&& matches!(row.source, ConfigResourceSource::File)
@@ -2081,6 +2096,48 @@ fn private_admin_address(address: &crate::Address) -> bool {
 		Address::Localhost(..) | Address::UnixSocket(_) => true,
 		Address::SocketAddr(socket) => socket.ip().is_loopback(),
 	}
+}
+
+async fn reset_budget(
+	Extension(auth): Extension<AuthorizationContext>,
+	State(app): State<App>,
+	headers: HeaderMap,
+	Json(target): Json<crate::http::budget::ResetScope>,
+) -> Result<Json<Value>, ErrorResponse> {
+	let kind = ConfigResourceKind::LlmBudget;
+	let ItemMatch::Budget(version) = item_match(&headers, kind)? else {
+		return Err(ErrorResponse::Status(
+			StatusCode::PRECONDITION_REQUIRED,
+			"Refresh the budget before resetting usage".into(),
+		));
+	};
+	let stale = || {
+		ErrorResponse::Status(
+			StatusCode::PRECONDITION_FAILED,
+			"Budget or window changed. Refresh and try again.".into(),
+		)
+	};
+	let policy = &app.state.budget_policy;
+	let active = policy.active_attributes();
+	// Reuse the same filtered resources as the UI. Only a manage grant produces a
+	// reset version. Neither a subject supplied by the caller nor a view grant suffices.
+	let list = list_resources(&app, &auth, Some(kind), false).await?;
+	let mut rows = list.resources.iter().filter(|r| r.id == target.name);
+	let row = rows.next().ok_or_else(access::denied)?;
+	let tag = row.reset_version.as_deref().ok_or_else(access::denied)?;
+	if rows.next().is_some()
+		|| tag != version
+		|| !row.budget_status.iter().chain(&row.budget_scopes).any(|s| {
+			s.subject.as_ref() == Some(&target.subject)
+				&& !s.window.expired
+				&& s.window.start == target.window_start
+		}) {
+		return Err(stale());
+	}
+	if !policy.reset_scope(&target, &active).await? {
+		return Err(stale());
+	}
+	Ok(Json(serde_json::json!({"reset":true})))
 }
 
 async fn budget_status(

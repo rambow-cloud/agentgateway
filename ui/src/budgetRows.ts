@@ -12,6 +12,7 @@ export interface BudgetEntry {
 }
 
 export interface BudgetStatus {
+	subject?: Record<string, string>;
 	apiKeyName: string;
 	name: string;
 	limit: {
@@ -51,6 +52,8 @@ export interface BudgetMetadata {
 	partiallyValid?: boolean;
 	entryWarnings?: Record<string, string[]>;
 	budgetStatus?: BudgetStatus;
+	budgetScopes?: BudgetStatus[];
+	resetVersion?: string;
 }
 export interface BudgetRow extends BudgetMetadata {
 	uid?: string;
@@ -134,14 +137,27 @@ export function scope(row: BudgetRow) {
 
 export function currentUsage(row: BudgetRow, entry: BudgetEntry): EntryUsage | undefined {
 	if (row.partial || row.enforced === 'False') return;
-	const status = row.budgetStatus;
+	// A wildcard has one allowance per resolved subject. The summary shows the
+	// highest observed usage, never the sum of independent allowances.
+	const status =
+		row.budgetStatus ??
+		row.budgetScopes?.reduce<BudgetStatus | undefined>(
+			(highest, s) =>
+				s.window.expired
+					? highest
+					: !highest || Number(s.usage.used) > Number(highest.usage.used)
+						? s
+						: highest,
+			undefined
+		);
 	const usage =
 		status && !status.window.expired
 			? {
 					...status.usage,
 					start: status.window.start,
 					end: status.window.end,
-					observed: status.updatedAt
+					observed: status.updatedAt,
+					subjects: row.budgetScopes?.length
 				}
 			: row.enforced === 'True' && row.entryUsage && Object.hasOwn(row.entryUsage, entry.name)
 				? row.entryUsage[entry.name]
