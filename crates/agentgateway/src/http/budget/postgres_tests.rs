@@ -374,7 +374,7 @@ async fn upsert_ignores_stale_windows_and_accepts_reconfigured_ones() {
 
 	super::tests::assert_upsert_cases!(
 		&pool,
-		"postgres_upsert.sql",
+		super::database::POSTGRES_UPSERT,
 		"SELECT window_start, window_end, used_amount FROM budget_usage WHERE budget_id = $1"
 	);
 }
@@ -670,4 +670,52 @@ async fn locked_database_does_not_block_xds_startup_or_sync() {
 			.amount,
 		Decimal::from(7)
 	);
+}
+
+#[tokio::test]
+async fn xds_flush_makes_progress_before_blocked_batch_and_resumes() {
+	let Some(postgres) = TestPostgres::from_env() else {
+		return;
+	};
+	let db = postgres.create_database("batches").await;
+	let policy = Arc::new(BudgetPolicy::new(true));
+	let inspect = postgres.pool(&db, 2).await;
+	policy
+		.initialize(DatabasePool::Postgres(postgres.pool(&db, 1).await))
+		.await
+		.unwrap();
+	let mut usage = LLMContext::from(crate::llm::LLMRequest::default());
+	usage.total_tokens = Some(2);
+	let mut ids = Vec::new();
+	for i in 0..=super::database::BATCH_SIZE {
+		let group = calendar_group(&format!("ns-{i}"), "UTC");
+		policy.register_scope(&group).unwrap();
+		policy.settle(&group, &usage);
+		ids.push(group.id(&group.budgets[0]));
+	}
+	let mut lock = inspect.begin().await.unwrap();
+	sqlx::query("INSERT INTO budget_usage VALUES ($1,0,1,'Tokens',0,0)")
+		.bind(ids.iter().max().unwrap())
+		.execute(&mut *lock)
+		.await
+		.unwrap();
+	let count = async || {
+		sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM budget_usage WHERE used_amount=2")
+			.fetch_one(&inspect)
+			.await
+			.unwrap()
+	};
+	{
+		let flush = policy.flush();
+		tokio::pin!(flush);
+		tokio::select! {
+			result=&mut flush=>panic!("last batch should wait for lock: {result:?}"),
+			_ = async {while count().await==0 {tokio::time::sleep(Duration::from_millis(20)).await;}}=>{}
+			_ = tokio::time::sleep(Duration::from_secs(4))=>panic!("no progress"),
+		}
+	}
+	assert_eq!(count().await, super::database::BATCH_SIZE as i64);
+	lock.rollback().await.unwrap();
+	policy.flush().await.unwrap();
+	assert_eq!(count().await, ids.len() as i64);
 }

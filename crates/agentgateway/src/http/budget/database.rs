@@ -16,7 +16,19 @@ const XDS_DB_TIMEOUT: Duration = Duration::from_secs(12);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const SQLITE_SCHEMA: &str = include_str!("sqlite_schema.sql");
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
-const POSTGRES_UPSERT: &str = include_str!("postgres_upsert.sql");
+pub(super) const POSTGRES_UPSERT: &str = concat!(
+	"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ",
+	include_str!("postgres_conflict.sql")
+);
+const BATCH_UPSERT: &str = concat!(
+	"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at)
+	SELECT budget_id, start_ms, end_ms, unit, amount, $6
+	FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[], $5::bigint[])
+	 AS batch(budget_id, start_ms, end_ms, unit, amount)
+	ORDER BY budget_id ",
+	include_str!("postgres_conflict.sql")
+);
+pub(super) const BATCH_SIZE: usize = 512;
 /// Keeps budget migrations independent from other SQLx-managed schemas that may share the database.
 pub(super) const POSTGRES_MIGRATIONS_TABLE: &str = "_agentgateway_budget_migrations";
 /// Bounds how long schema setup waits on the migration lock or table locks before failing.
@@ -301,8 +313,16 @@ impl BudgetPolicy {
 					transaction.commit().await?;
 				},
 				crate::database::DatabasePool::Postgres(pool) if self.xds_postgres => {
-					state.in_flight = Some((uuid::Uuid::new_v4(), std::mem::take(&mut pending)));
-					self.write_xds_batch(pool, &mut state).await?;
+					// A timeout leaves only the current batch unconfirmed. Previously
+					// committed chunks stay acknowledged and the rest remain pending.
+					let mut items = std::mem::take(&mut pending).into_iter();
+					while items.len() > 0 {
+						state.in_flight = Some((
+							uuid::Uuid::new_v4(),
+							items.by_ref().take(BATCH_SIZE).collect(),
+						));
+						self.write_xds_batch(pool, &mut state).await?;
+					}
 				},
 				crate::database::DatabasePool::Postgres(pool) => {
 					let mut transaction = pool.begin().await?;
@@ -473,16 +493,28 @@ async fn write_counters(
 	items: &[PendingBudgetUsage],
 ) -> anyhow::Result<()> {
 	let now = Utc::now().timestamp_millis();
-	for counter in items {
-		if counter.window_end.timestamp_millis() <= now {
-			continue;
+	for chunk in items.chunks(BATCH_SIZE) {
+		let mut ids = Vec::new();
+		let mut starts = Vec::new();
+		let mut ends = Vec::new();
+		let mut units = Vec::new();
+		let mut amounts = Vec::new();
+		for item in chunk {
+			if item.window_end.timestamp_millis() <= now {
+				continue;
+			}
+			ids.push(item.budget_id.as_str());
+			starts.push(item.window_start.timestamp_millis());
+			ends.push(item.window_end.timestamp_millis());
+			units.push(item.unit.as_str());
+			amounts.push(item.used_amount);
 		}
-		sqlx::query(POSTGRES_UPSERT)
-			.bind(&counter.budget_id)
-			.bind(counter.window_start.timestamp_millis())
-			.bind(counter.window_end.timestamp_millis())
-			.bind(counter.unit.as_str())
-			.bind(counter.used_amount)
+		sqlx::query(BATCH_UPSERT)
+			.bind(ids)
+			.bind(starts)
+			.bind(ends)
+			.bind(units)
+			.bind(amounts)
 			.bind(now)
 			.execute(&mut *conn)
 			.await?;
