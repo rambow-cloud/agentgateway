@@ -17,6 +17,7 @@ use crate::{apply, schema_de, serde_dur};
 pub(crate) mod amounts;
 mod attributes;
 pub use attributes::KubernetesBudgets;
+pub(crate) use attributes::rls::Settlement as RlsSettlement;
 pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBudget};
 mod database;
 mod kubernetes;

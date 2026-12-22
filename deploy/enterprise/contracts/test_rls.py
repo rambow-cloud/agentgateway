@@ -50,6 +50,26 @@ class RLS(unittest.TestCase):
         self.assertEqual(manifest(docs, "Role", sa)["rules"][0]["resourceNames"],
                          ["agentgateway-enterprise-budget-dimensions"])
 
+    def test_upgrade_from_legacy_values(self):
+        docs = render(CHART, "--set", "rateLimiter=null,extCache=null,extensionDeployer=null")
+        self.assertFalse(any(d["metadata"]["name"] in ("ext-cache", "rate-limiter") for d in docs))
+
+    def test_controller_delivery(self):
+        apis = sum((["--api-versions", "enterpriseagentgateway.solo.io/v1alpha1/EnterpriseAgentgateway" + kind]
+                    for kind in ("Budget", "Policy")), [])
+        all_apis = apis + ["--api-versions", "ratelimit.solo.io/v1alpha1/RateLimitConfig"]
+        pg = ["--set", "budgets.backend=postgres,database.url.secretName=db,database.url.secretKey=url"]
+        for args, active in [(apis, False), (all_apis, True), (all_apis + pg, False)]:
+            docs = render(CHART, *LOCAL, *args)
+            pod = next(d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment"
+                       and d["spec"]["template"]["spec"]["containers"][0]["name"] == "controller")
+            self.assertEqual(env(pod["containers"][0]).get("AGW_RLS_PORT"), "8083" if active else None)
+            keys = [item["key"] for v in pod.get("volumes", []) if v["name"] == "budget-rls"
+                    for item in v["secret"]["items"]]
+            self.assertEqual(keys, ["ca.crt", "signing-key"] if active else [])
+        with self.assertRaises(subprocess.CalledProcessError):
+            render(CHART, *LOCAL, *all_apis, "--set", "controller.xds.mode=either")
+
     def test_cache_port(self):
         docs = render(CHART, *LOCAL, "--set", "rateLimiter.redis.service.port=6380,extCache.service.port=6380")
         cache = container(docs, "ext-cache")

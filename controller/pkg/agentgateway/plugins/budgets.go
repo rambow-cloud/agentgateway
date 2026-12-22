@@ -153,7 +153,7 @@ func budgetEntries(b *nativeObject, keys budgets.Dimensions, legacy bool) []*api
 			entry.TimeZone = &tz
 		}
 		if legacy {
-			if entry.Alignment != "Fixed" || b.GetUID() == "" {
+			if entry.Alignment != "Fixed" || entry.OnExceeded == "Degrade" || b.GetUID() == "" {
 				continue
 			}
 			entry.BlockUnresolved = false

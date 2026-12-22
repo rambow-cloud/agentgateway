@@ -144,10 +144,11 @@ func NewControllerBuilder(ctx context.Context, cfg StartConfig) (*ControllerBuil
 
 	if settings := cfg.AgwCollections.Settings; settings.BudgetBackend == "postgres" || settings.EnableRlsBudgets {
 		status := enterprise.BudgetStatusController{
-			RateLimitAPI:   settings.RateLimitAPI,
-			RLS:            settings.BudgetBackend == "rls",
-			Operator:       enterprise.Operator{Client: cfg.Client.Dynamic(), Namespace: cfg.AgwCollections.SystemNamespace},
-			ControllerName: cfg.AgwControllerName,
+			RateLimitAPI:      settings.RateLimitAPI,
+			RateLimitDelivery: cfg.AgwCollections.BudgetRLS != nil,
+			RLS:               settings.BudgetBackend == "rls",
+			Operator:          enterprise.Operator{Client: cfg.Client.Dynamic(), Namespace: cfg.AgwCollections.SystemNamespace},
+			ControllerName:    cfg.AgwControllerName,
 		}
 		if filter := cfg.Client.ObjectFilter(); filter != nil {
 			status.Filter = filter.Filter

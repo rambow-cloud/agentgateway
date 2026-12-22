@@ -1263,6 +1263,7 @@ impl RequestLog {
 			mcp_guardrails: Default::default(),
 			pending_budgets: Vec::new(),
 			budget_settlements: Vec::new(),
+			rls_settlement: None,
 			concurrency_permits: Vec::new(),
 			a2a_method: None,
 			a2a_response: None,
@@ -1538,6 +1539,7 @@ pub struct RequestLog {
 	pub mcp_guardrails: McpGuardrailsLog,
 	pub pending_budgets: Vec<crate::http::budget::MatchedBudgets>,
 	pub budget_settlements: Vec<crate::http::budget::BudgetSettlement>,
+	pub(crate) rls_settlement: Option<crate::http::budget::RlsSettlement>,
 	/// Slots taken by concurrency limits. The log lives until the response body is done, or until an
 	/// upgraded connection or CONNECT tunnel closes, so dropping it releases the slots.
 	pub concurrency_permits: Vec<crate::http::concurrencylimit::Permit>,
@@ -1727,6 +1729,9 @@ impl Drop for DropOnLog {
 			}
 			let mut charges = Vec::new();
 			if let Some(llm_response) = llm_response.as_ref() {
+				if let Some(rls) = log.rls_settlement.take() {
+					rls.settle(llm_response)
+				}
 				for settlement in log.budget_settlements.drain(..) {
 					if log.otel_logger.is_some() {
 						charges.extend(settlement.record(llm_response));

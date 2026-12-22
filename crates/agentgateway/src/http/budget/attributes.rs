@@ -8,6 +8,9 @@ use crate::cel::{Executor, Expression};
 use crate::proxy::ProxyResponseReason;
 use crate::telemetry::log::{LoggingFields, RequestLog};
 
+#[path = "rls.rs"]
+pub(crate) mod rls;
+
 #[apply(schema_de!)]
 #[derive(PartialEq)]
 pub(crate) struct AttributeBudget {
@@ -54,6 +57,8 @@ pub(crate) struct AttributeBudgets {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct KubernetesBudgets {
 	#[serde(skip)]
+	rls: Option<rls::Binding>,
+	#[serde(skip)]
 	attributes: AttributeBudgets,
 	#[serde(skip)]
 	windows: BTreeMap<String, KubernetesWindow>,
@@ -72,6 +77,7 @@ impl KubernetesBudgets {
 			"disabled budget policy must be empty"
 		);
 		let mut out = Self {
+			rls: rls::Binding::compile(snapshot)?,
 			disabled: snapshot.disabled,
 			block_unmatched: snapshot.block_unmatched,
 			..Self::default()
@@ -136,6 +142,16 @@ impl KubernetesBudgets {
 
 	// Several targets can discover the same resource. Charge an entry only once.
 	pub(crate) fn include(&mut self, other: &Self) {
+		// Never combine different storage backends during a rolling update.
+		match (&mut self.rls, &other.rls) {
+			(Some(left), Some(right)) => {
+				if !left.include(right) {
+					return;
+				}
+			},
+			(None, None) => {},
+			_ => return,
+		}
 		self.block_unmatched |= other.block_unmatched;
 		self.dimensions.extend(other.dimensions.iter().cloned());
 		for entry in &other.attributes.entries {
@@ -230,6 +246,29 @@ impl AttributeBudgets {
 		model: &str,
 		provider: &str,
 	) -> Result<Vec<MatchedBudgets>, ()> {
+		self.resolve(native, req, model, provider, |entry, scope| {
+			MatchedBudgets {
+				entry_id: native.map(|(snapshot, _)| {
+					let pattern =
+						serde_json::to_string(&(&entry.name, &entry.subject)).expect("string subject");
+					snapshot.windows[&entry.name].id(&pattern, entry.limit.unit)
+				}),
+				kubernetes_window: native.map(|(snapshot, _)| snapshot.windows[&entry.name].clone()),
+				attribute: true,
+				api_key: String::new(),
+				api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
+				budgets: vec![entry.budget()],
+			}
+		})
+	}
+	fn resolve<T>(
+		&self,
+		native: Option<(&KubernetesBudgets, &LoggingFields)>,
+		req: &crate::http::Request,
+		model: &str,
+		provider: &str,
+		project: impl Fn(&AttributeBudget, &BTreeMap<&String, &str>) -> T,
+	) -> Result<Vec<T>, ()> {
 		let exec = Executor::new_request(req);
 		let mut values = BTreeMap::from([
 			("model", Ok(model.to_owned())),
@@ -284,6 +323,11 @@ impl AttributeBudgets {
 					.unwrap_or(&Err("unknown_dimension"))
 					.as_deref()
 				{
+					// In RLS only, unresolved wildcard dimensions share an
+					// allowance. Empty strings are unset, never a real value.
+					Err(_) | Ok("") if want == "*" && native.is_some_and(|(p, _)| p.rls.is_some()) => {
+						scope.insert(key, "");
+					},
 					Err(reason) => unresolved = Some((key, *reason)),
 					Ok("") => unresolved = Some((key, "empty")),
 					Ok(actual) if want == "*" || actual == want => {
@@ -304,21 +348,7 @@ impl AttributeBudgets {
 			if native.is_some() && !wildcard {
 				exact.insert(entry.subject.keys().collect::<Vec<_>>());
 			}
-			matched.push((
-				wildcard.then_some(&entry.subject),
-				MatchedBudgets {
-					entry_id: native.map(|(snapshot, _)| {
-						let pattern =
-							serde_json::to_string(&(&entry.name, &entry.subject)).expect("string subject");
-						snapshot.windows[&entry.name].id(&pattern, entry.limit.unit)
-					}),
-					kubernetes_window: native.map(|(snapshot, _)| snapshot.windows[&entry.name].clone()),
-					attribute: true,
-					api_key: String::new(),
-					api_key_id: serde_json::to_string(&(&entry.name, scope)).expect("string scope"),
-					budgets: vec![entry.budget()],
-				},
-			));
+			matched.push((wildcard.then_some(&entry.subject), project(entry, &scope)));
 		}
 		Ok(
 			matched
@@ -459,6 +489,9 @@ impl BudgetPolicy {
 		let attrs = native
 			.as_ref()
 			.map_or(local.as_ref(), |(p, _)| &p.attributes);
+		if native.as_ref().is_some_and(|(p, _)| p.rls.is_some()) {
+			return Ok(());
+		}
 		if native.is_some() && !self.xds_postgres {
 			return Err(ProxyError::Processing(anyhow::anyhow!(
 				"Postgres budget enforcement requires xDS budget database"

@@ -353,6 +353,7 @@ impl Bound {
 		tokio::join!(
 			async { while flushes.join_next().await.is_some() {} },
 			crate::telemetry::otlp::wait_exporters(std::time::Duration::from_secs(5)),
+			crate::http::budget::RlsSettlement::drain(),
 		);
 
 		if let Some(meter) = self.metering {
