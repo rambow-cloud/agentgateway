@@ -50,9 +50,17 @@ async function run() {
 			else await expect(page.getByText("design-budgets")).toBeVisible();
 			await snap(label + "-costs");
 			await page.goto(origins[i] + "/ui/access/api-keys");
-			await expect(
-				page.getByRole("heading", { name: "API Keys" }),
-			).toBeVisible();
+			if (i === 2 || i === 3) {
+				await expect(
+					page.getByRole("heading", { name: "Virtual API Keys" }),
+				).toBeVisible();
+				await expect(
+					page.getByRole("button", { name: "Create Virtual API Key" }),
+				).toHaveCount(i === 2 ? 1 : 0);
+				await snap(label + "-key-sets");
+				await page.getByRole("button", { name: "Key actions" }).click();
+				await page.getByText("Legacy bindings", { exact: true }).click();
+			}
 			await expect(
 				page.getByRole("button", { name: "Create binding" }),
 			).toHaveCount(i === 2 ? 1 : 0);

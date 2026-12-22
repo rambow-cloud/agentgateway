@@ -23,6 +23,7 @@ import { ConfigDiffSaveActions } from '@/components/ConfigDiffDrawer';
 import { CopyButton } from '@/components/CopyButton';
 import { LostFieldsWarning, useMergedEdits, useRowKeys } from '@/components/EditorContracts';
 import { GovernancePanel } from '@/components/GovernancePanel';
+import { KeySets } from '@/components/KeySets';
 import {
 	ButtonLink,
 	ConfirmDialog,
@@ -199,10 +200,16 @@ function KeyAccess({ access }: { access: ReturnType<typeof useKeyAccess> }) {
 }
 
 export function KeysPage() {
-	const ui = useRuntimeInfo().data?.ui;
+	const runtime = useRuntimeInfo({ watchAccess: true });
+	const ui = runtime.data?.ui;
+	if (runtime.isLoading) return <StatusBanner state="loading" title="Loading keys" />;
+	if (!ui || runtime.error) return <StatusBanner state="bad" title="Access unavailable" />;
+	const session = ui.governance;
+	if (session?.permissions.virtualKeys && ui.features?.costManagement !== false)
+		return <KeySets key={JSON.stringify(session)} session={session} />;
 	return (
 		<div className="page-stack">
-			{ui?.features?.configuration !== false ? <KeysEditor /> : <PageHeader title="API Keys" />}
+			{ui.features?.configuration !== false ? <KeysEditor /> : <PageHeader title="API Keys" />}
 			<GovernancePanel kind="roles" />
 		</div>
 	);

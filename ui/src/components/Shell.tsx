@@ -316,7 +316,7 @@ function navigationGroups(
 			features?.dimensions && { to: '/llm/dimensions', label: 'Dimensions', icon: ListTree },
 		!dumpMode &&
 			features?.costManagement !== false &&
-			(!grants || !!grants.roles) && {
+			(!grants || !!grants.virtualKeys || !!grants.roles) && {
 				to: '/access/api-keys',
 				label: 'Virtual Keys',
 				icon: KeyRound

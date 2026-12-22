@@ -48,6 +48,12 @@ func managementPermissions(allowed permissionCheck) map[string][]string {
 
 func (a API) runtime(w http.ResponseWriter, user string, allowed permissionCheck) {
 	permissions := managementPermissions(allowed)
+	if a.keyAccess() {
+		permissions["virtualKeys"] = []string{"list"}
+		if !a.DisableCostWrites && a.Identity.cluster != "" {
+			permissions["virtualKeys"] = append(permissions["virtualKeys"], "create")
+		}
+	}
 	if a.CostManagement && a.Identity != nil && a.caller.user != "" {
 		// Native rows are authorized per entry, independently of legacy budgets.
 		permissions["llm.budget"] = []string{"list"}
