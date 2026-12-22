@@ -10,6 +10,7 @@ import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
 import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
+import { PolicyDetails, policySummary } from '@/pages/PolicyInventory';
 import { destinationSummary, listenerSummary, TargetDetails } from '@/pages/ResourceTargets';
 import {
 	resourceKey,
@@ -147,6 +148,8 @@ function summary(row: ConfigResource) {
 		Array.isArray(v?.[key]) ? v[key].filter(x => typeof x === 'string').join(', ') : '';
 	const text = (key: string) => (typeof v?.[key] === 'string' ? v[key] : '');
 	switch (row.kind) {
+		case 'traffic.policy':
+			return policySummary(row);
 		case 'llm.model':
 			return [
 				text('provider') || 'Model',
@@ -308,7 +311,9 @@ function Resources({
 			return (
 				<>
 					{warning}
-					{traffic ? (
+					{kind === 'traffic.policy' ? (
+						<PolicyDetails row={selected} back={() => state.change({ resource: undefined })} />
+					) : traffic ? (
 						<TrafficDetails row={selected} back={() => state.change({ resource: undefined })} />
 					) : (
 						<ResourceDetails row={selected} state={state} routes={related} />
@@ -427,24 +432,35 @@ function Resources({
 									: [])
 							]
 						: [
-								...(state?.managed && kind === 'llm.provider'
+								...(kind === 'traffic.policy'
 									? [
 											{
 												title: 'Status',
 												render: (_: unknown, row: (typeof rows)[number]) => (
-													<TrafficStatus status={row.details[1]} />
+													<TrafficStatus status={row.details[0]} />
 												)
 											},
-											{ title: 'Type', dataIndex: ['details', 0] },
-											{ title: 'Routes', dataIndex: ['details', 2] }
+											{ title: 'Type', dataIndex: ['details', 1] },
+											{ title: 'Targets', dataIndex: ['details', 2] }
 										]
-									: [
-											{
-												title: kind === 'llm.model' ? 'Provider' : 'Type',
-												dataIndex: ['details', 0]
-											},
-											{ title: 'Match', dataIndex: ['details', 1] }
-										]),
+									: state?.managed && kind === 'llm.provider'
+										? [
+												{
+													title: 'Status',
+													render: (_: unknown, row: (typeof rows)[number]) => (
+														<TrafficStatus status={row.details[1]} />
+													)
+												},
+												{ title: 'Type', dataIndex: ['details', 0] },
+												{ title: 'Routes', dataIndex: ['details', 2] }
+											]
+										: [
+												{
+													title: kind === 'llm.model' ? 'Provider' : 'Type',
+													dataIndex: ['details', 0]
+												},
+												{ title: 'Match', dataIndex: ['details', 1] }
+											]),
 								...(kind === 'llm.model'
 									? [
 											{ title: 'Visibility', dataIndex: ['details', 2] },
@@ -493,8 +509,27 @@ export function InventoryPage() {
 
 export function InventoryPolicies() {
 	const mode = useConfigDumpMode();
+	const filters = useSearch({ from: '/app/traffic/policies' });
+	const navigate = useNavigate({ from: '/traffic/policies' });
 	const runtime = useRuntimeInfo();
 	if (mode.data?.mode === 'dump') return <DumpPoliciesPage />;
+	if (runtime.data?.ui.governance?.permissions['traffic.policy']?.includes('list')) {
+		return (
+			<div className="page-stack">
+				<PageHeader title="Policies" />
+				<Resources
+					kind="traffic.policy"
+					title="Policies"
+					state={{
+						filters,
+						managed: true,
+						change: (next, replace = false) =>
+							void navigate({ replace, search: { ...filters, ...next }, resetScroll: false })
+					}}
+				/>
+			</div>
+		);
+	}
 	const config = runtime.data?.config;
 	return (
 		<div className="page-stack">

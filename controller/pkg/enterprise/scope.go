@@ -21,7 +21,7 @@ func (a Operator) scopedLists(ctx context.Context, gvr schema.GroupVersionResour
 		list, err := a.Client.Resource(gvr).Namespace(scope[i]).List(query, opts)
 		if err == nil {
 			results[i] = list
-		} else if apierrors.IsNotFound(err) && (gvr == enterpriseModels || gvr == enterpriseBackends) {
+		} else if apierrors.IsNotFound(err) && (gvr == enterprisePolicies || gvr == enterpriseModels || gvr == enterpriseBackends) {
 			// The native installation doesn't require these optional CRDs.
 			results[i] = &unstructured.UnstructuredList{}
 		}

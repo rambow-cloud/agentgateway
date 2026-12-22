@@ -18,6 +18,7 @@ import (
 // The console reads inventory through the same resource contract as the
 // gateway. Only these collections are readable, never arbitrary GVRs.
 var inventory = map[string]schema.GroupVersionResource{
+	"traffic.policy":  {Group: "agentgateway.dev", Version: "v1alpha1", Resource: "agentgatewaypolicies"},
 	"traffic.gateway": {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"},
 	"traffic.route":   {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
 	"llm.provider":    {Group: "agentgateway.dev", Version: "v1alpha1", Resource: "agentgatewaybackends"},
@@ -95,6 +96,8 @@ func projectInventory(kind string, o *object, scope visibility) fields {
 	var v fields
 	status, _ := o.Object["status"].(fields)
 	switch kind {
+	case "traffic.policy":
+		v = policyDetails(o, spec, status, scope)
 	case "traffic.gateway":
 		v = gatewayDetails(o, spec, status)
 	case "traffic.route":
@@ -128,11 +131,12 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 	if a.Identity != nil {
 		scope = a.Identity.namespaces
 	}
-	refs := visibility{namespaces: scope}
-	if kind == "traffic.route" || kind == "llm.model" {
+	refs := visibility{namespaces: scope, scopedRoutes: a.routeGrants != nil}
+	withParents := kind == "llm.model" || kind == "traffic.policy"
+	if kind == "traffic.route" || withParents {
 		refs.gateways = allowed("traffic.gateway", "list", "")
 	}
-	if kind == "traffic.route" {
+	if kind == "traffic.route" || kind == "traffic.policy" {
 		refs.backends = allowed("llm.provider", "list", "")
 	}
 	if namespace != "" {
@@ -143,7 +147,7 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 		scope = []string{namespace}
 	}
 	// Report policy failures identically for empty and hidden inventories.
-	if (kind == "traffic.route" || kind == "llm.model") && a.routeGrants != nil {
+	if (kind == "traffic.route" || withParents) && a.routeGrants != nil {
 		if _, err := a.routeGrants(); err != nil {
 			http.Error(w, "Could not load management policies", http.StatusServiceUnavailable)
 			return
@@ -151,7 +155,7 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 	}
 	rows := []fields{}
 	lists, partial := a.scopedLists(ctx, gvr, scope, metav1.ListOptions{})
-	if kind == "llm.model" && allowed("traffic.route", "list", "") {
+	if withParents && allowed("traffic.route", "list", "") {
 		refs.route = func(name string) bool { return a.routeGrants == nil || allowed("traffic.route", "get", name) }
 	}
 	// Additional sources are available to OIDC users with the collection grant.
@@ -170,6 +174,8 @@ func (a *API) listConfig(ctx context.Context, w http.ResponseWriter, kind, names
 			endpoints, failed := a.serviceEndpoints(ctx, scope)
 			refs.endpoints, refs.partialEndpoints = endpoints, failed
 			partial = partial || failed
+		case "traffic.policy":
+			include(enterprisePolicies)
 		case "llm.model":
 			include(enterpriseModels)
 		}
