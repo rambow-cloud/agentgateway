@@ -7,11 +7,12 @@ const path = require("node:path");
 async function run() {
 	const browser = await chromium.launch();
 	try {
-		const [admin, restricted] = process.argv.slice(2);
+		const [admin, restricted, reader] = process.argv.slice(2);
 		for (const [mode, base] of [
 			["kubernetes", admin + "/ui/"],
 			["restricted", restricted + "/ui/"],
 			["standalone", process.env.AGW_STANDALONE_URL],
+			["reader", reader && reader + "/ui/"],
 		]) {
 			if (!base) continue;
 			const page = await browser.newPage({
@@ -41,15 +42,75 @@ async function run() {
 			).toHaveAttribute("aria-selected", "true");
 			await expect(row("per-key-budgets")).toContainText("25 tokens");
 			await expect(row("global")).toHaveCount(mode === "restricted" ? 0 : 1);
+			const input = page.getByRole("textbox", { name: "Search budgets" });
+			if (reader && (mode === "kubernetes" || mode === "reader")) {
+				const cards = page.locator(".budget-card strong");
+				await expect(cards).toHaveText(["3", "1", "1"]);
+				await expect(
+					row("per-key-budgets").getByRole("progressbar"),
+				).toHaveCount(2);
+				await expect(
+					page.getByRole("button", { name: "Create Budget" }),
+				).toHaveCount(mode === "reader" ? 0 : 1);
+				await expect(row("unassigned")).toContainText("Not enforced");
+				await snap("list");
+				await row("unassigned").getByText("Not enforced").hover();
+				await expect(page.getByRole("tooltip")).toContainText(
+					"No budget enforcement policy",
+				);
+				await page.mouse.move(0, 0);
+				await page.locator(".budget-card.exceeded").click();
+				await expect(row("global")).toHaveCount(0);
+				await input.fill("PER-key");
+				await row("per-key-budgets").click();
+				const used = page.getByText("Used 27 tokens · Remaining 0 tokens");
+				await expect(used).toBeVisible();
+				await expect(
+					page.getByText("Used $3.25 · Remaining $6.75"),
+				).toBeVisible();
+				const refresh = async () => {
+					const next = page.waitForResponse((r) =>
+						r.url().endsWith("/api/config/resources/llm.budget"),
+					);
+					await page.getByRole("button", { name: "Refresh budgets" }).click();
+					await next;
+				};
+				await refresh();
+				await expect(input).toHaveValue("PER-key");
+				await expect(used).toBeVisible();
+				await expect(page.locator(".budget-card.exceeded")).toHaveAttribute(
+					"aria-pressed",
+					"true",
+				);
+				await snap("details");
+				await input.fill("no-such-budget");
+				await expect(page.getByText("No matching budgets")).toBeVisible();
+				await snap("search");
+				await page.locator(".budget-card.all").click();
+				await input.clear();
+				const list = "**/api/config/resources/llm.budget";
+				await page.route(list, (route) =>
+					route.fulfill({ json: { resources: [] } }),
+				);
+				await refresh();
+				await expect(page.getByText("No budgets visible")).toBeVisible();
+				await expect(used).toHaveCount(0);
+				await page.unroute(list);
+				await page.route(list, (route) => route.fulfill({ status: 403 }));
+				await refresh();
+				await expect(page.getByText("Access unavailable")).toBeVisible();
+				await expect(page.getByRole("progressbar")).toHaveCount(0);
+				expect(errors).toEqual([]);
+				await page.close();
+				continue;
+			}
 			if (mode === "standalone")
 				await expect(page.getByRole("progressbar")).toHaveCount(2);
 			else
 				await expect(page.getByText("Usage unavailable").first()).toBeVisible();
 			if (mode === "kubernetes") {
 				await expect(row("global")).toContainText("PartiallyValid");
-				await expect(row("per-key-budgets")).toContainText(
-					"EnforcementUnavailable",
-				);
+				await expect(row("per-key-budgets")).toContainText("Not enforced");
 				await row("global").click();
 				await expect(
 					page.getByText("Unknown time zone · Using UTC"),
@@ -59,7 +120,6 @@ async function run() {
 				await expect(page.getByText("EnforcementUnavailable")).toHaveCount(0);
 			}
 			await snap("list");
-			const input = page.getByRole("textbox", { name: "Search budgets" });
 			await input.fill("PER-key");
 			await expect(row("global")).toHaveCount(0);
 			await row("per-key-budgets").click();
@@ -69,6 +129,11 @@ async function run() {
 					page.getByText("Unknown dimension: department"),
 				).toBeVisible();
 			else await expect(page.getByText(/department/)).toHaveCount(0);
+			if (mode === "standalone") {
+				await expect(
+					page.getByText("Used 0 tokens · Remaining 25 tokens"),
+				).toBeVisible();
+			}
 			await snap("details");
 			await input.fill("no-such-budget");
 			await expect(page.getByText("No matching budgets")).toBeVisible();

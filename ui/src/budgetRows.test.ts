@@ -27,11 +27,12 @@ const base: BudgetRow = {
 	namespace: 'platform',
 	cluster: 'mgmt'
 };
-const active = { ...base, budgetStatus: { usage: { exceeded: false } } } as BudgetRow;
+const window = { start: 0, end: null, expired: false };
+const active = { ...base, budgetStatus: { window, usage: { exceeded: false } } } as BudgetRow;
 const exceeded = {
 	...base,
 	id: 'engineering',
-	budgetStatus: { usage: { exceeded: true } }
+	budgetStatus: { window, usage: { exceeded: true } }
 } as BudgetRow;
 test('counts only measured budgets and keeps a disabled budget searchable', () => {
 	const rows = [active, exceeded, { ...active, enforced: 'False' as const }];
@@ -106,4 +107,44 @@ test('wire decimals retain exact nanodollars and integral token amounts', () => 
 		['0.00', '0']
 	])
 		assert.equal(decimalAmount(input), expected);
+});
+
+test('only current authorized measurements contribute to multi-entry totals', () => {
+	assert.ok(active.budgetStatus);
+	const usage = {
+		used: '1',
+		remaining: '9',
+		exceeded: false,
+		start: 0,
+		end: Date.now() + 60000,
+		observed: Date.now()
+	};
+	const row: BudgetRow = {
+		...base,
+		enforced: 'True',
+		value: { budgets: [entry, { ...entry, name: 'other' }] },
+		entryUsage: { weekly: usage, other: usage }
+	};
+	assert.equal(budgetState(row), 'within');
+	assert.equal(budgetState({ ...row, partial: true }), 'unknown');
+	assert.equal(budgetState({ ...row, enforced: 'Unknown' }), 'unknown');
+	assert.equal(budgetState({ ...row, entryUsage: { weekly: usage } }), 'unknown');
+	assert.equal(
+		budgetState({ ...row, entryUsage: { weekly: { ...usage, exceeded: true } } }),
+		'exceeded'
+	);
+	assert.equal(
+		budgetState({
+			...row,
+			entryUsage: { weekly: usage, other: { ...usage, end: Date.now(), exceeded: true } }
+		}),
+		'unknown'
+	);
+	assert.equal(
+		budgetState({
+			...active,
+			budgetStatus: { ...active.budgetStatus, window: { ...window, durationMs: 1, expired: true } }
+		}),
+		'unknown'
+	);
 });
