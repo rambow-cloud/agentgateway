@@ -2221,7 +2221,12 @@ mod tests {
 			}],
 		);
 		let catalog = llm::catalog::ModelCatalog::from_json(
-			r#"{"providers":{"openai":{"models":{"medium":{"modalities":{"input":["text"],"output":["text"]},"limits":{"output":100},"capabilities":{"toolCall":false}}}}}"#,
+			&serde_json::json!({"providers":{"openai":{"models":{"medium":{
+					"modalities":{"input":["text"],"output":["text"]},
+					"limits":{"output":100},
+					"capabilities":{"toolCall":false}
+			}}}}})
+			.to_string(),
 		);
 		let chat = "/v1/chat/completions";
 		let gemini = "/v1beta/models/smart:generateContent";
