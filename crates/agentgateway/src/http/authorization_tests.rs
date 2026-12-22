@@ -497,3 +497,47 @@ roleBindings:
 	let ops = req(json!({"sub":"bob","groups":["ops"]}));
 	assert!(http.validate(&Executor::new_request_snapshot(ops.as_ref())));
 }
+
+#[tokio::test]
+async fn constant_dimensions_cannot_grant_anonymous_traffic_roles() {
+	let config = r#"
+config:
+  standardAttributes:
+    tier: "'shared'"
+roleBindings:
+- roles: [staff]
+  subjects: [{tier: shared}]
+"#;
+	let rules = crate::roles::with_file(config, async {
+		let rule: RuleSet = serde_json::from_value(json!({"rules":["ent.has_role('staff')"]}))?;
+		Ok(RuleSets::from(vec![rule]))
+	})
+	.await
+	.unwrap();
+	let mut request = ::http::Request::new(Body::empty());
+	let mut source: SourceContext = serde_json::from_value(json!({"address":"10.0.0.1"})).unwrap();
+	source.tls_info = Some(Default::default());
+	request.extensions_mut().insert(source.clone());
+	let echo = tool_context("server", "echo");
+	let check = |request: &mut crate::http::Request, allowed| {
+		assert_eq!(rules.validate(&Executor::new_request(request)), allowed);
+		let snapshot = cel::snapshot_request(request, false);
+		assert_eq!(
+			rules.validate(&Executor::new_mcp(Some(&snapshot), &echo)),
+			allowed
+		);
+	};
+	check(&mut request, false);
+	request
+		.extensions_mut()
+		.insert(crate::http::basicauth::Claims {
+			username: "alice".into(),
+		});
+	check(&mut request, true);
+	request
+		.extensions_mut()
+		.remove::<crate::http::basicauth::Claims>();
+	source.tls_info.as_mut().unwrap().certificate = Some("test-client".into());
+	request.extensions_mut().insert(source);
+	check(&mut request, true);
+}

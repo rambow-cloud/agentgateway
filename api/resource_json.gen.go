@@ -2382,6 +2382,50 @@ func (this *ModelRoute_ConcreteModel) UnmarshalJSON(b []byte) error {
 	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
 }
 
+// MarshalJSON is a custom marshaler for TrafficRoleBindings
+func (this *TrafficRoleBindings) MarshalJSON() ([]byte, error) {
+	str, err := ResourceMarshaler.MarshalToString(this)
+	return []byte(str), err
+}
+
+// UnmarshalJSON is a custom unmarshaler for TrafficRoleBindings
+func (this *TrafficRoleBindings) UnmarshalJSON(b []byte) error {
+	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
+}
+
+// MarshalJSON is a custom marshaler for TrafficRoleBindings_Binding
+func (this *TrafficRoleBindings_Binding) MarshalJSON() ([]byte, error) {
+	str, err := ResourceMarshaler.MarshalToString(this)
+	return []byte(str), err
+}
+
+// UnmarshalJSON is a custom unmarshaler for TrafficRoleBindings_Binding
+func (this *TrafficRoleBindings_Binding) UnmarshalJSON(b []byte) error {
+	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
+}
+
+// MarshalJSON is a custom marshaler for TrafficRoleBindings_Subject
+func (this *TrafficRoleBindings_Subject) MarshalJSON() ([]byte, error) {
+	str, err := ResourceMarshaler.MarshalToString(this)
+	return []byte(str), err
+}
+
+// UnmarshalJSON is a custom unmarshaler for TrafficRoleBindings_Subject
+func (this *TrafficRoleBindings_Subject) UnmarshalJSON(b []byte) error {
+	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
+}
+
+// MarshalJSON is a custom marshaler for TrafficRoleBindings_Values
+func (this *TrafficRoleBindings_Values) MarshalJSON() ([]byte, error) {
+	str, err := ResourceMarshaler.MarshalToString(this)
+	return []byte(str), err
+}
+
+// UnmarshalJSON is a custom unmarshaler for TrafficRoleBindings_Values
+func (this *TrafficRoleBindings_Values) UnmarshalJSON(b []byte) error {
+	return ResourceUnmarshaler.Unmarshal(bytes.NewReader(b), this)
+}
+
 var (
 	ResourceMarshaler   = &jsonpb.Marshaler{}
 	ResourceUnmarshaler = &jsonpb.Unmarshaler{AllowUnknownFields: true}

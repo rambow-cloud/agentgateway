@@ -1154,6 +1154,7 @@ message TrafficPolicySpec {
     repeated string allow = 1;
     repeated string deny = 2;
     repeated string require = 3;
+    TrafficRoleBindings role_bindings = 4;
   }
   message JWTProvider {
     // JWT issuer that must match the 'iss' claim
@@ -1900,6 +1901,7 @@ message BackendPolicySpec {
     repeated string allow = 1;
     repeated string deny = 2;
     repeated string require = 3;
+    TrafficRoleBindings role_bindings = 4;
   }
 
   message McpAuthentication {
@@ -2693,4 +2695,22 @@ message ModelRoute {
   // Internal LLM router backend populated by this model. Empty uses the
   // legacy listener-scoped implicit model route.
   string router_key = 9;
+}
+
+// A version-consistent snapshot scoped to the authorization policy. The
+// controller removes invalid subjects and includes only referenced roles.
+message TrafficRoleBindings {
+  map<string, string> expressions = 1;
+  repeated Binding bindings = 2;
+
+  message Binding {
+    repeated string roles = 1;
+    repeated Subject subjects = 2;
+  }
+  message Subject {
+    map<string, Values> dimensions = 1;
+  }
+  message Values {
+    repeated string values = 1;
+  }
 }
