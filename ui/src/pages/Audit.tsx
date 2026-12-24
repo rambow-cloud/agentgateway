@@ -15,6 +15,7 @@ interface AuditEvent {
 	persistence: string;
 	occurredMs: number;
 	actor: string;
+	actorName?: string;
 	origin: string;
 	action: string;
 	resource: string;
@@ -39,12 +40,24 @@ export function AuditPage() {
 		<History
 			key={JSON.stringify([access.subject, access.platformAdmin])}
 			subject={access.subject}
+			platformAdmin={access.platformAdmin}
+			selfName={runtime.data?.user?.name || runtime.data?.user?.email}
 			canExport={!!access.auditExport}
 		/>
 	);
 }
 
-function History({ subject, canExport }: { subject: string | null; canExport: boolean }) {
+function History({
+	subject,
+	platformAdmin,
+	selfName,
+	canExport
+}: {
+	subject: string | null;
+	platformAdmin: boolean;
+	selfName?: string | null;
+	canExport: boolean;
+}) {
 	const [filters, setFilters] = useState('');
 	const [pages, setPages] = useState<string[]>([]);
 	const [invalid, setInvalid] = useState(false);
@@ -52,7 +65,7 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 	if (pages.length) params.set('before', pages[pages.length - 1]);
 	const search = params.toString();
 	const query = useQuery({
-		queryKey: ['managementAudit', search, subject],
+		queryKey: ['managementAudit', search, subject, platformAdmin],
 		queryFn: () => requestJson<Page>(`/api/audit?${search}`),
 		retry: false,
 		gcTime: 0
@@ -114,6 +127,7 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 							<Form.Item key={label} name={label.toLowerCase()} label={label}>
 								<Input
 									allowClear
+									placeholder={label === 'Actor' ? 'Exact subject ID' : undefined}
 									type={label === 'From' || label === 'To' ? 'datetime-local' : 'text'}
 								/>
 							</Form.Item>
@@ -144,6 +158,10 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 											{row.requestId}
 										</Typography.Text>
 										Identity source · {row.origin}
+										Subject{' '}
+										<Typography.Text code copyable>
+											{row.actor}
+										</Typography.Text>
 										{row.resourceId && (
 											<>
 												Resource ID{' '}
@@ -159,7 +177,27 @@ function History({ subject, canExport }: { subject: string | null; canExport: bo
 							}}
 							columns={[
 								{ title: 'Time', render: (_, row) => new Date(row.occurredMs).toLocaleString() },
-								{ title: 'Actor', dataIndex: 'actor' },
+								{
+									title: 'Actor',
+									render: (_, row) => {
+										const name =
+											row.origin === 'idp'
+												? row.actorName || (row.actor === subject && selfName)
+												: row.origin === 'admin'
+													? 'Local administrator'
+													: 'Unknown actor';
+										if (!name || name === row.actor) return row.actor;
+										return (
+											<div title={row.actorName ? 'Current directory name' : undefined}>
+												<strong>{name}</strong>
+												<br />
+												<Typography.Text type="secondary" copyable>
+													{row.actor}
+												</Typography.Text>
+											</div>
+										);
+									}
+								},
 								{
 									title: 'Organization / workspace',
 									render: (_, row) =>

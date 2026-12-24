@@ -34,6 +34,14 @@ async function run() {
 		await page.mouse.move(0, 0);
 		await page.screenshot({
 			path: path.join(process.env.AGW_SCREENSHOTS, name + ".png"),
+			mask: [
+				page.locator(".user-menu"),
+				page
+					.locator(".settings-content .ant-descriptions-item")
+					.filter({ hasText: /^(Account|Namespace)/ })
+					.locator(".ant-descriptions-item-content"),
+			],
+			maskColor: "#c6cbd8",
 			animations: "disabled",
 			fullPage: true,
 		});
@@ -51,17 +59,25 @@ async function run() {
 		expect(links.map(([label]) => label)).toEqual([
 			"Dashboard",
 			"Playground",
-			"Tracing",
+			...(folder === "standalone" ? ["Tracing", "Analytics"] : []),
 			"Cost Management",
 			...(folder === "standalone" ? ["Dimensions"] : []),
-			"Virtual Keys",
+			...(folder === "standalone" ? ["Virtual Keys"] : []),
 			"Gateways",
 			"Routes",
 			"Destinations",
 			"Models",
 			"Policies",
+			...(folder === "standalone"
+				? ["Providers", "LLM Policies", "Guardrails", "Set up MCP"]
+				: []),
 			"Users & roles",
+			...(folder === "standalone" ? ["Audit log", "Authentication"] : []),
+			...(folder === "kubernetes" ? ["Role bindings"] : []),
 			"Client Setup",
+			...(folder === "standalone"
+				? ["CEL Playground", "Raw Configuration"]
+				: []),
 			"Settings",
 		]);
 		await expect(page.locator("body")).not.toContainText("Loading traffic");
@@ -106,6 +122,7 @@ async function run() {
 				await search.clear();
 			}
 			if (label === "Destinations") {
+				await expect(by("link", "Configure")).toHaveCount(0);
 				await field("Search destinations").fill("chat-provider");
 				await expect(by("cell", "chat")).toBeVisible();
 				await click("chat-provider");
@@ -178,12 +195,15 @@ async function run() {
 		for (const [label, title] of [
 			["Policies", "Policies"],
 			["Playground", "LLM Playground"],
-			["Tracing", "Tracing"],
+			...(folder === "standalone" ? [["Tracing", "Tracing"]] : []),
+			...(folder === "standalone" ? [["Providers", "Providers"]] : []),
 			["Client Setup", "Client Setup"],
-			["Settings", "Settings"],
+			["Settings", "UI"],
 			["Cost Management", "Cost Management"],
 			["Users & roles", "Organizations & access"],
-			["Virtual Keys", "API Keys"],
+			folder === "standalone"
+				? ["Virtual Keys", "API Keys"]
+				: ["Role bindings", "Role bindings"],
 		]) {
 			await open(label);
 			await expect(by("heading", title).first()).toBeVisible();
@@ -194,11 +214,27 @@ async function run() {
 				const tabs = page
 					.getByRole("navigation", { name: "Settings" })
 					.getByRole("link");
-				await expect(tabs).toHaveText(["UI", "Client Setup", "Observability"]);
+				await expect(tabs).toHaveText([
+					"UI",
+					"Client defaults",
+					"Observability",
+				]);
+				await expect(page.locator(".configuration-links")).toHaveCount(0);
+				await snap(folder + "/settings-ui");
+				await page.setViewportSize({ width: 390, height: 844 });
+				await expect(page.locator(".mobile-nav-trigger")).toHaveText(
+					"Settings",
+				);
+				await expect(page.locator(".settings-content")).toBeVisible();
+				expect(
+					await page
+						.locator(".settings-content")
+						.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+				).toBe(true);
+				await snap(folder + "/settings-mobile");
+				await page.setViewportSize({ width: 1360, height: 1000 });
 				await tabs.last().click();
-				await expect(
-					page.getByText("Request logs", { exact: true }).first(),
-				).toBeVisible();
+				await expect(by("heading", "Observability")).toBeVisible();
 			}
 			if (label === "Playground") {
 				await expect(page.locator("body")).not.toContainText(
@@ -239,10 +275,12 @@ async function run() {
 			process.env.AGW_STANDALONE_URL &&
 			(await verifyConsole(process.env.AGW_STANDALONE_URL, "standalone"));
 		const managed = await verifyConsole(process.env.AGW_TEST_URL, "kubernetes");
-		// TokenReview accounts have no grant on the native dimensions ConfigMap.
+		// Same links for shared capabilities. Managed inventory has no local editors.
 		if (standalone)
-			expect(managed).toEqual(
-				standalone.filter(([label]) => label !== "Dimensions"),
+			expect(managed.filter(([name]) => name !== "Role bindings")).toEqual(
+				standalone.filter(([name]) =>
+					managed.some(([label]) => name === label),
+				),
 			);
 		await open("Policies");
 		await expect(row("chat")).toContainText("Attached");
@@ -254,7 +292,7 @@ async function run() {
 		await expect(by("button", "Delete")).toHaveCount(0);
 		await page.keyboard.press("Escape");
 		await click("Toggle theme");
-		await by("link", "Virtual Keys").click();
+		await by("link", "Role bindings").click();
 		await page.reload();
 		await expect(row("git")).toContainText("External");
 		await row("git").getByRole("button", { name: "View" }).click();

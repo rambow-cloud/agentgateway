@@ -1,4 +1,4 @@
-import { expect, type Request, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 import {
 	configWithClaudeSubscriptionKey,
@@ -41,9 +41,14 @@ test('core pages render with mocked gateway data', async ({ page }) => {
 
 	for (const [path, heading] of pages) {
 		if (path !== '/') {
-			const link = page.locator(`:is(.nav-list,.configuration-links) a[href="${path}"]`).first();
-			if (!(await link.count())) await page.locator('.nav-list a[href="/settings"]').click();
-			await link.click();
+			const collection = {
+				'/llm/models': 'models',
+				'/traffic/gateways': 'gateways',
+				'/traffic/routes': 'routes'
+			}[path as string];
+			const target = collection ? '/inventory/' + collection : path;
+			await page.locator(`aside nav a[href="${target}"]`).click();
+			if (collection) await page.getByRole('link', { name: 'Configure', exact: true }).click();
 		}
 		await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
 		await expect(page.locator('body')).not.toContainText('Configuration API unavailable');
@@ -407,41 +412,32 @@ test('onboards LLM and MCP onto the UI gateway when present', async ({ page }) =
 	await expect(page.locator('.nav-list').getByRole('link', { name: 'Gateways' })).toBeVisible();
 });
 
-for (const delayed of ['first', 'second']) {
-	test(`shows the welcome screen when the ${delayed} runtime request resolves last`, async ({
+for (const delayed of [1, 2]) {
+	test(`waits for access before onboarding with runtime request ${delayed} delayed`, async ({
 		page
 	}) => {
 		await mockGateway(page, {
 			config: {},
-			gateways: {
-				default: {
-					port: 4000
-				}
-			},
-			ui: {
-				gateways: 'default'
-			}
+			gateways: { default: { port: 4000 } },
+			ui: { gateways: 'default' }
 		});
-		let runtimeRequests = 0;
-		let held: Request | undefined;
-		let otherFinished = () => {};
-		const otherResponse = new Promise<void>(resolve => {
-			otherFinished = resolve;
+		// Shell verifies access before mounting the page that checks the config dump.
+		let release = () => {};
+		const gate = new Promise<void>(resolve => {
+			release = resolve;
 		});
-		page.on('requestfinished', request => {
-			if (request !== held && new URL(request.url()).pathname === '/api/runtime') otherFinished();
-		});
+		let requests = 0;
 		await page.route('**/api/runtime', async route => {
-			const request = runtimeRequests++ === 0 ? 'first' : 'second';
-			if (request === delayed) {
-				held = route.request();
-				await otherResponse;
-				await new Promise(resolve => setTimeout(resolve, 250));
-			}
+			if (++requests === delayed) await gate;
 			await route.fallback();
 		});
 		await page.goto('/');
-
+		await expect.poll(() => requests).toBe(delayed);
+		if (delayed === 1) {
+			await expect(page.locator('aside nav a')).toHaveCount(0);
+			await expect(page.locator('main')).toBeEmpty();
+		}
+		release();
 		await expect(page.getByRole('heading', { name: 'Welcome to Agentgateway' })).toBeVisible();
 	});
 }
@@ -2562,7 +2558,7 @@ test('multiselect popup fits long options inside the filter row', async ({ page 
 	await page.goto('/llm/analytics');
 	await summary;
 	const row = page.locator('.analytics-controls-left');
-	await expect(row.locator('.multi-check')).toHaveCount(6);
+	await expect(row.locator('.multi-check')).toHaveCount(7);
 	const rowBox = await row.boundingBox();
 	if (!rowBox) throw new Error('filter row is not visible');
 	const popup = page.locator('.ant-select-dropdown:visible');
@@ -2713,15 +2709,15 @@ test('Standalone directory limits navigation, issues personal keys and refreshes
 					{ id: 'eng', organization: 'acme', name: 'Engineering', allowedModels: ['team/*'] }
 				],
 				bindings: [
-					{ scope, role: revision === 6 ? 'developer' : 'viewer', allowedModels: ['team/fast'] }
+					{ scope, role: revision < 8 ? 'developer' : 'viewer', allowedModels: ['team/fast'] }
 				],
-				keys: [],
+				keys: revision === 7 ? [{ id: 'new-key', name: 'Personal', scope }] : [],
 				permissions: {
 					manageOrganizations: false,
 					manageWorkspaces: [],
 					manageMembers: [],
 					editBindings: [],
-					issueKeys: revision === 6 ? [scope] : []
+					issueKeys: revision < 8 ? [scope] : []
 				}
 			}
 		});
@@ -2730,7 +2726,13 @@ test('Standalone directory limits navigation, issues personal keys and refreshes
 	await expect(page.getByRole('heading', { name: 'Organizations & access' })).toBeVisible();
 	await expect(page.locator('.nav-list a[href="/access/api-keys"]')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Add organization' })).toHaveCount(0);
+	await expect(page).toHaveURL(/access\/directory$/);
 	await page.getByRole('tab', { name: 'Memberships' }).click();
+	await page.reload();
+	await expect(page.getByRole('tab', { name: 'Memberships' })).toHaveAttribute(
+		'aria-selected',
+		'true'
+	);
 	await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);
 	await page.getByRole('button', { name: 'Issue key' }).click();
 	const dialog = page.getByRole('dialog');
@@ -2738,8 +2740,13 @@ test('Standalone directory limits navigation, issues personal keys and refreshes
 	await dialog.getByRole('button', { name: 'Issue key' }).click();
 	await expect(dialog).toContainText('one-time-test-key');
 	expect(writes).toEqual([['6', { action: 'issueKey', name: 'Personal', scope }]]);
-	await dialog.getByRole('button', { name: 'Done' }).click();
-	await expect(page.getByText('Viewer', { exact: true })).toBeVisible();
+	revision = 8;
+	await page.evaluate(() =>
+		document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+	);
+	await expect(dialog).toHaveCount(0);
+	await expect(page.getByText('one-time-test-key')).toHaveCount(0);
+	await expect(page.getByRole('cell', { name: /^Viewer / })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Issue key' })).toHaveCount(0);
 });
 
@@ -2825,7 +2832,7 @@ test('Standalone organization admin cannot grant self and missing issuance permi
 	);
 	await page.goto('/access/directory');
 	await page.getByRole('tab', { name: 'Memberships' }).click();
-	await expect(page.getByText('Developer', { exact: true })).toBeVisible();
+	await expect(page.getByRole('cell', { name: /^Developer / })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Issue key' })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);
 	await page.getByRole('tab', { name: 'Workspaces' }).click();
@@ -2838,6 +2845,7 @@ test('Standalone organization admin cannot grant self and missing issuance permi
 test('Standalone account switches clear key plaintext and open drafts', async ({ page }) => {
 	const gateway = await mockGateway(page);
 	let subject = 'alice';
+	let issued = false;
 	const changeAccount = async (next: string) => {
 		subject = next;
 		gateway.useHybridStore({ access: { subject, platformAdmin: false } });
@@ -2853,18 +2861,19 @@ test('Standalone account switches clear key plaintext and open drafts', async ({
 			expect(route.request().headers()['x-agentgateway-expected-subject']).toBe(
 				encodeURIComponent(JSON.stringify(subject))
 			);
+			issued = true;
 			return route.fulfill({ json: { generation: 2, key: 'secret-for-alice' } });
 		}
 		const scope = { organization: 'a', workspace: 'w', user: subject };
 		return route.fulfill({
 			json: {
-				generation: 1,
+				generation: issued ? 2 : 1,
 				principal: { subject, platformAdmin: false },
 				organizations: [],
 				workspaces: [],
 				users: [],
 				bindings: [{ scope, role: 'developer', allowedModels: [] }],
-				keys: [],
+				keys: issued && subject === 'alice' ? [{ id: 'issued', name: 'draft', scope }] : [],
 				permissions: {
 					manageOrganizations: false,
 					manageWorkspaces: [],
@@ -2946,7 +2955,7 @@ test('Standalone removal confirms the organization and exact personal key', asyn
 	await page
 		.getByRole('row')
 		.filter({ hasText: 'south' })
-		.getByRole('button', { name: 'Remove' })
+		.getByRole('button', { name: 'Archive' })
 		.click();
 	await expect(dialog).toContainText('south / ops');
 	await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -3009,7 +3018,7 @@ test('platform key deletion distinguishes same-named keys in different organizat
 
 test('audit grant shows denied changes and separates viewing from export', async ({ page }) => {
 	const gateway = await mockGateway(page);
-	const access = { subject: 'sara', platformAdmin: false, audit: true, auditExport: false };
+	const access = { subject: 'sara', platformAdmin: true, audit: true, auditExport: false };
 	gateway.useHybridStore({ access });
 	const seen: string[] = [];
 	await page.route('**/api/audit*', route => {
@@ -3025,6 +3034,7 @@ test('audit grant shows denied changes and separates viewing from export', async
 						resourceId: '',
 						occurredMs: 1781000000000,
 						actor: 'alice',
+						actorName: access.platformAdmin ? 'Alice Example' : undefined,
 						origin: 'idp',
 						action: 'saveBinding',
 						resource: 'membership',
@@ -3041,6 +3051,15 @@ test('audit grant shows denied changes and separates viewing from export', async
 	});
 	await page.goto('/access/audit');
 	await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
+	await expect(page.getByRole('row').filter({ hasText: 'alice' })).toContainText('Denied');
+	await expect(page.getByTitle('Current directory name')).toContainText('Alice Example');
+	access.platformAdmin = false;
+	gateway.useHybridStore({ access });
+	await page.evaluate(() =>
+		document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+	);
+	await expect.poll(() => seen.length).toBeGreaterThan(1);
+	await expect(page.getByText('Alice Example')).toHaveCount(0);
 	await expect(page.getByRole('row').filter({ hasText: 'alice' })).toContainText('Denied');
 	await expect(page.getByText('Export page')).toHaveCount(0);
 	await page.getByLabel('Actor', { exact: true }).fill('alice');
@@ -3304,4 +3323,239 @@ test('Audit archive highlights retries and disables removal on legal hold', asyn
 	await expect(page.getByRole('button', { name: 'Delete expired batch' })).toBeEnabled();
 	await page.getByRole('button', { name: 'Delete expired batch' }).click();
 	await expect(page.getByText('Delete expired batch batch123?')).toBeVisible();
+});
+
+test('navigation keeps editors discoverable without a second menu in Settings', async ({
+	page
+}) => {
+	test.slow();
+	const gateway = await mockGateway(page);
+	gateway.useHybridStore({ access: { subject: 'demo', platformAdmin: true, audit: true } });
+	await page.route('**/api/audit*', route => route.fulfill({ json: { events: [] } }));
+	for (const tab of ['ui', 'client-setup', 'observability']) {
+		await page.goto('/settings/' + tab);
+		await expect(page.getByRole('navigation', { name: 'Settings' }).getByRole('link')).toHaveText([
+			'UI',
+			'Client defaults',
+			'Observability'
+		]);
+		await expect(page.locator('.configuration-links')).toHaveCount(0);
+	}
+	const links = page.locator('aside nav a');
+	const hrefs = await links.evaluateAll(a => a.map(i => i.getAttribute('href')));
+	expect(new Set(hrefs).size).toBe(hrefs.length);
+	for (const [path, name] of [
+		['/access/audit', 'Audit log'],
+		['/access/authentication', 'Authentication'],
+		['/raw-config', 'Raw Configuration'],
+		['/cel', 'CEL Playground'],
+		['/llm/models', 'Models'],
+		['/llm/policies', 'LLM Policies'],
+		['/llm/guardrails', 'Guardrails'],
+		['/llm/analytics', 'Analytics'],
+		['/mcp/servers', 'MCP Servers'],
+		['/traffic/gateways', 'Gateways'],
+		['/traffic/routes', 'Routes']
+	]) {
+		await page.goto(path);
+		await expect(page.locator('aside .ant-menu-item-selected')).toHaveText(name);
+		await expect(page.locator('aside .ant-menu-item-selected')).toBeInViewport();
+		await expect(page.locator('.section-bar')).toContainText(name);
+	}
+	await page.setViewportSize({ width: 390, height: 844 });
+	for (const [path, name] of [
+		['/access/audit', 'Audit log'],
+		['/llm/models', 'Configure Models']
+	]) {
+		await page.goto(path);
+		await expect(page.locator('.mobile-nav-trigger')).toHaveText(name);
+		await expect(page.locator('body')).not.toContainText('Unable to verify access');
+	}
+});
+
+test('Providers has a separate list and accepts legacy links', async ({ page }) => {
+	await mockGateway(page);
+	await page.goto('/inventory/destinations');
+	await expect(page.getByRole('heading', { name: 'Destinations' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Configure', exact: true })).toHaveCount(0);
+	await page.goto('/llm/providers');
+	await expect(page.getByRole('heading', { name: 'Providers', exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Edit provider openai-shared' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Add model', exact: true })).toHaveCount(0);
+	for (const provider of ['openai-shared', 'new']) {
+		await page.goto('/llm/providers?provider=' + provider);
+		await expect(page.getByRole('dialog')).toBeVisible();
+		await expect(page).toHaveURL(
+			provider === 'new' ? /#add=provider$/ : /#provider=openai-shared$/
+		);
+	}
+});
+
+test('read-only and fleet sessions retain page context without write links', async ({ page }) => {
+	const gateway = await mockGateway(page);
+	const configureSession = gateway.useHybridStore;
+	for (const flags of [{ configReadOnly: true }, { fleet: { name: 'edge', gateway: 'test' } }]) {
+		configureSession(flags);
+		await page.goto('/inventory/models');
+		await expect(page.getByRole('heading', { name: 'Models' })).toBeVisible();
+		await expect(page.getByRole('link', { name: 'Configure', exact: true })).toHaveCount(0);
+		await page.goto('/llm/models');
+		await expect(page.locator('aside .ant-menu-item-selected')).toHaveText('Models');
+		await expect(
+			page.getByRole('button', { name: /^(Edit model|Delete model|Add model|Add virtual model)$/ })
+		).toHaveCount(0);
+		await page.goto('/llm/models?provider=openai-shared');
+		await expect(page.getByRole('heading', { name: 'LLM Models' })).toBeVisible();
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await page.goto('/llm/providers#add=provider');
+		await expect(page.getByRole('heading', { name: 'Providers' })).toBeVisible();
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await expect(page.getByRole('button', { name: /Add provider|Delete provider/ })).toHaveCount(0);
+	}
+});
+
+test('Inventory opens the selected gateway, model, provider or HTTP route after reload', async ({
+	page
+}) => {
+	test.slow();
+	const config = populatedConfig();
+	config.binds = [];
+	config.gateways = { '123': { port: 8900 } };
+	const provider = 'team/east+west';
+	(config.llm as { providers: unknown[] }).providers.push({ name: provider, provider: 'openai' });
+	await mockGateway(page, config);
+	await page.route('**/api/config/resources/traffic.route', route =>
+		route.fulfill({
+			json: {
+				resources: [
+					{
+						kind: 'traffic.route',
+						id: '42',
+						source: 'file',
+						value: { name: '42', gateways: ['123'], backends: [] }
+					}
+				]
+			}
+		})
+	);
+	await page.goto('/llm/providers?provider=' + encodeURIComponent(provider));
+	await expect(page.getByRole('dialog')).toBeVisible();
+	for (const [collection, name, kind] of [
+		['gateways', '123', 'gateway'],
+		['destinations', provider, 'provider'],
+		['models', 'fast', 'model'],
+		['routes', '42', 'HTTP route']
+	]) {
+		await page.goto('/inventory/' + collection);
+		await page.getByRole('button', { name, exact: true }).click();
+		const detail = page.url();
+		await page.getByRole('link', { name: 'Edit ' + kind, exact: true }).click();
+		await expect(page.getByRole('dialog')).toBeVisible();
+		await page.reload();
+		await expect(page.getByRole('dialog')).toBeVisible();
+		await page.goBack();
+		await expect(page).toHaveURL(detail);
+	}
+});
+
+test('XDS provider deep links never mount a writable editor', async ({ page }) => {
+	await mockXdsGateway(page);
+	await page.goto('/llm/providers?provider=new');
+	await expect(page.getByText('Provider configuration unavailable')).toBeVisible();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('legacy redirects select the destination and keep browser history clean', async ({ page }) => {
+	await mockGateway(page);
+	for (const [legacy, destination, label] of [
+		['/llm/keys', '/access/api-keys', 'Virtual Keys'],
+		['/llm/client-setup', '/access/client-setup', 'Client Setup'],
+		['/mcp/client-setup', '/access/client-setup', 'Client Setup'],
+		['/settings', '/settings/ui', 'Settings']
+	]) {
+		await page.goto('/inventory/destinations');
+		await expect(page.getByRole('heading', { name: 'Destinations' })).toBeVisible();
+		await page.goto(legacy);
+		await expect(page).toHaveURL(destination);
+		await expect(page.locator('aside .ant-menu-item-selected')).toHaveText(label);
+		await page.goBack();
+		await expect(page).toHaveURL('/inventory/destinations');
+	}
+});
+
+test('telemetry and analytics capabilities gate navigation and dashboard requests', async ({
+	page
+}) => {
+	const { useHybridStore: configureSession } = await mockGateway(page);
+	const summaries: string[] = [];
+	page.on('request', r => {
+		if (r.url().endsWith('/api/logs/analytics/summary')) summaries.push(r.url());
+	});
+	for (const [telemetry, logs, analytics] of [
+		[true, true, false],
+		[true, false, false],
+		[false, true, true],
+		[true, false, true],
+		[true, true, true]
+	]) {
+		configureSession({
+			features: {
+				telemetry,
+				logAccess: { logs, analytics, settings: false, ownLogs: true, ownAnalytics: true }
+			}
+		});
+		await page.goto('/');
+		await expect(page.getByRole('heading', { name: 'Gateway Overview' })).toBeVisible();
+		const nav = page.getByRole('navigation', { name: 'Primary' });
+		await expect(nav.getByRole('link', { name: 'Tracing' })).toHaveCount(telemetry && logs ? 1 : 0);
+		await expect(nav.getByRole('link', { name: 'Analytics' })).toHaveCount(
+			telemetry && analytics ? 1 : 0
+		);
+		if (!telemetry || !analytics) expect(summaries).toHaveLength(0);
+	}
+});
+
+test('cost tabs follow browser history and only recognize supported catalog anchors', async ({
+	page
+}) => {
+	await mockGateway(page);
+	const selected = (name: string) =>
+		expect(page.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true');
+	await page.goto('/llm/costs#unrelated');
+	await selected('Budgets');
+	await page.getByRole('tab', { name: 'Model Cost Catalog' }).click();
+	await expect(page).toHaveURL(/tab=catalog/);
+	await page.reload();
+	await selected('Model Cost Catalog');
+	await page.goBack();
+	await selected('Budgets');
+	await page.goto('/llm/costs#provider=openai&model=example');
+	await page.reload();
+	await selected('Model Cost Catalog');
+});
+
+test('revoking analytics clears cached totals without reloading the dashboard', async ({
+	page
+}) => {
+	const gateway = await mockGateway(page);
+	const access = { subject: 'demo', platformAdmin: true };
+	gateway.useHybridStore({ access });
+	await page.goto('/');
+	await expect(page.locator('.traffic-totals')).toBeVisible();
+	gateway.useHybridStore({
+		access,
+		features: {
+			logAccess: {
+				logs: true,
+				analytics: false,
+				settings: false,
+				ownLogs: false,
+				ownAnalytics: true
+			}
+		}
+	});
+	await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+	await expect(page.getByText('Traffic metrics are restricted.')).toBeVisible();
+	await expect(page.locator('.traffic-totals')).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'Analytics', exact: true })).toHaveCount(0);
 });

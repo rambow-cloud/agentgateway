@@ -25,6 +25,7 @@ import {
 	StatusBanner,
 	Tooltip
 } from '@/components/Primitives';
+import { useStickyQueryParam } from '@/drawerRouteState';
 import type {
 	RouteMatch as GeneratedRouteMatch,
 	LocalAttachedRoute,
@@ -450,12 +451,17 @@ function GatewayRoutesEditorPage() {
 			...rows('tcp', tcpRouteQuery.data?.resources)
 		];
 	}, [routeQuery.data, tcpRouteQuery.data]);
-	const [editing, setEditing] = useState<{
+	const [draft, setEditing] = useState<{
 		kind: RouteKind;
 		routeIndex?: number;
 		resourceId?: string;
 		route: LocalAttachedGatewayRoute;
 	} | null>(null);
+	const [httpRoute, setHttpRoute] = useStickyQueryParam('httpRoute');
+	const selected =
+		httpRoute &&
+		routes.find(r => r.kind === 'http' && 'id:' + r.resourceId === httpRoute && r.resourceId);
+	const editing = draft ?? (selected || null);
 	const editingFileDiff =
 		Boolean(editing) &&
 		!(hybrid && (!editing?.resourceId || databaseRoute(editing.kind, editing.resourceId)));
@@ -486,6 +492,7 @@ function GatewayRoutesEditorPage() {
 
 	function closeEditor() {
 		setEditing(null);
+		if (httpRoute) setHttpRoute(null, 'replace');
 	}
 
 	function cancelEditor() {

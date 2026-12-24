@@ -100,9 +100,13 @@ export function ModelInventory({
 										)}
 										<td>
 											<div className="inventory-name">
-												<button type="button" onClick={item.onEdit}>
-													{item.name}
-												</button>
+												{item.editable ? (
+													<button type="button" onClick={item.onEdit}>
+														{item.name}
+													</button>
+												) : (
+													item.name
+												)}
 												{item.warnings.length > 0 && (
 													<Tooltip content={item.warnings.join(' ')}>
 														<TriangleAlert size={15} aria-label="Model warnings" />

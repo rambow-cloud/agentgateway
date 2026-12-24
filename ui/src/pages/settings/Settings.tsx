@@ -1,12 +1,13 @@
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { Descriptions, Menu, Space, Tag } from 'antd';
+import { Descriptions, Flex, Menu, Tag } from 'antd';
 
 import { PageHeader, Panel } from '@/components/Primitives';
 import { useRuntimeInfo } from '@/hooks';
+import { canConfigure } from '@/navigation';
 
 export const settingsTabs = [
 	{ to: '/settings/ui', label: 'UI' },
-	{ to: '/settings/client-setup', label: 'Client Setup' },
+	{ to: '/settings/client-setup', label: 'Client defaults' },
 	{ to: '/settings/observability', label: 'Observability' }
 ] as const;
 
@@ -16,37 +17,7 @@ export function SettingsLayout() {
 	const cfg = runtime?.config;
 	const ui = runtime?.ui;
 	const session = ui?.governance;
-	const editors = ui?.features?.configuration !== false;
-	const shortcuts = editors
-		? [
-				...(ui?.access?.audit ? [{ to: '/access/audit', label: 'Audit log' }] : []),
-				{ to: '/access/authentication', label: 'Authentication' },
-				{ to: '/raw-config', label: 'Raw Configuration' },
-				{ to: '/cel', label: 'CEL Playground' },
-				...(cfg?.llm
-					? [
-							{ to: '/llm/models', label: 'LLM Models' },
-							{ to: '/llm/policies', label: 'LLM Policies' },
-							{ to: '/llm/guardrails', label: 'Guardrails' },
-							{ to: '/llm/analytics', label: 'Analytics' }
-						]
-					: [{ to: '/llm/get-started', label: 'Set up LLM' }]),
-				...(cfg?.mcp
-					? [
-							{ to: '/mcp/servers', label: 'MCP Servers' },
-							{ to: '/mcp/policies', label: 'MCP Policies' },
-							{ to: '/mcp/playground', label: 'MCP Playground' }
-						]
-					: [{ to: '/mcp/get-started', label: 'Set up MCP' }]),
-				...(cfg?.traffic
-					? [
-							{ to: '/traffic/gateways', label: 'Traffic Gateways' },
-							...(cfg.binds ? [{ to: '/traffic/listeners', label: 'Listeners' }] : []),
-							{ to: '/traffic/routes', label: 'Traffic Routes' }
-						]
-					: [{ to: '/traffic/get-started', label: 'Set up Traffic' }])
-			]
-		: [];
+	const editors = !!cfg && !!ui && canConfigure(ui);
 	const active = settingsTabs.find(tab => pathname.endsWith(tab.to));
 	function details() {
 		if (active?.to === '/settings/client-setup')
@@ -63,7 +34,7 @@ export function SettingsLayout() {
 					key: 'logs',
 					label: 'Request logs',
 					children:
-						ui?.features?.telemetry === false ? (
+						ui?.features?.telemetry === false || ui?.features?.logAccess?.logs === false ? (
 							'No source configured'
 						) : (
 							<Link to="/llm/logs" search={{ view: 'requests' }}>
@@ -81,18 +52,33 @@ export function SettingsLayout() {
 			{
 				key: 'store',
 				label: 'Configuration',
-				children: editors ? ui?.configStoreMode : 'Externally managed'
+				children:
+					ui?.features?.configuration === false
+						? 'Externally managed'
+						: ui?.fleet
+							? 'Managed by Fleet'
+							: 'Read only'
 			},
-			{ key: 'account', label: 'Account', children: runtime?.user?.subject ?? 'Local' },
+			{
+				key: 'account',
+				label: 'Account',
+				children: runtime?.user?.name || runtime?.user?.email || runtime?.user?.subject || 'Local'
+			},
 			...(session
 				? [
 						{ key: 'scope', label: 'Namespace', children: session.namespace },
 						{
 							key: 'grants',
 							label: 'Permissions',
-							children: Object.keys(session.permissions)
-								.sort()
-								.map(k => <Tag key={k}>{k}</Tag>)
+							children: (
+								<Flex wrap gap={4}>
+									{Object.keys(session.permissions)
+										.sort()
+										.map(k => (
+											<Tag key={k}>{k}</Tag>
+										))}
+								</Flex>
+							)
 						}
 					]
 				: [])
@@ -119,22 +105,19 @@ export function SettingsLayout() {
 				/>
 			</nav>
 			<div className="settings-content page-stack">
-				<PageHeader title="Settings" />
-				<Panel>
-					<Descriptions column={1} size="small" items={details()} />
-				</Panel>
-				{shortcuts.length > 0 && (
-					<Panel>
-						<Space wrap size="middle" className="configuration-links">
-							{shortcuts.map(item => (
-								<Link key={item.to} to={item.to}>
-									{item.label}
-								</Link>
-							))}
-						</Space>
-					</Panel>
+				{editors && ui?.configStoreMode && active?.to === '/settings/ui' && (
+					<small className="muted">Configuration storage · {ui.configStoreMode}</small>
 				)}
-				{editors && <Outlet />}
+				{editors ? (
+					<Outlet />
+				) : (
+					<>
+						<PageHeader title={active?.label ?? 'Settings'} />
+						<Panel>
+							<Descriptions column={1} size="small" items={details()} />
+						</Panel>
+					</>
+				)}
 			</div>
 		</div>
 	);

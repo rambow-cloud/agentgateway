@@ -37,6 +37,7 @@ import { ApiError } from '@/api/base';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { ResourceMappings } from '@/components/ResourceMappings';
+import { useStickyQueryParam } from '@/drawerRouteState';
 import { invalidateConfigViews, useRuntimeInfo } from '@/hooks';
 
 const isArchive = (change: Change) =>
@@ -149,7 +150,7 @@ function DirectoryPage({
 	const [filter, setFilter] = useState<string>();
 	const [activity, setActivity] = useState<string>();
 	const [search, setSearch] = useState('');
-	const [tab, setTab] = useState('organizations');
+	const [requestedTab, setTab] = useStickyQueryParam('tab');
 	const query = useQuery({
 		queryKey: ['accessDirectory', expected],
 		queryFn: async () => {
@@ -166,7 +167,7 @@ function DirectoryPage({
 		},
 		retry: false,
 		refetchInterval: editor ? false : 10000,
-		refetchOnWindowFocus: !editor,
+		refetchOnWindowFocus: editor ? false : 'always',
 		gcTime: 0
 	});
 	const data = query.data;
@@ -198,6 +199,17 @@ function DirectoryPage({
 	const activeKey = data.keys.find(k => k.id === activity && k.activity);
 	const p = data.permissions;
 	const managedOrgs = new Set(p.manageWorkspaces);
+	const tab =
+		requestedTab &&
+		(['organizations', 'workspaces', 'users', 'groups', 'requests', 'memberships', 'keys'].includes(
+			requestedTab
+		) ||
+			(requestedTab === 'mappings' && mappingSubject) ||
+			(requestedTab === 'archive' && data.archived?.length) ||
+			(requestedTab === 'sync' && p.manageOrganizations && !readOnly && data.sync?.length) ||
+			(requestedTab === 'reviews' && (p.manageOrganizations || managedOrgs.size)))
+			? requestedTab
+			: 'organizations';
 	const managedPlaces = new Set(p.manageMembers.map(placeId));
 	const reviews = new Map(data.reviews?.map(r => [scopeId(r.binding.scope), r]));
 	const exitTasks = {

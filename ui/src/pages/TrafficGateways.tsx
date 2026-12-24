@@ -82,7 +82,13 @@ export function TrafficGatewaysPage() {
 	const upsertResource = useUpsertConfigResource();
 	const deleteResource = useDeleteConfigResource();
 	const help = useSchemaHelp();
-	const [drawer, setDrawer] = useStickyQueryParam('gateway');
+	const [legacyDrawer, setLegacyDrawer] = useStickyQueryParam('gateway');
+	const [gatewayId, setGatewayId] = useStickyQueryParam('gatewayId');
+	const drawer = gatewayId?.startsWith('id:') ? gatewayId.slice(3) : legacyDrawer;
+	function setDrawer(next: string | null, mode: 'push' | 'replace' = 'push') {
+		if (gatewayId) setGatewayId(null, 'replace');
+		setLegacyDrawer(next, mode);
+	}
 	const [migrationOpen, setMigrationOpen] = useState(false);
 	const gatewayMap = useMemo(
 		() => trafficGatewayMap(gatewayQuery.data?.resources),

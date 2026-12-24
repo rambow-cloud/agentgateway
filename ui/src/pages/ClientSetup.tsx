@@ -53,6 +53,7 @@ import {
 	wildcardMatchesModel,
 	wildcardModelPrefix
 } from '@/modelResolution';
+import { canConfigure } from '@/navigation';
 import { DesktopSetup } from '@/pages/ClientDesktop';
 import { McpClientSection, mcpClientRecipes } from '@/pages/McpClientSetup';
 import { requestableDumpModelNames } from '@/pages/models/dumpModels';
@@ -249,11 +250,7 @@ function ClientSetupContent() {
 	const validBase = validClientUrl(effectiveBaseUrl);
 	const ready = openCode || (!!requestModel && !requestModel.includes('<model>'));
 	const canSuggestSignIn =
-		runtime.data?.config?.ui &&
-		runtime.data.ui.features?.configuration !== false &&
-		!runtime.data.ui.configReadOnly &&
-		runtime.data.ui.configStoreMode !== 'readOnly' &&
-		(!integration || supportedOAuth);
+		runtime.data?.config?.ui && canConfigure(runtime.data.ui) && (!integration || supportedOAuth);
 	const uiPolicies = useConfigResourcesByKind('ui.policy', { enabled: !!canSuggestSignIn });
 	const uiSso =
 		runtime.data?.user?.canLogout ||
@@ -346,11 +343,15 @@ function ClientSetupContent() {
 								)}
 								{!dumpMode && !ready && !modelOptions.length && !modelsLoading && (
 									<span className="muted">
-										{modelsHidden ? (
+										{modelsHidden || !canSuggestSignIn ? (
 											'Ask your team for the model name.'
 										) : (
 											<>
-												Enter a model name or <Link to="/llm/models">add a model</Link>.
+												Enter a model name or{' '}
+												<Link className="context-link" to="/llm/models">
+													add a model
+												</Link>
+												.
 											</>
 										)}
 									</span>
@@ -503,9 +504,14 @@ function ClientSetupContent() {
 					)}
 				</Panel>
 			)}
+			{canSuggestSignIn && !(uiSso && missingClient) && (
+				<Link className="context-link" to="/settings/client-setup">
+					Edit client defaults
+				</Link>
+			)}
 			{canSuggestSignIn && uiSso && missingClient && (
 				<small className="muted">
-					<Link to="/settings/client-setup">
+					<Link className="context-link" to="/settings/client-setup">
 						{issuerAuth && !codexAuth ? 'Set up Codex sign-in' : 'Set up client sign-in'}
 					</Link>
 				</small>
