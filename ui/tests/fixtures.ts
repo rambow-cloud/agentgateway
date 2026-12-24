@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { dump, load } from 'js-yaml';
 
+import type { RuntimeInfo } from '@/api/runtimeApi';
 import { llmSettingsFields, mcpSettingsFields } from '@/config';
 import type { DumpModel, StoresDump } from '@/gateway-admin';
 import { mcpResourceId, trimTrailingSlash } from '@/mcp';
@@ -579,6 +580,7 @@ export async function mockGateway(page: Page, initialConfig: TestConfig = popula
 	const mcpHeaders: Array<Record<string, string>> = [];
 	let configStoreMode: 'file' | 'hybrid' = 'file';
 	let access: {
+		features?: RuntimeInfo['ui']['features'];
 		fleet?: { name: string; gateway: string };
 		metering?: boolean;
 		auditArchive?: boolean;

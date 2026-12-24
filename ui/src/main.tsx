@@ -33,7 +33,7 @@ import { LoginPage } from '@/pages/Login';
 import { AnalyticsPage, LogsPage } from '@/pages/Logs';
 import { McpPlaygroundPage } from '@/pages/McpPlayground';
 import { McpServersPage } from '@/pages/McpServers';
-import { ModelsPage } from '@/pages/Models';
+import { ModelsPage, ProvidersPage } from '@/pages/Models';
 import { PlaygroundPage } from '@/pages/Playground';
 import { McpPoliciesPage, PoliciesPage } from '@/pages/Policies';
 import { AuthenticationSettingsPage } from '@/pages/settings/AuthenticationSettings';
@@ -133,18 +133,16 @@ const llmGetStartedRoute = createRoute({
 const providersRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/llm/providers',
+	component: configurationPage(ProvidersPage),
 	beforeLoad: ({ location }) => {
 		const provider = new URLSearchParams(location.searchStr).get('provider');
-		throw redirect({
-			to: '/llm/models',
-			replace: true,
-			hash:
-				provider === 'new'
-					? 'add=provider'
-					: provider
-						? `provider=${encodeURIComponent(provider)}`
-						: ''
-		});
+		if (provider)
+			throw redirect({
+				to: '/llm/providers',
+				replace: true,
+				search: {},
+				hash: provider === 'new' ? 'add=provider' : 'provider=' + encodeURIComponent(provider)
+			});
 	}
 });
 
@@ -356,6 +354,9 @@ const observabilitySettingsRoute = createRoute({
 });
 
 function RawConfigRoute() {
+	const runtime = useRuntimeInfo().data;
+	if (!runtime?.config && runtime?.ui.gatewayMode !== 'xds')
+		return <StatusBanner state="info" title="Configuration unavailable" />;
 	return (
 		<React.Suspense
 			fallback={

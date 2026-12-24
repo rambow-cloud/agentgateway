@@ -479,6 +479,15 @@ async fn authorize_route(
 				.map_err(resource_api_error)?;
 			let directory = crate::rbac::Directory::read(&snapshot.resources)?;
 			principal.check_session(&directory)?;
+			if request.uri().path() == "/api/audit" && principal.audit {
+				let names = audit::ActorNames::visible(
+					directory,
+					principal.subject.as_deref(),
+					principal.platform_admin,
+					&rbac.issuer,
+				);
+				request.extensions_mut().insert(Arc::new(names));
+			}
 		}
 		request.extensions_mut().insert(principal);
 	}
@@ -1270,7 +1279,15 @@ async fn list_resources(
 	resources.retain(|r| matches!(&r.value, ResourceValue::Json(v) if auth.allows(r.kind, &r.id, v, management::Access::View)));
 	for row in &mut resources {
 		if auth.permissions.is_some()
-			&& crate::config_store::is_api_key_kind(row.kind)
+			&& (crate::config_store::is_api_key_kind(row.kind)
+				|| matches!(
+					row.kind,
+					ConfigResourceKind::LlmProvider
+						| ConfigResourceKind::LlmModel
+						| ConfigResourceKind::TrafficGateway
+						| ConfigResourceKind::TrafficRoute
+						| ConfigResourceKind::TrafficTcpRoute
+				))
 			&& let ResourceValue::Json(value) = &row.value
 		{
 			row.editable = Some(
@@ -2591,6 +2608,10 @@ policies:
 				let body = String::from_utf8(body.to_vec()).unwrap();
 				assert!(body.contains("public"), "{body}");
 				assert_eq!(body.contains("private"), admin, "{body}");
+				if !admin && path.ends_with("traffic.route") {
+					let rows: Value = serde_json::from_str(&body).unwrap();
+					assert_eq!(rows["resources"][0]["editable"], true, "{body}");
+				}
 			}
 		}
 		assert!(fs_err::read_to_string(path).unwrap().contains("private"));

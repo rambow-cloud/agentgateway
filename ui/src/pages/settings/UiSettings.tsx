@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 
 import { ConfigDiffSaveActions } from '@/components/ConfigDiffDrawer';
@@ -49,13 +50,18 @@ export function UiSettingsPage() {
 			policiesDisabled={!selectedGateway}
 			policiesDisabledReason="UI policies require the UI to be exposed on a gateway."
 			beforePolicies={
-				<UiGatewayPanel
-					config={rawConfig.data}
-					gateways={gateways}
-					gatewaysForbidden={gatewayQuery.forbidden}
-					selectedGateway={selectedGateway}
-					configError={runtimeConfigError(runtime.data)}
-				/>
+				<>
+					<UiGatewayPanel
+						config={rawConfig.data}
+						gateways={gateways}
+						gatewaysForbidden={gatewayQuery.forbidden}
+						selectedGateway={selectedGateway}
+						configError={runtimeConfigError(runtime.data)}
+					/>
+					<Link className="context-link" to="/access/authentication">
+						Manage UI sign-in and traffic authentication
+					</Link>
+				</>
 			}
 			onSavePolicy={(next, key, value) => {
 				next.ui ??= {};

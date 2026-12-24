@@ -1,12 +1,16 @@
-import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { Button, Dropdown, Layout, Menu, type MenuProps } from 'antd';
 import {
+	BarChart3,
+	Bolt,
 	Bot,
+	Boxes,
 	Braces,
 	Building2,
 	Cable,
 	ChevronDown,
 	Coins,
+	FileCode,
 	GitFork,
 	Globe,
 	Home,
@@ -22,6 +26,8 @@ import {
 	Plug,
 	Route,
 	ScrollText,
+	Server,
+	Shield,
 	ShieldCheck,
 	SlidersHorizontal,
 	Sun,
@@ -37,8 +43,8 @@ import logoLight from '@/assets/agw-light.svg';
 import { buildVersionLabel } from '@/buildVersion';
 import { preloadEditors } from '@/components/lazyEditor';
 import { StatusBanner, Tooltip, useDismissiblePopover } from '@/components/Primitives';
-import { useConfigDumpMode, useRuntimeInfo } from '@/hooks';
-import { AccessPage } from '@/pages/Access';
+import { useRuntimeInfo } from '@/hooks';
+import { canConfigure, showCosts, showKeys } from '@/navigation';
 import { collections } from '@/pages/Inventory';
 import { useTheme } from '@/theme';
 
@@ -46,29 +52,31 @@ type NavItemConfig = {
 	to: string;
 	label: string;
 	icon: React.ComponentType<{ size?: number }>;
-	placeholder?: boolean;
 	heading?: boolean;
 	configure?: string;
-	exact?: boolean;
 };
 
-const projectLinks = [
-	{
-		label: 'GitHub',
-		href: 'https://github.com/agentgateway/agentgateway',
-		icon: GitFork
-	},
-	{
-		label: 'Documentation',
-		href: 'https://agentgateway.dev/docs/standalone/latest/',
-		icon: Globe
-	},
-	{
-		label: 'Feedback',
-		href: 'https://github.com/agentgateway/agentgateway/issues/new?title=UI%20feedback%3A%20&body=Thanks%20for%20trying%20the%20agentgateway%20UI.%0A%0AWhat%20happened%3F%0A%0AWhat%20did%20you%20expect%20instead%3F%0A%0AAny%20screenshots%2C%20logs%2C%20or%20config%20that%20would%20help%3F',
-		icon: MessageSquarePlus
-	}
-] as const;
+const project = 'https://github.com/rambow-cloud/agentgateway';
+function projectLinks(managed: boolean) {
+	return [
+		{ label: 'Project on GitHub', href: project, icon: GitFork },
+		{
+			label: 'Deployment documentation',
+			href: project + '/blob/dev/deploy/enterprise/' + (managed ? 'KUBERNETES.md' : 'README.md'),
+			icon: Globe
+		},
+		{
+			label: 'Public feedback · omit private data',
+			href: project + '/issues/new',
+			icon: MessageSquarePlus
+		},
+		{
+			label: 'Upstream agentgateway',
+			href: 'https://github.com/agentgateway/agentgateway',
+			icon: GitFork
+		}
+	];
+}
 
 export function Shell() {
 	const router = useRouterState();
@@ -87,17 +95,24 @@ export function Shell() {
 		}
 		previous.current = subject;
 	}, [navigate, subject, router.location.pathname]);
-	const mode = useConfigDumpMode();
-	const dumpMode = mode.data?.mode === 'dump';
+
+	const dumpMode = runtime.data?.ui.gatewayMode === 'xds';
 	useEffect(preloadEditors, []);
 	const access = runtime.data?.ui.access;
 	const restricted =
 		access &&
 		!access.platformAdmin &&
+		router.location.pathname !== '/access/directory' &&
 		!(access.audit && router.location.pathname === '/access/audit');
-	const navGroups = navigationGroups(runtime.data?.ui, dumpMode);
+	const navGroups =
+		runtime.data && !runtime.isError ? navigationGroups(runtime.data, dumpMode) : [];
 	return (
-		<AppLayout navGroups={navGroups} user={runtime.data?.user} build={runtime.data?.build}>
+		<AppLayout
+			managed={runtime.data?.ui.gatewayMode === 'managed'}
+			navGroups={navGroups}
+			user={runtime.isError ? undefined : runtime.data?.user}
+			build={runtime.data?.build}
+		>
 			{runtime.data?.configReload && !runtime.data.configReload.synchronized && (
 				<StatusBanner state="warn" title="Configuration reload failed">
 					The last configuration reload was rejected, so the gateway is still running the previous
@@ -114,11 +129,12 @@ export function Shell() {
 					{runtime.error.message}
 				</StatusBanner>
 			) : runtime.isPending ? null : restricted ? (
-				<AccessPage />
+				<Navigate to="/access/directory" replace />
 			) : (
 				<Outlet
 					key={JSON.stringify([
 						runtime.data.user?.subject,
+						runtime.data.ui.access,
 						runtime.data.ui.governance,
 						runtime.data.ui.features?.keyAccess,
 						runtime.data.ui.features?.logAccess,
@@ -132,11 +148,13 @@ export function Shell() {
 }
 
 function AppLayout({
+	managed,
 	navGroups,
 	user,
 	build,
 	children
 }: {
+	managed: boolean;
 	navGroups: ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }>;
 	user?: RuntimeUser | null;
 	build?: RuntimeInfo['build'];
@@ -147,15 +165,22 @@ function AppLayout({
 	const { theme, toggleTheme } = useTheme();
 	const [collapsed, setCollapsed] = useState(false);
 	const nav = navGroups.flatMap(group => group.items);
-	const matchedNav = nav
-		.filter(item => navItemActive(item, router.location.pathname))
-		.sort((left, right) => right.to.length - left.to.length)[0];
-	const currentNav = matchedNav ?? nav[0];
-	const CurrentIcon = currentNav.icon;
-	const selectedKeys =
-		(matchedNav || router.location.pathname === '/') && !currentNav.placeholder
-			? [currentNav.to]
-			: [];
+	const path = router.location.pathname;
+	const matchedNav = nav.find(
+		item => path === item.to || (item.to === '/settings' && path.startsWith('/settings/'))
+	);
+	const parent = collections.find(item => item.configure === path);
+	const owner = matchedNav ?? nav.find(item => item.to === '/inventory/' + parent?.key);
+	const title = matchedNav?.label ?? (owner ? 'Configure ' + owner.label : 'Unavailable');
+	const CurrentIcon = owner?.icon ?? MenuIcon;
+	const selectedKeys = owner ? [owner.to] : [];
+	const primary = useRef<HTMLElement>(null);
+	useEffect(() => {
+		if (!collapsed && owner?.to)
+			primary.current
+				?.querySelector('.ant-menu-item-selected')
+				?.scrollIntoView({ block: 'nearest' });
+	}, [collapsed, owner?.to]);
 	const menuItems: MenuProps['items'] = navGroups.map(group => ({
 		type: 'group',
 		key: group.title,
@@ -184,7 +209,7 @@ function AppLayout({
 						<small title={build.gitRevision}>{buildVersionLabel(build.version)}</small>
 					)}
 				</Link>
-				<nav className="nav-list" aria-label="Primary">
+				<nav ref={primary} className="nav-list" aria-label="Primary">
 					<Menu
 						mode="inline"
 						inlineIndent={9}
@@ -202,13 +227,13 @@ function AppLayout({
 					>
 						<Button type="text" className="mobile-nav-trigger" icon={<MenuIcon size={17} />}>
 							<CurrentIcon size={16} />
-							<span>{currentNav.label}</span>
+							<span>{title}</span>
 						</Button>
 					</Dropdown>
 				</div>
 				{user && <UserMenu user={user} />}
 				<div className="sidebar-links">
-					{projectLinks.map(link => {
+					{projectLinks(managed).map(link => {
 						const Icon = link.icon;
 						return (
 							<Tooltip content={link.label} key={link.href} side="top">
@@ -243,12 +268,10 @@ function AppLayout({
 						aria-controls="app-sidebar"
 						onClick={() => setCollapsed(!collapsed)}
 					/>
-					{matchedNav?.heading ? (
-						<h1>{matchedNav.label}</h1>
-					) : (
-						matchedNav && <span>{matchedNav.label}</span>
+					{matchedNav?.heading ? <h1>{matchedNav.label}</h1> : owner && <span>{title}</span>}
+					{matchedNav?.configure && !router.location.search.resource && (
+						<Link to={matchedNav.configure}>Configure</Link>
 					)}
-					{matchedNav?.configure && <Link to={matchedNav.configure}>Configure</Link>}
 				</header>
 				<Layout.Content className="content">{children}</Layout.Content>
 			</Layout>
@@ -313,19 +336,17 @@ function UserMenu({ user }: { user: RuntimeUser }) {
 	);
 }
 
-function navigationGroups(
-	ui: RuntimeInfo['ui'] | undefined,
-	dumpMode: boolean
-): ReadonlyArray<{ title: string; items: readonly NavItemConfig[] }> {
-	const access = ui?.access;
+function navigationGroups({ ui, config }: RuntimeInfo, dumpMode: boolean) {
+	const { access, features } = ui;
+	const grants = ui.governance?.permissions;
 	const directory = { to: '/access/directory', label: 'Users & roles', icon: Building2 };
-	const accessItems = [
-		directory,
-		...(access?.audit ? [{ to: '/access/audit', label: 'Audit log', icon: ScrollText }] : [])
-	];
-	if (access && !access.platformAdmin) return [{ title: 'Access', items: accessItems }];
-	const features = ui?.features;
-	const grants = ui?.governance?.permissions;
+	const audit = access?.audit && { to: '/access/audit', label: 'Audit log', icon: ScrollText };
+	if (access && !access.platformAdmin)
+		return [{ title: 'Access', items: audit ? [directory, audit] : [directory] }];
+	const local = !!config && !dumpMode && features?.configuration !== false;
+	const writable = local && canConfigure(ui);
+	const playground = features?.playground !== false;
+	const logs = features?.logAccess;
 	const groups: Array<{ title: string; items: NavItemConfig[] }> = [];
 	function group(title: string, ...items: (NavItemConfig | false | undefined)[]) {
 		const visible = items.filter((item): item is NavItemConfig => !!item);
@@ -334,46 +355,27 @@ function navigationGroups(
 	group(
 		'',
 		{ to: '/', label: 'Dashboard', icon: Home },
-		!dumpMode && { to: '/llm/playground', label: 'Playground', icon: Play },
+		!dumpMode && playground && { to: '/llm/playground', label: 'Playground', icon: Play },
 		!dumpMode && canCompose(ui) && { to: '/composable-mcp', label: 'Composable MCP', icon: Cable },
 		!dumpMode &&
-			features?.logAccess?.logs === false &&
-			features.logAccess.analytics && {
-				to: '/llm/analytics',
-				label: 'Analytics',
-				icon: ScrollText
-			},
+			features?.telemetry !== false &&
+			logs?.logs !== false && { to: '/llm/logs', label: 'Tracing', icon: ScrollText },
 		!dumpMode &&
-			features?.logAccess?.logs !== false && {
-				to: '/llm/logs',
-				label: 'Tracing',
-				icon: ScrollText
-			},
-		!dumpMode && features?.connectors && { to: '/connectors', label: 'Connectors', icon: Plug },
+			features?.telemetry !== false &&
+			(logs?.analytics ?? local) && { to: '/llm/analytics', label: 'Analytics', icon: BarChart3 },
+		!dumpMode && showCosts(ui) && { to: '/llm/costs', label: 'Cost Management', icon: Coins },
 		!dumpMode &&
 			features?.costManagement !== false &&
-			(!grants || !!grants.budgets || !!grants['llm.budget']) && {
-				to: '/llm/costs',
-				label: 'Cost Management',
-				icon: Coins
-			},
-		!dumpMode &&
 			features?.dimensions && {
 				to: '/llm/dimensions',
 				label: 'Dimensions',
 				icon: ListTree,
 				heading: true
 			},
-		!dumpMode &&
-			features?.costManagement !== false &&
-			(!features?.keyAccess || features.keyAccess.viewGlobal || features.keyAccess.viewLlm) &&
-			(!grants || !!grants.virtualKeys || !!grants.roles) && {
-				to: '/access/api-keys',
-				label: 'Virtual Keys',
-				icon: KeyRound
-			},
-		ui?.metering && { to: '/accounting', label: 'Usage & statements', icon: Coins },
-		!!ui?.fleet?.name && { to: '/fleet', label: `Fleet · ${ui?.fleet?.name}`, icon: Network }
+		!dumpMode && showKeys(ui) && { to: '/access/api-keys', label: 'Virtual Keys', icon: KeyRound },
+		!dumpMode && features?.connectors && { to: '/connectors', label: 'Connectors', icon: Plug },
+		ui.metering && { to: '/accounting', label: 'Usage & statements', icon: Coins },
+		!!ui.fleet?.name && { to: '/fleet', label: 'Fleet · ' + ui.fleet.name, icon: Network }
 	);
 	group(
 		'Inventory',
@@ -384,28 +386,49 @@ function navigationGroups(
 					{ to: '/traffic/listeners', label: 'Listeners', icon: Network }
 				]
 			: collections.map(({ key, label, icon, configure }) => ({
-					to: `/inventory/${key}`,
+					to: '/inventory/' + key,
 					label,
 					icon,
 					heading: true,
-					configure:
-						ui && !ui.configReadOnly && ui.configStoreMode !== 'readOnly' ? configure : undefined
+					configure: writable ? configure : undefined
 				}))),
-		{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck }
+		{ to: '/traffic/policies', label: 'Policies', icon: ShieldCheck },
+		local && config?.binds && { to: '/traffic/listeners', label: 'Listeners', icon: Network },
+		writable &&
+			!config?.traffic && { to: '/traffic/get-started', label: 'Set up Traffic', icon: Route }
 	);
+	if (local) {
+		group(
+			'LLM',
+			writable && !config?.llm && { to: '/llm/get-started', label: 'Set up LLM', icon: Bot },
+			config?.llm && { to: '/llm/providers', label: 'Providers', icon: Boxes },
+			config?.llm && { to: '/llm/policies', label: 'LLM Policies', icon: Bolt },
+			config?.llm && { to: '/llm/guardrails', label: 'Guardrails', icon: Shield }
+		);
+		group(
+			'MCP',
+			writable && !config?.mcp && { to: '/mcp/get-started', label: 'Set up MCP', icon: Plug },
+			config?.mcp && { to: '/mcp/servers', label: 'MCP Servers', icon: Server },
+			config?.mcp && { to: '/mcp/policies', label: 'MCP Policies', icon: ShieldCheck },
+			config?.mcp && { to: '/mcp/playground', label: 'MCP Playground', icon: Play }
+		);
+	}
 	group(
 		'Access',
-		...(access || ui?.directorySubject || ui?.mappingSubject || grants?.access ? [directory] : []),
-		{ to: '/access/client-setup', label: 'Client Setup', icon: Cable },
-		dumpMode
-			? { to: '/cel', label: 'CEL Playground', icon: Braces }
-			: { to: '/settings', label: 'Settings', icon: SlidersHorizontal }
+		!!(access || ui.directorySubject || ui.mappingSubject || grants?.access) && directory,
+		audit,
+		local && { to: '/access/authentication', label: 'Authentication', icon: ShieldCheck },
+		!dumpMode &&
+			features?.costManagement !== false &&
+			!showKeys(ui) &&
+			!!grants?.roles && { to: '/access/api-keys', label: 'Role bindings', icon: KeyRound },
+		playground && { to: '/access/client-setup', label: 'Client Setup', icon: Cable }
+	);
+	group(
+		'Tools',
+		(local || dumpMode) && { to: '/cel', label: 'CEL Playground', icon: Braces },
+		local && { to: '/raw-config', label: 'Raw Configuration', icon: FileCode },
+		!dumpMode && { to: '/settings', label: 'Settings', icon: SlidersHorizontal }
 	);
 	return groups;
-}
-
-function navItemActive(item: { to: string; exact?: boolean }, path: string) {
-	if (item.to === '/') return path === '/';
-	if (item.exact) return path === item.to;
-	return path === item.to || path.startsWith(`${item.to}/`);
 }
