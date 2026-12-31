@@ -9,6 +9,7 @@ import { analyticsSummary } from '@/api/logsApi';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { PageHeader, Panel, StatusBanner } from '@/components/Primitives';
 import { useConfigDumpMode, useConfigResourcesByKind, useRuntimeInfo } from '@/hooks';
+import { canConfigure } from '@/navigation';
 import { DestinationDetails } from '@/pages/DestinationDetails';
 import { DumpPoliciesPage } from '@/pages/DumpPolicies';
 import { PolicyDetails, policySummary } from '@/pages/PolicyInventory';
@@ -37,7 +38,7 @@ export const collections = [
 		label: 'Destinations',
 		kind: 'llm.provider',
 		icon: Server,
-		configure: '/llm/models'
+		configure: undefined
 	},
 	{ key: 'models', label: 'Models', kind: 'llm.model', icon: Bot, configure: '/llm/models' }
 ] as const;
@@ -49,19 +50,19 @@ function InventoryCount({ item }: { item: Collection }) {
 		view: item.key === 'destinations' ? 'destinations' : undefined
 	});
 	const Icon = item.icon;
+	if (query.forbidden || query.error)
+		return (
+			<div className="inventory-count">
+				<Icon size={18} />
+				<span>{item.label}</span>
+				<strong>{query.forbidden ? 'Restricted' : 'Unavailable'}</strong>
+			</div>
+		);
 	return (
 		<Link to="/inventory/$collection" params={{ collection: item.key }} className="inventory-count">
 			<Icon size={18} />
 			<span>{item.label}</span>
-			<strong>
-				{query.forbidden
-					? 'Restricted'
-					: query.error
-						? 'Unavailable'
-						: query.data?.partial
-							? 'Partial'
-							: (query.data?.resources?.length ?? '…')}
-			</strong>
+			<strong>{query.data?.partial ? 'Partial' : (query.data?.resources?.length ?? '…')}</strong>
 			<ChevronRight size={15} />
 		</Link>
 	);
@@ -69,9 +70,18 @@ function InventoryCount({ item }: { item: Collection }) {
 
 export function Dashboard() {
 	const runtime = useRuntimeInfo();
-	const telemetry = Boolean(runtime.data) && runtime.data?.ui.features?.telemetry !== false;
+	const features = runtime.data?.ui.features;
+	const telemetry = Boolean(runtime.data) && features?.telemetry !== false;
+	const analytics = features?.logAccess?.analytics !== false;
 	const stats = useQuery({
-		queryKey: ['dashboard', runtime.data?.user?.subject],
+		queryKey: [
+			'dashboard',
+			runtime.data?.user?.subject,
+			runtime.data?.ui.access,
+			runtime.data?.ui.governance,
+			telemetry,
+			features?.logAccess
+		],
 		queryFn: ({ signal }) =>
 			analyticsSummary(
 				{
@@ -83,7 +93,7 @@ export function Dashboard() {
 				},
 				signal
 			),
-		enabled: telemetry,
+		enabled: telemetry && analytics,
 		retry: false,
 		staleTime: 30000,
 		gcTime: 0
@@ -129,7 +139,7 @@ export function Dashboard() {
 						)}
 					</div>
 				</div>
-				{total ? (
+				{telemetry && analytics && total ? (
 					<>
 						<div className="traffic-totals">
 							{[
@@ -177,11 +187,13 @@ export function Dashboard() {
 					</>
 				) : (
 					<span className="muted-copy">
-						{!telemetry
-							? 'Connect a telemetry source to see request volume, token usage and errors.'
-							: stats.error
-								? 'Traffic data is unavailable. Check logging and access permissions.'
-								: 'Loading traffic…'}
+						{!analytics
+							? 'Traffic metrics are restricted.'
+							: !telemetry
+								? 'Connect a telemetry source to see request volume, token usage and errors.'
+								: stats.error
+									? 'Traffic data is unavailable. Check logging and access permissions.'
+									: 'Loading traffic…'}
 					</span>
 				)}
 			</Panel>
@@ -283,6 +295,75 @@ function ResourceDetails({ row, state }: { row: ConfigResource; state: Inventory
 	);
 }
 
+function ResourceAction({ row }: { row: ConfigResource }) {
+	const runtime = useRuntimeInfo().data;
+	if (!runtime || row.source === 'managed') return null;
+	if (row.resourceKind === 'Backend')
+		return <small>Named backend · managed in the gateway configuration file</small>;
+	if (
+		!canConfigure(runtime.ui) ||
+		row.editable === false ||
+		(runtime.ui.configStoreMode === 'hybrid' && row.source === 'file')
+	)
+		return (
+			<small>
+				{row.source === 'file' ? 'Read only · defined in the configuration file' : 'Read only'}
+			</small>
+		);
+	if (
+		(row.resourceKind && row.resourceKind !== 'Provider') ||
+		(!runtime.config && !row.editable) ||
+		row.id.startsWith('@index:')
+	)
+		return null;
+	switch (row.kind) {
+		case 'llm.provider':
+			return (
+				<Link
+					className="context-link"
+					to="/llm/providers"
+					hash={'provider=' + encodeURIComponent(row.id)}
+				>
+					Edit provider
+				</Link>
+			);
+		case 'llm.model':
+			return (
+				<Link className="context-link" to="/llm/models" hash={'edit=' + encodeURIComponent(row.id)}>
+					Edit model
+				</Link>
+			);
+		case 'traffic.gateway':
+			return (
+				row.id !== 'new' &&
+				!row.id.startsWith('listener:') && (
+					<Link
+						className="context-link"
+						to="/traffic/gateways"
+						search={{ gatewayId: 'id:' + row.id }}
+					>
+						Edit gateway
+					</Link>
+				)
+			);
+		case 'traffic.route':
+			return (
+				runtime.config &&
+				!runtime.config.binds && (
+					<Link
+						className="context-link"
+						to="/traffic/routes"
+						search={{ httpRoute: 'id:' + row.id }}
+					>
+						Edit HTTP route
+					</Link>
+				)
+			);
+		default:
+			return null;
+	}
+}
+
 function Resources({
 	kind,
 	title,
@@ -366,6 +447,7 @@ function Resources({
 			return (
 				<>
 					{warning}
+					<ResourceAction row={selected} />
 					{kind === 'traffic.policy' ? (
 						<PolicyDetails row={selected} back={() => state.change({ resource: undefined })} />
 					) : traffic ? (

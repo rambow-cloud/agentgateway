@@ -212,7 +212,11 @@ export function KeysPage() {
 		return <KeySets key={JSON.stringify(session)} session={session} />;
 	return (
 		<div className="page-stack">
-			{ui.features?.configuration !== false ? <KeysEditor /> : <PageHeader title="API Keys" />}
+			{ui.features?.configuration !== false ? (
+				<KeysEditor />
+			) : (
+				<PageHeader title={session?.permissions.roles ? 'Role bindings' : 'API Keys'} />
+			)}
 			<GovernancePanel kind="roles" />
 		</div>
 	);

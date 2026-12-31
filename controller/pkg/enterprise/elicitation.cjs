@@ -24,7 +24,7 @@ async function run() {
 		});
 		await connect.click();
 		await expect(
-			page.getByText(/Authorization required. Open Elicitations/),
+			page.getByText(/Authorization required. This console cannot complete/),
 		).toBeVisible();
 		await expect(page.locator("body")).not.toContainText(
 			/localhost:8090|private/,

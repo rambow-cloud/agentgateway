@@ -32,7 +32,7 @@ export function ClientSetupSettingsPage() {
 	return (
 		<div className="page-stack">
 			<PageHeader
-				title="Client Setup"
+				title="Client defaults"
 				description="The Client Setup page gives people copy-and-paste instructions for connecting Codex, Claude Code, Cursor and other tools to this gateway. These settings fill in those instructions."
 			/>
 			{error ? (

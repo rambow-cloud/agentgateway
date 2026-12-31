@@ -302,6 +302,18 @@ a {
 	padding: 8px 20px;
 }
 
+.section-bar > a,
+.context-link {
+	color: var(--accent);
+	font-weight: 500;
+	width: fit-content;
+}
+
+.section-bar > a:hover,
+.context-link:hover {
+	text-decoration: underline;
+}
+
 .section-bar > a {
 	margin-left: auto;
 }
@@ -464,6 +476,10 @@ a {
 	display: flex;
 	flex-direction: column;
 	gap: 18px;
+}
+
+.settings-content .ant-descriptions-item-content {
+	overflow-wrap: anywhere;
 }
 
 .settings-layout {

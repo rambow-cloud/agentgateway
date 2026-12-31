@@ -177,7 +177,7 @@ export async function sendMcpJsonRpc(args: {
 			error.error === 'elicitation_required'
 		)
 			throw new Error(
-				'Authorization required. Open Elicitations in the enterprise UI as the same user as your route token. Authorize the pending resource, then retry this request.'
+				'Authorization required. This console cannot complete the pending authorization. Ask your administrator for the trusted authorization portal, authorize as the route token owner, then retry.'
 			);
 	}
 	if (query && !response.ok)

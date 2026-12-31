@@ -21,6 +21,7 @@ export type Item = {
 	stats?: Activity;
 	onEdit: () => void;
 	onDelete: () => void;
+	editable: boolean;
 	fileOwned: boolean;
 	saving: boolean;
 };
@@ -38,26 +39,30 @@ export function ModelActions({ item }: { item: Item }) {
 					search={{ model: item.option }}
 				/>
 			</Tooltip>
-			<Tooltip content="Edit model">
-				<Button
-					type="text"
-					aria-label="Edit model"
-					icon={<Pencil size={15} />}
-					onClick={item.onEdit}
-				/>
-			</Tooltip>
-			<Tooltip
-				content={item.fileOwned ? 'File-owned models cannot be deleted here' : 'Delete model'}
-			>
-				<Button
-					type="text"
-					danger
-					aria-label="Delete model"
-					icon={<Trash2 size={15} />}
-					disabled={item.saving || item.fileOwned}
-					onClick={item.onDelete}
-				/>
-			</Tooltip>
+			{item.editable && (
+				<>
+					<Tooltip content="Edit model">
+						<Button
+							type="text"
+							aria-label="Edit model"
+							icon={<Pencil size={15} />}
+							onClick={item.onEdit}
+						/>
+					</Tooltip>
+					<Tooltip
+						content={item.fileOwned ? 'File-owned models cannot be deleted here' : 'Delete model'}
+					>
+						<Button
+							type="text"
+							danger
+							aria-label="Delete model"
+							icon={<Trash2 size={15} />}
+							disabled={item.saving || item.fileOwned}
+							onClick={item.onDelete}
+						/>
+					</Tooltip>
+				</>
+			)}
 		</div>
 	);
 }

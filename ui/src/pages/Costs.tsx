@@ -32,6 +32,7 @@ import { providerDisplayName, providerReferenceName } from '@/config';
 import { contentKeys } from '@/contentKeys';
 import { configuredCostSources, refreshBaseCostsAndConfigure } from '@/costs';
 import type { Quote } from '@/currency';
+import { useStickyQueryParam } from '@/drawerRouteState';
 import {
 	takeHybridFileWriteOverride,
 	useConfigResourcesByKind,
@@ -166,10 +167,13 @@ function reachablePrices(rows: Price[], models: LlmModel[], providers: LlmProvid
 export function CostsPage() {
 	const ui = useRuntimeInfo().data?.ui;
 	const [quote, setQuote] = useState<Quote>();
-	const initialTab =
-		new URLSearchParams(window.location.search).get('tab') ||
-		(window.location.hash ? 'catalog' : 'budgets');
-	const [tab, setTab] = useState(initialTab);
+	const [requestedTab, setTab] = useStickyQueryParam('tab');
+	const params = new URLSearchParams(window.location.hash.slice(1));
+	const tab =
+		requestedTab ??
+		(window.location.hash === '#add' || (params.has('model') && params.has('provider'))
+			? 'catalog'
+			: 'budgets');
 	const permissions = ui?.governance?.permissions;
 	const items = [];
 	if (ui && ui.features?.costManagement !== false) {

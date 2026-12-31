@@ -340,6 +340,32 @@ pub(super) struct Filter {
 	limit: Option<i64>,
 }
 
+// Resolve from the authorization snapshot, never from an untrusted display claim.
+// An audit grant alone must not grant access to other users' directory profiles.
+#[derive(Default)]
+pub(super) struct ActorNames(std::collections::HashMap<String, String>);
+
+impl ActorNames {
+	pub(super) fn visible(
+		directory: crate::rbac::Directory,
+		subject: Option<&str>,
+		admin: bool,
+		issuer: &str,
+	) -> Self {
+		if directory.issuer != issuer {
+			return Self::default();
+		}
+		Self(
+			directory
+				.users
+				.into_iter()
+				.filter(|user| admin || subject == Some(user.id.as_str()))
+				.map(|user| (user.id, user.name))
+				.collect(),
+		)
+	}
+}
+
 #[derive(Serialize, sqlx_macros::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
@@ -350,6 +376,9 @@ pub(super) struct Entry {
 	pub(super) id: String,
 	pub(super) occurred_ms: i64,
 	actor: String,
+	#[sqlx(skip)]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	actor_name: Option<String>,
 	origin: String,
 	action: String,
 	resource: String,
@@ -363,6 +392,7 @@ pub(super) struct Entry {
 pub(super) async fn search(
 	State(app): State<App>,
 	principal: Option<Extension<access::Principal>>,
+	names: Option<Extension<Arc<ActorNames>>>,
 	path: MatchedPath,
 	Query(filter): Query<Filter>,
 ) -> Result<Response, ErrorResponse> {
@@ -414,7 +444,14 @@ pub(super) async fn search(
 	} else {
 		None
 	};
-	let events: Vec<_> = rows.into_iter().take(limit as usize).collect();
+	let mut events: Vec<_> = rows.into_iter().take(limit as usize).collect();
+	if !export && let Some(Extension(names)) = names {
+		for row in &mut events {
+			if row.origin == "idp" {
+				row.actor_name = names.0.get(&row.actor).cloned();
+			}
+		}
+	}
 	let mut response = Json(serde_json::json!({"events":events,"next":next})).into_response();
 	response
 		.headers_mut()
@@ -428,4 +465,44 @@ pub(super) async fn search(
 		);
 	}
 	Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::ActorNames;
+	use crate::rbac::{Directory, User};
+
+	#[test]
+	fn names_are_current_and_scoped_to_issuer_and_viewer() {
+		let mut dir = Directory {
+			issuer: "issuer".into(),
+			users: ["one", "two"]
+				.into_iter()
+				.map(|id| User {
+					id: id.into(),
+					name: "Sam".into(),
+				})
+				.collect(),
+			..Default::default()
+		};
+		let own = ActorNames::visible(dir.clone(), Some("one"), false, "issuer");
+		assert_eq!(own.0.len(), 1);
+		assert_eq!(own.0["one"], "Sam");
+		assert!(
+			ActorNames::visible(dir.clone(), Some("one"), true, "other")
+				.0
+				.is_empty()
+		);
+		assert_eq!(
+			ActorNames::visible(dir.clone(), None, true, "issuer")
+				.0
+				.len(),
+			2
+		);
+		dir.users.pop();
+		dir.users[0].name = "Lee".into();
+		let updated = ActorNames::visible(dir, None, true, "issuer");
+		assert_eq!(updated.0["one"], "Lee");
+		assert!(!updated.0.contains_key("two"));
+	}
 }

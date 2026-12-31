@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { Button, Input, InputNumber, type MenuProps, Tag } from 'antd';
+import { Button, Input, InputNumber, type MenuProps, Table, Tag } from 'antd';
 import {
 	Activity,
 	ArrowDown,
@@ -84,6 +84,7 @@ import {
 	isWildcardModelName,
 	selectedConfiguredModelName
 } from '@/modelResolution';
+import { canConfigure } from '@/navigation';
 import { outgoingModel } from '@/outgoingModel';
 import { DumpModelsView } from '@/pages/models/DumpModelsView';
 import { useModelActivity } from '@/pages/models/ModelActivity';
@@ -151,9 +152,10 @@ import { randomUuid } from '@/randomUuid';
 import { type SchemaHelp, useSchemaHelp } from '@/schemaHelp';
 import type { LlmModel, LlmProvider, LlmVirtualModel, ProviderName } from '@/types';
 
-type ModelRow =
+type ModelRow = { editable: boolean } & (
 	| { kind: 'model'; model: LlmModel; source: ConfigResource['source'] }
-	| { kind: 'virtual'; model: LlmVirtualModel; source: ConfigResource['source'] };
+	| { kind: 'virtual'; model: LlmVirtualModel; source: ConfigResource['source'] }
+);
 type VirtualRoutingStrategy = 'weighted' | 'failover' | 'conditional';
 type ConditionalVirtualTarget = NonNullable<
 	LlmVirtualModel['routing']['conditional']
@@ -190,11 +192,20 @@ export function ModelsPage() {
 	return <ModelsEditorPage />;
 }
 
-function ModelsEditorPage() {
+export function ProvidersPage() {
+	const ui = useRuntimeInfo().data?.ui;
+	if (ui?.gatewayMode !== 'standalone')
+		return <StatusBanner state="info" title="Provider configuration unavailable" />;
+	return <ModelsEditorPage providersOnly />;
+}
+
+function ModelsEditorPage({ providersOnly = false }: { providersOnly?: boolean }) {
 	const runtime = useRuntimeInfo();
 	const hybrid = runtime.data?.ui.configStoreMode === 'hybrid';
 	const modelQuery = useConfigResourcesByKind('llm.model');
-	const virtualModelQuery = useConfigResourcesByKind('llm.virtualModel');
+	const virtualModelQuery = useConfigResourcesByKind('llm.virtualModel', {
+		enabled: !providersOnly
+	});
 	const providerQuery = useConfigResourcesByKind('llm.provider');
 	const modelResources = modelQuery.data?.resources;
 	const virtualModelResources = virtualModelQuery.data?.resources;
@@ -219,7 +230,7 @@ function ModelsEditorPage() {
 	const error = runtime.error ?? modelQuery.error ?? virtualModelQuery.error ?? providerQuery.error;
 	const upsertResource = useUpsertConfigResource();
 	const endpoint = runtime.data?.config?.endpoints.llm;
-	const sameOrigin = endpoint?.kind === 'sameOrigin';
+	const sameOrigin = !providersOnly && endpoint?.kind === 'sameOrigin';
 	const auth = useLlmClientAuth({ enabled: sameOrigin });
 	const useSession = auth.acceptsSession && !!runtime.data?.user?.canLogout;
 	const testConnection =
@@ -234,7 +245,7 @@ function ModelsEditorPage() {
 		row?: ConfigResource;
 		model: LlmModel;
 	} | null>(() => {
-		const provider = providerFromUrl();
+		const provider = providersOnly ? null : providerFromUrl();
 		return provider ? { model: modelFromProviderReference(provider) } : null;
 	});
 	const [editingVirtual, setEditingVirtual] = useState<{
@@ -246,37 +257,55 @@ function ModelsEditorPage() {
 		id: string;
 		name: string;
 	} | null>(null);
-	const [modelHash, setModelHashState] = useState<ModelHash | null>(() => modelHashFromUrl());
-	const hashEditModel =
+	const [routeHash, setModelHashState] = useState<ModelHash | null>(() => modelHashFromUrl());
+	const writable = !!runtime.data && canConfigure(runtime.data.ui);
+	const canCreate = writable && !!runtime.data?.config;
+	const canEdit = (row: ConfigResource) => writable && (row.editable ?? !!runtime.data?.config);
+	const modelHash =
+		!writable || (providersOnly && routeHash?.kind !== 'provider') ? null : routeHash;
+	const providerWritable = (name: string) =>
+		providerResources?.some(
+			row => row.value.name === name && canEdit(row) && !(hybrid && row.source === 'file')
+		);
+
+	const hashRow =
 		modelHash?.kind === 'edit'
-			? (models.find(model => modelIdentity(model) === modelHash.modelId) ??
-				models.find(model => model.name === modelHash.modelId) ??
+			? (modelResources?.find(row => modelIdentity(row.value) === modelHash.modelId) ??
+				modelResources?.find(row => row.value.name === modelHash.modelId) ??
 				null)
 			: null;
-	const activeEditing =
-		editing ??
-		(modelHash?.kind === 'add' && modelHash.type === 'model'
-			? { model: makeEmptyModel() }
-			: null) ??
-		(hashEditModel
-			? {
-					previousId: modelIdentity(hashEditModel),
-					model: structuredClone(hashEditModel)
-				}
-			: null);
+	const hashEditModel = hashRow && canEdit(hashRow) ? hashRow.value : null;
+	const activeEditing = !writable
+		? null
+		: ((canCreate || editing?.previousId ? editing : null) ??
+			(canCreate && !modelQuery.forbidden && modelHash?.kind === 'add' && modelHash.type === 'model'
+				? { model: makeEmptyModel() }
+				: null) ??
+			(hashEditModel
+				? {
+						previousId: modelIdentity(hashEditModel),
+						model: structuredClone(hashEditModel)
+					}
+				: null));
 	const pendingModelSave = useRef<LlmModel | null>(null);
 	const editorKey = editing?.editorKey ?? activeEditing?.previousId ?? 'new';
 	const activeVirtualEditing =
-		editingVirtual ??
-		(modelHash?.kind === 'add' && modelHash.type === 'virtual'
-			? { model: makeEmptyVirtualModel(defaultVirtualTargetModel(models)) }
-			: null);
+		!canCreate || virtualModelQuery.forbidden
+			? null
+			: (editingVirtual ??
+				(modelHash?.kind === 'add' && modelHash.type === 'virtual'
+					? { model: makeEmptyVirtualModel(defaultVirtualTargetModel(models)) }
+					: null));
 	const providerNameToEdit = modelHash?.kind === 'provider' ? modelHash.name : undefined;
 	const activeProvider =
 		modelHash?.kind === 'provider' && !providerQuery.forbidden
 			? providerNameToEdit
-				? providers.find(provider => provider.name === providerNameToEdit)
-				: makeEmptyLlmProvider()
+				? providerWritable(providerNameToEdit)
+					? providers.find(provider => provider.name === providerNameToEdit)
+					: undefined
+				: canCreate
+					? makeEmptyLlmProvider()
+					: undefined
 			: undefined;
 	const providerRow = useLoadedRow(providerResources, 'llm.provider', providerNameToEdit);
 	const referenced = new Map<string, number>();
@@ -317,17 +346,19 @@ function ModelsEditorPage() {
 	const { resources: deleteResources, kind: deleteKind } = deleteTarget[deleting?.kind ?? 'model'];
 	const deletingRow = useLoadedRow(deleteResources, deleteKind, deleting?.id);
 	const activityModels = useMemo(() => [...models, ...virtualModels], [models, virtualModels]);
-	const activity = useModelActivity(activityModels);
+	const activity = useModelActivity(providersOnly ? [] : activityModels);
 	const modelRows: ModelRow[] = [
-		...(modelResources ?? []).map(({ source, value }) => ({
+		...(modelResources ?? []).map(row => ({
 			kind: 'model' as const,
-			model: value,
-			source
+			model: row.value,
+			source: row.source,
+			editable: canEdit(row)
 		})),
-		...(virtualModelResources ?? []).map(({ source, value }) => ({
+		...(virtualModelResources ?? []).map(row => ({
 			kind: 'virtual' as const,
-			model: value,
-			source
+			model: row.value,
+			source: row.source,
+			editable: canEdit(row)
 		}))
 	];
 
@@ -461,6 +492,7 @@ function ModelsEditorPage() {
 	}
 
 	function providerButton(provider: LlmProvider) {
+		if (!providerWritable(provider.name)) return <span>{provider.name}</span>;
 		const count = referenced.get(provider.name) ?? 0;
 		const details = ['Edit provider'];
 		if (hybrid)
@@ -489,21 +521,25 @@ function ModelsEditorPage() {
 	return (
 		<div className="page-stack">
 			<PageHeader
-				title="LLM Models"
-				description="Configure the models callers can request and the providers that serve them."
+				title={providersOnly ? 'Providers' : 'LLM Models'}
+				description={
+					providersOnly
+						? 'Manage connections and credentials shared by language models.'
+						: 'Configure the models callers can request and the providers that serve them.'
+				}
 				actions={
 					<div className="button-row">
-						{!providerQuery.forbidden && (
+						{canCreate && !providerQuery.forbidden && (
 							<Button icon={<Boxes size={16} />} onClick={() => openProvider()}>
 								Add provider
 							</Button>
 						)}
-						{!virtualModelQuery.forbidden && (
+						{canCreate && !providersOnly && !virtualModelQuery.forbidden && (
 							<Button icon={<GitBranch size={16} />} onClick={openNewVirtualModel}>
 								Add virtual model
 							</Button>
 						)}
-						{!modelQuery.forbidden && (
+						{canCreate && !providersOnly && !modelQuery.forbidden && (
 							<Button type="primary" icon={<Plus size={16} />} onClick={openNewModel}>
 								Add model
 							</Button>
@@ -526,6 +562,50 @@ function ModelsEditorPage() {
 					<StatusBanner state="bad" title="Configuration API unavailable">
 						{error.message}
 					</StatusBanner>
+				) : providersOnly ? (
+					providerQuery.forbidden ? (
+						<StatusBanner state="info" title="Provider access required" />
+					) : (
+						<>
+							{providerNameToEdit && !activeProvider && (
+								<StatusBanner state="warn" title="Provider unavailable" />
+							)}
+							<Table
+								rowKey="id"
+								dataSource={providerResources}
+								pagination={false}
+								scroll={{ x: true }}
+								columns={[
+									{ title: 'Provider', render: (_, row) => providerButton(row.value) },
+									{ title: 'Type', render: (_, row) => providerLabel(row.value.provider) },
+									{
+										title: 'Models',
+										render: (_, row) =>
+											modelQuery.forbidden ? 'Restricted' : (referenced.get(row.value.name) ?? 0)
+									},
+									{ title: 'Source', dataIndex: 'source' },
+									{
+										title: '',
+										render: (_, row) =>
+											providerWritable(row.value.name) && (
+												<Button
+													type="text"
+													danger
+													aria-label={'Delete provider ' + row.value.name}
+													icon={<Trash2 size={16} />}
+													disabled={
+														modelQuery.forbidden || referenced.has(row.value.name) || saving
+													}
+													onClick={() =>
+														setDeleting({ kind: 'provider', id: row.id, name: row.value.name })
+													}
+												/>
+											)
+									}
+								]}
+							/>
+						</>
+					)
 				) : modelQuery.forbidden && virtualModelQuery.forbidden && !standaloneProviders.length ? (
 					<EmptyState
 						title="Models are hidden"
@@ -537,12 +617,12 @@ function ModelsEditorPage() {
 						description="Create the first model to make LLM traffic available through the gateway."
 						action={
 							<div className="button-row">
-								{!modelQuery.forbidden && (
+								{canCreate && !modelQuery.forbidden && (
 									<Button type="primary" icon={<Plus size={16} />} onClick={openNewModel}>
 										Add model
 									</Button>
 								)}
-								{!virtualModelQuery.forbidden && (
+								{canCreate && !virtualModelQuery.forbidden && (
 									<Button icon={<GitBranch size={16} />} onClick={openNewVirtualModel}>
 										Add virtual model
 									</Button>
@@ -554,13 +634,12 @@ function ModelsEditorPage() {
 					<ModelInventory
 						traffic={Boolean(activity)}
 						unassigned={standaloneProviders.map(({ value: provider, source }) => {
-							const fileOwned = hybrid && source === 'file';
 							return {
 								name: provider.name,
 								badge: providerButton(provider),
 								source: hybrid ? (source === 'database' ? 'Database' : 'File') : undefined,
 								destination: provider.params?.model,
-								add: modelQuery.forbidden ? (
+								add: !canCreate ? null : modelQuery.forbidden ? (
 									'Model usage hidden'
 								) : (
 									<Button
@@ -576,21 +655,15 @@ function ModelsEditorPage() {
 										Add model
 									</Button>
 								),
-								remove: (
+								remove: providerWritable(provider.name) && (
 									<Tooltip
-										content={
-											modelQuery.forbidden
-												? 'Model usage is hidden'
-												: fileOwned
-													? 'File-owned providers cannot be deleted here'
-													: 'Delete provider'
-										}
+										content={modelQuery.forbidden ? 'Model usage is hidden' : 'Delete provider'}
 									>
 										<Button
 											type="text"
 											danger
 											aria-label={`Delete provider ${provider.name}`}
-											disabled={modelQuery.forbidden || fileOwned || saving}
+											disabled={modelQuery.forbidden || saving}
 											icon={<Trash2 size={15} />}
 											onClick={() =>
 												setDeleting({ kind: 'provider', id: provider.name, name: provider.name })
@@ -655,6 +728,7 @@ function ModelsEditorPage() {
 								destination: strategy ? `${strategy} · ${destination}` : destination,
 								option,
 								stats: activity?.get(row.model.name),
+								editable: row.editable,
 								onEdit: () =>
 									row.kind === 'virtual'
 										? setEditingVirtual({
@@ -731,7 +805,7 @@ function ModelsEditorPage() {
 					onSave={saveVirtualModel}
 				/>
 			) : null}
-			{deleting ? (
+			{writable && deleting ? (
 				<ConfirmDialog
 					title={`Delete ${deleting.kind}?`}
 					destructive

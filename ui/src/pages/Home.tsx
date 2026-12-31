@@ -19,6 +19,7 @@ import {
 	useUpsertConfigResource
 } from '@/hooks';
 import { mcpTargetEndpoints } from '@/mcp';
+import { canConfigure } from '@/navigation';
 import { Dashboard } from '@/pages/Inventory';
 import { McpSettingsDrawer } from '@/pages/McpServers';
 import { applyLlmSettings, LlmSettingsDrawer } from '@/pages/models/LlmSettingsDrawer';
@@ -34,7 +35,9 @@ export function HomePage() {
 	return (
 		<div className="page-stack">
 			{mode.data?.mode === 'local' && <Dashboard />}
-			{runtime.data?.ui.features?.configuration !== false && <GatewaySetup />}
+			{(mode.data?.mode === 'dump' || (runtime.data?.config && canConfigure(runtime.data.ui))) && (
+				<GatewaySetup />
+			)}
 		</div>
 	);
 }
