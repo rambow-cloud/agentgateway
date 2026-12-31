@@ -1,3 +1,14 @@
+export interface BudgetNotificationChannel {
+	type: 'Webhook' | 'Slack' | (string & {});
+	url: string;
+	name?: string;
+}
+
+export interface BudgetNotification {
+	thresholdPercent: number;
+	channels: BudgetNotificationChannel[];
+}
+
 export interface BudgetEntry {
 	name: string;
 	subject?: Record<string, string>;
@@ -9,6 +20,7 @@ export interface BudgetEntry {
 		timeZone?: string;
 	};
 	onBudgetExceeded: 'Audit' | 'Block' | 'Degrade';
+	notifications?: BudgetNotification[];
 }
 
 export interface BudgetStatus {

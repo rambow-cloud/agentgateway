@@ -235,10 +235,21 @@ export interface AnalyticsTimeBucket extends AnalyticsTotals {
 	group: Record<string, unknown>;
 }
 
+export interface SlowRouteSummary {
+	route: string;
+	requests: number;
+	errors: number;
+	p95Ms: number;
+}
+
 export interface AnalyticsSummaryResponse {
 	timeRange: TimeRange;
 	bucketSeconds: number;
 	buckets: AnalyticsTimeBucket[];
 	groups: AnalyticsGroup[];
 	filterOptions?: Record<string, string[]>;
+	toolCalls?: number;
+	llmRequests?: number;
+	slowRoutes?: SlowRouteSummary[];
+	updatedAt?: string;
 }

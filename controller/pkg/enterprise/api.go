@@ -32,6 +32,7 @@ type API struct {
 	Directory           *pgxpool.Pool
 	Mappings            *pgxpool.Pool
 	Usage               *sql.DB
+	Quota               *QuotaStore
 	caller              subject
 	browserSession      bool
 	partialGrants       bool
@@ -205,6 +206,20 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && r.URL.Path == "/api/inventory/route-stats" {
 		a.routeStats(ctx, w, r, allowed)
+		return
+	}
+	if r.URL.Path == "/api/logs/analytics/summary" {
+		a.dashboardSummary(ctx, w, r)
+		return
+	}
+	if r.URL.Path == "/api/costs/spend" || r.URL.Path == "/api/costs/spend/export" {
+		a.spend(ctx, w, r, r.URL.Path == "/api/costs/spend/export")
+		return
+	}
+	if r.URL.Path == "/api/costs/quota-requests" ||
+		strings.HasPrefix(r.URL.Path, "/api/costs/quota-requests/") ||
+		strings.HasPrefix(r.URL.Path, "/api/costs/quota-extensions/") {
+		a.quotaRequests(ctx, w, r)
 		return
 	}
 	if r.URL.Path == "/api/logs/search" || r.URL.Path == "/api/logs/get" {

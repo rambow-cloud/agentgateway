@@ -231,6 +231,23 @@ function Details({ row }: { row: BudgetRow }) {
 							entry={entry}
 						/>
 						<Tag>{entry.onBudgetExceeded}</Tag>
+						{entry.notifications && entry.notifications.length > 0 && (
+							<span>
+								{entry.notifications.map(n => {
+									const channels = n.channels ?? [];
+									return (
+										<Tag
+											key={`${n.thresholdPercent}-${channels.map(c => `${c.type}:${c.name || c.url}`).join('|')}`}
+											color="blue"
+											title={channels.map(c => `${c.type}: ${c.name || c.url}`).join(', ')}
+										>
+											Alert {n.thresholdPercent}% (
+											{[...new Set(channels.map(c => c.type))].join('/') || 'Channel'})
+										</Tag>
+									);
+								})}
+							</span>
+						)}
 					</div>
 				))
 			)}
@@ -313,9 +330,9 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 			</StatusBanner>
 		);
 	if (!query.data) return <StatusBanner state="loading" title="Loading budgets" />;
-	const rows = query.data.resources;
+	const rows = query.data.resources ?? [];
 	const options = namespaces.data;
-	const create = writable && (!managed || (!!options?.namespaces.length && !namespaces.isError));
+	const create = writable && (!managed || (!!options?.namespaces?.length && !namespaces.isError));
 	const editor =
 		action && !revoked && (!managed || options) ? (
 			<BudgetEditor

@@ -77,6 +77,8 @@ export interface RuntimeInfo {
 			connectors?: boolean;
 			playgroundRoutes?: boolean;
 			configuration?: boolean;
+			spend?: boolean;
+			quotaRequests?: boolean;
 		};
 		configStoreMode: 'file' | 'hybrid' | 'readOnly';
 		configReadOnly?: boolean;

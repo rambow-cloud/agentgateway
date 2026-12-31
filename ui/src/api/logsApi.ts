@@ -27,6 +27,7 @@ export function getLog(id: string) {
 export function analyticsSummary(request: AnalyticsSummaryRequest, signal?: AbortSignal) {
 	return requestJson<AnalyticsSummaryResponse>('/api/logs/analytics/summary', {
 		method: 'POST',
+		headers: { 'X-Requested-With': 'agentgateway' },
 		body: JSON.stringify(request),
 		signal
 	});

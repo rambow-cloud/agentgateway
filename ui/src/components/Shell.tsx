@@ -158,7 +158,7 @@ function AppLayout({
 			: [];
 	const menuItems: MenuProps['items'] = navGroups.map(group => ({
 		type: 'group',
-		key: group.title,
+		key: group.title || 'primary',
 		label: group.title || undefined,
 		children: group.items.map(item => {
 			const Icon = item.icon;
@@ -327,8 +327,13 @@ function navigationGroups(
 	const features = ui?.features;
 	const grants = ui?.governance?.permissions;
 	const groups: Array<{ title: string; items: NavItemConfig[] }> = [];
+	const seenRoutes = new Set<string>();
 	function group(title: string, ...items: (NavItemConfig | false | undefined)[]) {
-		const visible = items.filter((item): item is NavItemConfig => !!item);
+		const visible = items.filter((item): item is NavItemConfig => {
+			if (!item || seenRoutes.has(item.to)) return false;
+			seenRoutes.add(item.to);
+			return true;
+		});
 		if (visible.length) groups.push({ title, items: visible });
 	}
 	group(
@@ -361,8 +366,7 @@ function navigationGroups(
 			features?.dimensions && {
 				to: '/llm/dimensions',
 				label: 'Dimensions',
-				icon: ListTree,
-				heading: true
+				icon: ListTree
 			},
 		!dumpMode &&
 			features?.costManagement !== false &&

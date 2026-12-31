@@ -25,7 +25,6 @@ export function SettingsLayout() {
 				{ to: '/cel', label: 'CEL Playground' },
 				...(cfg?.llm
 					? [
-							{ to: '/llm/models', label: 'LLM Models' },
 							{ to: '/llm/policies', label: 'LLM Policies' },
 							{ to: '/llm/guardrails', label: 'Guardrails' },
 							{ to: '/llm/analytics', label: 'Analytics' }
@@ -39,11 +38,7 @@ export function SettingsLayout() {
 						]
 					: [{ to: '/mcp/get-started', label: 'Set up MCP' }]),
 				...(cfg?.traffic
-					? [
-							{ to: '/traffic/gateways', label: 'Traffic Gateways' },
-							...(cfg.binds ? [{ to: '/traffic/listeners', label: 'Listeners' }] : []),
-							{ to: '/traffic/routes', label: 'Traffic Routes' }
-						]
+					? [...(cfg.binds ? [{ to: '/traffic/listeners', label: 'Listeners' }] : [])]
 					: [{ to: '/traffic/get-started', label: 'Set up Traffic' }])
 			]
 		: [];

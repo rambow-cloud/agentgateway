@@ -20,8 +20,15 @@ pub use attributes::KubernetesBudgets;
 pub(crate) use attributes::rls::Settlement as RlsSettlement;
 pub(crate) use attributes::{AttributeBudget, AttributeBudgets, LocalNoMatchingBudget};
 mod database;
+pub mod extensions;
+pub use extensions::{ExtensionRegistry, TemporaryExtension};
 mod kubernetes;
 pub use kubernetes::KubernetesWindow;
+pub mod notifications;
+pub use notifications::{
+	BudgetNotification, NotificationChannel, NotificationChannelType, NotificationHeader,
+	NotificationSecretRef, NotificationTracker,
+};
 mod reset;
 pub(crate) use reset::ResetScope;
 mod status;
@@ -155,10 +162,14 @@ pub struct Budget {
 	pub window: Option<BudgetWindow>,
 	/// Action taken when the budget is exceeded.
 	pub on_budget_exceeded: BudgetExceededAction,
+	/// Optional threshold notifications triggered when usage reaches configured percentages.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub notifications: Vec<BudgetNotification>,
 }
 
 impl Budget {
 	pub(crate) fn validate(&self) -> anyhow::Result<()> {
+		NotificationTracker::validate_notifications(&self.notifications)?;
 		if let Some(window) = &self.window {
 			let window_ms = window.rolling.as_millis();
 			anyhow::ensure!(
@@ -373,6 +384,22 @@ pub struct BudgetPolicy {
 	/// share runtime counters with the process-wide policy but do not mutate them until reload succeeds.
 	#[serde(skip)]
 	registration: Option<Arc<PendingRegistration>>,
+	/// Per-(budget, subject, window, threshold) notification state and delivery stats.
+	#[serde(skip)]
+	notifications: Arc<NotificationTracker>,
+	/// Time-bounded per-subject temporary quota extensions.
+	#[serde(skip)]
+	extensions: Arc<ExtensionRegistry>,
+}
+
+impl BudgetPolicy {
+	pub fn extensions(&self) -> &ExtensionRegistry {
+		&self.extensions
+	}
+
+	pub fn notifications(&self) -> &NotificationTracker {
+		&self.notifications
+	}
 }
 
 #[derive(Debug, Default)]
@@ -461,6 +488,8 @@ impl BudgetPolicy {
 			database: self.database.clone(),
 			flush_lock: self.flush_lock.clone(),
 			registration: Some(Arc::default()),
+			notifications: self.notifications.clone(),
+			extensions: self.extensions.clone(),
 		}
 	}
 
@@ -604,7 +633,12 @@ impl BudgetPolicy {
 				counter.refresh(now);
 				(counter.amount, counter.window_end, counter.rolling)
 			};
-			let exceeded = used >= budget.limit.amount.decimal();
+			let base_limit = budget.limit.amount.decimal();
+			let delta = self
+				.extensions
+				.effective_delta(&budget_id, budget.limit.unit, now);
+			let effective_limit = base_limit + delta;
+			let exceeded = used >= effective_limit;
 			if exceeded {
 				tracing::warn!(
 					target: "budget",
@@ -714,9 +748,39 @@ impl BudgetPolicy {
 			counter.pending += charged;
 			counter.updated_at = now;
 			let used = counter.amount;
-			let start = counter.window_start.timestamp_millis();
-			let end = counter.window_end.timestamp_millis();
+			let window_start = counter.window_start;
+			let window_end = counter.window_end;
+			let start = window_start.timestamp_millis();
+			let end = window_end.timestamp_millis();
 			drop(counter);
+			if !budget.notifications.is_empty() {
+				let effective_limit = budget.limit.amount.decimal()
+					+ self
+						.extensions
+						.effective_delta(&budget_id, budget.limit.unit, now);
+				let subject_label = if budgets.api_key.is_empty() {
+					budgets.api_key_id.as_str()
+				} else {
+					budgets.api_key.as_str()
+				};
+				let events = self.notifications.evaluate(
+					&budget_id,
+					&budget.name,
+					subject_label,
+					used,
+					effective_limit,
+					budget.limit.unit,
+					window_start,
+					window_end,
+					now,
+					&budget.notifications,
+				);
+				if !events.is_empty() {
+					self
+						.notifications
+						.dispatch(events, Arc::new(notifications::allowed_notification_hosts()));
+				}
+			}
 			// Native groups contain one entry. A retry by the telemetry exporter
 			// replays the same event ID and must not increase reported usage.
 			if let Some(entry) = &budgets.entry_id {
@@ -1004,6 +1068,7 @@ CREATE TABLE budget_usage (
 				rolling: Duration::from_secs(60 * 60),
 			}),
 			on_budget_exceeded: BudgetExceededAction::Block,
+			notifications: Vec::new(),
 		};
 		let now = Utc::now();
 		let (window_start, window_end) = budget_window(now, Duration::from_secs(60 * 60)).unwrap();
@@ -1085,6 +1150,7 @@ CREATE TABLE budget_usage (
 				rolling: Duration::from_secs(60 * 60),
 			}),
 			on_budget_exceeded: BudgetExceededAction::Block,
+			notifications: Vec::new(),
 		};
 		let mut expired_residue =
 			BudgetCounter::configured(&definition("key", &usd_budget), now).unwrap();

@@ -24,6 +24,8 @@ pub(crate) struct AttributeBudget {
 	#[serde(default)]
 	window: Option<BudgetWindow>,
 	on_budget_exceeded: BudgetExceededAction,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	notifications: Vec<BudgetNotification>,
 }
 
 #[apply(schema_de!)]
@@ -187,6 +189,7 @@ impl KubernetesBudgets {
 				},
 				window: None,
 				on_budget_exceeded: action,
+				notifications: Vec::new(),
 			});
 		}
 		Ok(out)
@@ -232,6 +235,7 @@ impl AttributeBudget {
 			limit: self.limit.clone(),
 			window: self.window.clone(),
 			on_budget_exceeded: self.on_budget_exceeded,
+			notifications: self.notifications.clone(),
 		}
 	}
 }

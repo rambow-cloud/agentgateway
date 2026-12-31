@@ -64,6 +64,17 @@ func (g *directoryGateway) serve(ctx context.Context, w http.ResponseWriter, r *
 	case r.Method == "GET" && r.URL.Path == root:
 		q = nil
 	case r.Method == "GET" && (r.URL.Path == root+"/activity" || r.URL.Path == root+"/directory"):
+		allowedKeys := map[string]bool{
+			"organization": true, "workspace": true, "q": true, "search": true,
+			"limit": true, "cursor": true, "from": true, "to": true,
+			"actor": true, "user": true, "action": true, "format": true,
+		}
+		for key := range q {
+			if !allowedKeys[key] {
+				http.Error(w, "Invalid directory filter", 400)
+				return
+			}
+		}
 	default:
 		http.NotFound(w, r)
 		return
@@ -115,7 +126,14 @@ func (g *directoryGateway) serve(ctx context.Context, w http.ResponseWriter, r *
 			return
 		}
 	} else if res.StatusCode >= 400 {
-		http.Error(w, string(response), res.StatusCode)
+		msg := strings.TrimSpace(string(response))
+		if len(msg) > 4096 {
+			msg = msg[:4096]
+		}
+		if msg == "" {
+			msg = "Directory request rejected"
+		}
+		http.Error(w, msg, res.StatusCode)
 		return
 	}
 	if !json.Valid(response) {
