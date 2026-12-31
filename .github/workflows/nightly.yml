@@ -14,7 +14,7 @@ permissions:
 jobs:
   prepare:
     if: github.repository == 'agentgateway/agentgateway'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       has_commits: ${{ steps.check.outputs.has_commits }}
       previous_sha: ${{ steps.previous.outputs.previous_sha }}
@@ -81,7 +81,7 @@ jobs:
   changelog:
     needs: prepare
     if: ${{ needs.prepare.outputs.has_commits == 'true' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
