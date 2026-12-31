@@ -45,6 +45,12 @@ func connectorFilters(query url.Values, allowed ...string) bool {
 	return true
 }
 
+func validConnectorAudience(audience string) bool {
+	return strings.HasPrefix(audience, "solo-connector://") &&
+		len(audience) > len("solo-connector://") &&
+		strings.TrimSpace(audience) == audience
+}
+
 // Reject ambiguous bulk requests before sending any credential to Identity Service.
 func validRevocation(raw []byte) bool {
 	var scope map[string]any
@@ -53,7 +59,7 @@ func validRevocation(raw []byte) bool {
 		return false
 	}
 	if audience, ok := scope["audience"].(string); ok {
-		return strings.HasPrefix(audience, "solo-connector://") && len(audience) > len("solo-connector://")
+		return validConnectorAudience(audience)
 	}
 	if subject, ok := scope["subject"].(map[string]any); ok {
 		for key, value := range subject {
@@ -70,6 +76,7 @@ func validRevocation(raw []byte) bool {
 func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 	path := strings.TrimPrefix(r.URL.Path, "/api")
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	admin := strings.HasPrefix(path, "/connectors/v1/admin/")
@@ -78,7 +85,7 @@ func (id *Identity) connectorAPI(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && (path == "/connectors/v1/me" || path == "/connectors/v1/grants" || path == "/connectors/v1/targets"):
 	case r.Method == "GET" && path == "/connectors/v1/status":
 		valid = len(query) == 1 &&
-			len(query["audience"]) == 1 && strings.HasPrefix(query.Get("audience"), "solo-connector://")
+			len(query["audience"]) == 1 && validConnectorAudience(query.Get("audience"))
 	case r.Method == "GET" && path == "/connectors/v1/admin/targets":
 	case r.Method == "GET" && path == "/connectors/v1/admin/grants":
 		valid = connectorFilters(query, "subject", "issuer", "audience", "status")

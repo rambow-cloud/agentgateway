@@ -181,8 +181,11 @@ pub(super) async fn handle_callback(
 		policy.redirect_uri.https,
 		policy.session.ttl,
 	);
-	let refresh_cookie =
-		policy.refresh_cookie(token.refresh_token.map(SecretString::from), subject)?;
+	let refresh_cookie = policy.refresh_cookie(
+		token.refresh_token.map(SecretString::from),
+		subject,
+		session.login_iat,
+	)?;
 	let clear_transaction = policy
 		.session
 		.clear_cookie(&context.transaction_cookie_name, policy.redirect_uri.https);

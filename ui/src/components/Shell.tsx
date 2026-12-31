@@ -183,7 +183,7 @@ function AppLayout({
 	}, [collapsed, owner?.to]);
 	const menuItems: MenuProps['items'] = navGroups.map(group => ({
 		type: 'group',
-		key: group.title,
+		key: group.title || 'primary',
 		label: group.title || undefined,
 		children: group.items.map(item => {
 			const Icon = item.icon;
@@ -348,8 +348,13 @@ function navigationGroups({ ui, config }: RuntimeInfo, dumpMode: boolean) {
 	const playground = features?.playground !== false;
 	const logs = features?.logAccess;
 	const groups: Array<{ title: string; items: NavItemConfig[] }> = [];
+	const seenRoutes = new Set<string>();
 	function group(title: string, ...items: (NavItemConfig | false | undefined)[]) {
-		const visible = items.filter((item): item is NavItemConfig => !!item);
+		const visible = items.filter((item): item is NavItemConfig => {
+			if (!item || seenRoutes.has(item.to)) return false;
+			seenRoutes.add(item.to);
+			return true;
+		});
 		if (visible.length) groups.push({ title, items: visible });
 	}
 	group(
@@ -369,8 +374,7 @@ function navigationGroups({ ui, config }: RuntimeInfo, dumpMode: boolean) {
 			features?.dimensions && {
 				to: '/llm/dimensions',
 				label: 'Dimensions',
-				icon: ListTree,
-				heading: true
+				icon: ListTree
 			},
 		!dumpMode && showKeys(ui) && { to: '/access/api-keys', label: 'Virtual Keys', icon: KeyRound },
 		!dumpMode && features?.connectors && { to: '/connectors', label: 'Connectors', icon: Plug },

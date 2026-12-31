@@ -126,6 +126,8 @@ pub struct RefreshSession {
 	pub policy_id: PolicyId,
 	#[serde(default)]
 	pub subject: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub login_iat: Option<i64>,
 	#[serde(serialize_with = "crate::serdes::ser_redact")]
 	pub refresh_token: SecretString,
 	pub expires_at_unix: u64,
@@ -141,6 +143,8 @@ impl Serialize for RefreshSession {
 		struct SerializableRefreshSession<'a> {
 			policy_id: &'a PolicyId,
 			subject: Option<&'a str>,
+			#[serde(skip_serializing_if = "Option::is_none")]
+			login_iat: Option<i64>,
 			refresh_token: &'a str,
 			expires_at_unix: u64,
 		}
@@ -148,6 +152,7 @@ impl Serialize for RefreshSession {
 		SerializableRefreshSession {
 			policy_id: &self.policy_id,
 			subject: self.subject.as_deref(),
+			login_iat: self.login_iat,
 			refresh_token: self.refresh_token.expose_secret(),
 			expires_at_unix: self.expires_at_unix,
 		}

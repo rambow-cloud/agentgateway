@@ -32,6 +32,7 @@ type API struct {
 	Directory           *pgxpool.Pool
 	Mappings            *pgxpool.Pool
 	Usage               *sql.DB
+	Quota               *QuotaStore
 	caller              subject
 	browserSession      bool
 	partialGrants       bool
@@ -69,12 +70,18 @@ func granted(p *object, user authn.UserInfo, kind, verb string) bool {
 	}
 	subjects, _, _ := unstructured.NestedSlice(p.Object, "spec", "subjects")
 	for _, s := range subjects {
-		subject := s.(fields)
+		subject, ok := s.(fields)
+		if !ok {
+			continue
+		}
 		name := value(subject, "name")
 		if (value(subject, "kind") == "User" && user.Username == name) || (value(subject, "kind") == "Group" && slices.Contains(user.Groups, name)) {
 			rules, _, _ := unstructured.NestedSlice(p.Object, "spec", "grants")
 			for _, raw := range rules {
-				grant := raw.(fields)
+				grant, ok := raw.(fields)
+				if !ok {
+					continue
+				}
 				verbs, _, _ := unstructured.NestedStringSlice(grant, "verbs")
 				if value(grant, "resource") == kind && slices.Contains(verbs, verb) {
 					return true
@@ -167,12 +174,16 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	authHeaders := r.Header.Values("Authorization")
 	var user string
 	var allowed permissionCheck
-	if ok {
-		user, allowed = a.permissions(ctx, raw)
-	} else if a.Identity != nil && len(r.Header.Values("Authorization")) == 0 {
+	var raw string
+	if len(authHeaders) == 1 {
+		if token, ok := strings.CutPrefix(authHeaders[0], "Bearer "); ok && token != "" && !strings.ContainsAny(token, " \t,") {
+			raw = token
+			user, allowed = a.permissions(ctx, raw)
+		}
+	} else if a.Identity != nil && len(authHeaders) == 0 {
 		session, found := a.Identity.browser.session(w, r)
 		if !found {
 			return
@@ -195,6 +206,20 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost && r.URL.Path == "/api/inventory/route-stats" {
 		a.routeStats(ctx, w, r, allowed)
+		return
+	}
+	if r.URL.Path == "/api/logs/analytics/summary" {
+		a.dashboardSummary(ctx, w, r)
+		return
+	}
+	if r.URL.Path == "/api/costs/spend" || r.URL.Path == "/api/costs/spend/export" {
+		a.spend(ctx, w, r, r.URL.Path == "/api/costs/spend/export")
+		return
+	}
+	if r.URL.Path == "/api/costs/quota-requests" ||
+		strings.HasPrefix(r.URL.Path, "/api/costs/quota-requests/") ||
+		strings.HasPrefix(r.URL.Path, "/api/costs/quota-extensions/") {
+		a.quotaRequests(ctx, w, r)
 		return
 	}
 	if r.URL.Path == "/api/logs/search" || r.URL.Path == "/api/logs/get" {
@@ -341,18 +366,27 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == "roles" {
-		seen := map[string]bool{}
+		seenKeys := map[string]bool{}
+		seenHashes := map[string]bool{}
 		subjects, _, _ := unstructured.NestedSlice(body.Spec, "subjects")
 		for _, s := range subjects {
-			subject, _ := s.(fields)
-			for _, field := range []string{"virtualKey", "keyHash"} {
-				key := value(subject, field)
-				if seen[key] {
-					http.Error(w, "Virtual key names and digests must be unique", http.StatusBadRequest)
-					return
-				}
-				seen[key] = true
+			subject, ok := s.(fields)
+			if !ok {
+				http.Error(w, "Invalid role subject", http.StatusBadRequest)
+				return
 			}
+			keyName := value(subject, "virtualKey")
+			keyHash := value(subject, "keyHash")
+			if keyName == "" || keyHash == "" {
+				http.Error(w, "Virtual key name and digest are required", http.StatusBadRequest)
+				return
+			}
+			if seenKeys[keyName] || seenHashes[keyHash] {
+				http.Error(w, "Virtual key names and digests must be unique", http.StatusBadRequest)
+				return
+			}
+			seenKeys[keyName] = true
+			seenHashes[keyHash] = true
 		}
 	}
 	if verb == "create" {

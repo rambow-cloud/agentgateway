@@ -6,6 +6,7 @@ import (
 
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -32,12 +33,24 @@ type browserSession struct {
 
 // Only opaque handles leave the single UI replica. Keep the access token only for configured user-scoped services.
 type browserLogin struct {
-	config     oauth2.Config
-	client     *http.Client
-	logoutURL  string
-	verify     *oidc.IDTokenVerifier
-	challenges *lru.Cache[string, challenge]
-	sessions   *lru.Cache[string, browserSession]
+	config       oauth2.Config
+	client       *http.Client
+	logoutURL    string
+	verify       *oidc.IDTokenVerifier
+	challenges   *lru.Cache[string, challenge]
+	sessions     *lru.Cache[string, browserSession]
+	allowedHosts map[string]bool
+}
+
+func parseAllowedHosts(raw string) map[string]bool {
+	hosts := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		host := strings.ToLower(strings.TrimSpace(part))
+		if host != "" {
+			hosts[host] = true
+		}
+	}
+	return hosts
 }
 
 func newBrowserLogin(provider *oidc.Provider, client *http.Client, uiID string, scopes []string) (*browserLogin, error) {
@@ -63,10 +76,28 @@ func newBrowserLogin(provider *oidc.Provider, client *http.Client, uiID string, 
 	pending, _ := lru.New[string, challenge](1024)
 	sessions, _ := lru.New[string, browserSession](4096)
 	return &browserLogin{
-		config: oauth2.Config{ClientID: uiID, Endpoint: endpoint, Scopes: append([]string{oidc.ScopeOpenID, "profile", "email"}, scopes...)},
-		client: client, logoutURL: metadata.Logout, verify: provider.Verifier(&oidc.Config{ClientID: uiID}),
-		challenges: pending, sessions: sessions,
+		config:       oauth2.Config{ClientID: uiID, Endpoint: endpoint, Scopes: append([]string{oidc.ScopeOpenID, "profile", "email"}, scopes...)},
+		client:       client,
+		logoutURL:    metadata.Logout,
+		verify:       provider.Verifier(&oidc.Config{ClientID: uiID}),
+		challenges:   pending,
+		sessions:     sessions,
+		allowedHosts: parseAllowedHosts(os.Getenv("OIDC_ALLOWED_HOSTS")),
 	}, nil
+}
+
+func (b *browserLogin) validHost(host string) bool {
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\?#@") {
+		return false
+	}
+	u, err := url.Parse("https://" + host)
+	if err != nil || u.Host != host || u.Hostname() == "" || u.User != nil || u.Path != "" {
+		return false
+	}
+	if len(b.allowedHosts) > 0 {
+		return b.allowedHosts[strings.ToLower(host)]
+	}
+	return true
 }
 
 func setCookie(w http.ResponseWriter, name, value string, age int) {
@@ -95,6 +126,10 @@ func (b *browserLogin) configFor(host string) oauth2.Config {
 }
 
 func (b *browserLogin) login(w http.ResponseWriter, r *http.Request) {
+	if !b.validHost(r.Host) {
+		http.Error(w, "Invalid host", http.StatusBadRequest)
+		return
+	}
 	path := r.URL.Query().Get("returnTo")
 	if !strings.HasPrefix(path, "/ui/") || strings.ContainsAny(path, "\\\r\n") {
 		path = "/ui/"
@@ -183,7 +218,7 @@ func (b *browserLogin) logout(w http.ResponseWriter, r *http.Request) {
 	setCookie(w, sessionCookie, "", -1)
 	setCookie(w, challengeCookie, "", -1)
 	target := "/logout"
-	if b.logoutURL != "" {
+	if b.logoutURL != "" && b.validHost(r.Host) {
 		u, _ := url.Parse(b.logoutURL)
 		q := u.Query()
 		q.Set("client_id", b.config.ClientID)

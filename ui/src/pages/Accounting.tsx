@@ -19,6 +19,7 @@ import { getDirectory } from '@/api/accessApi';
 import { apiBase, requestJson } from '@/api/base';
 import { PageHeader, Panel } from '@/components/Primitives';
 import { useRuntimeInfo } from '@/hooks';
+import { randomUuid } from '@/randomUuid';
 
 type Summary = {
 	items: number;
@@ -130,7 +131,7 @@ function Ledger({ actor, writable }: { actor: string | null; writable: boolean }
 	const summary = statement?.totals;
 	const open = (action: 'close' | 'adjust') => {
 		setError('');
-		setDialog({ action, id: crypto.randomUUID(), org, period });
+		setDialog({ action, id: randomUuid(), org, period });
 	};
 	const save = async (values: Record<string, string>) => {
 		if (!dialog || busy) return;

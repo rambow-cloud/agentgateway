@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useSearch } from '@tanstack/react-router';
 import { Button, Table, Tag } from 'antd';
 import { ChevronRight } from 'lucide-react';
 import { useId } from 'react';
@@ -196,8 +196,11 @@ async function load(signal: AbortSignal) {
 }
 
 export function ConnectorsPage() {
-	const ui = useRuntimeInfo().data?.ui;
-	return ui?.features?.connectors ? (
+	const runtime = useRuntimeInfo();
+	if (runtime.isPending) {
+		return <StatusBanner state="info" title="Loading connector settings…" />;
+	}
+	return runtime.data?.ui.features?.connectors ? (
 		<ConnectorList />
 	) : (
 		<StatusBanner state="info" title="Connectors are not enabled" />
@@ -218,6 +221,13 @@ function useConnectors() {
 
 export function ConnectorHints({ audiences }: { audiences: Set<string> }) {
 	const query = useConnectors();
+	if (query.isError && audiences.size > 0) {
+		return (
+			<StatusBanner state="warn" title="Connector status unavailable">
+				The route requested authorization, but connector status could not be checked right now.
+			</StatusBanner>
+		);
+	}
 	const rows = query.isSuccess
 		? query.data.rows.filter(
 				({ audience, target }) =>
@@ -248,7 +258,7 @@ export function ConnectorHints({ audiences }: { audiences: Set<string> }) {
 
 function ConnectorList() {
 	const query = useConnectors();
-	const audience = new URLSearchParams(window.location.search).get('audience');
+	const { audience = null } = useSearch({ strict: false }) as { audience?: string };
 	const { data, dataUpdatedAt } = query;
 	return (
 		<div className="page-stack">

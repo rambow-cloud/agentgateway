@@ -44,6 +44,8 @@ import {
 import { deepEqual } from '@/mergeEdits';
 import { catalogProviderName, wildcardMatchesModel } from '@/modelResolution';
 import { outgoingModelSettings } from '@/outgoingModel';
+import { QuotaRequestsView } from '@/pages/QuotaRequests';
+import { SpendView } from '@/pages/Spend';
 import type { LlmModel, LlmProvider } from '@/types';
 
 const fields = [
@@ -175,10 +177,17 @@ export function CostsPage() {
 	const permissions = ui?.governance?.permissions;
 	const items = [];
 	if (ui && ui.features?.costManagement !== false) {
+		if (ui.features?.spend) items.push({ key: 'spend', label: 'Spend', children: <SpendView /> });
 		if (ui.features?.catalog !== false)
 			items.push({ key: 'catalog', label: 'Model Cost Catalog', children: <CostsEditor /> });
 		if (!permissions || permissions['llm.budget'])
 			items.push({ key: 'budgets', label: 'Budgets', children: <BudgetTable /> });
+		if (ui.features?.quotaRequests)
+			items.push({
+				key: 'quota-requests',
+				label: 'Quota Requests',
+				children: <QuotaRequestsView />
+			});
 		if (permissions?.budgets)
 			items.push({
 				key: 'legacy',
@@ -187,7 +196,7 @@ export function CostsPage() {
 			});
 	}
 	const active = items.find(item => item.key === tab)?.key ?? items[0]?.key;
-	const currencies = ui?.gatewayMode === 'managed' && active === 'budgets';
+	const currencies = ui?.gatewayMode === 'managed' && (active === 'budgets' || active === 'spend');
 	return (
 		<CurrencyContext.Provider value={currencies ? quote : undefined}>
 			<div className="page-stack">
@@ -345,26 +354,25 @@ function CostsEditor() {
 	}
 	return (
 		<div className="page-stack">
-			<PageHeader
-				title="LLM Costs"
-				description="Prices in USD per 1M tokens. Select a model to see pricing tiers or override its rates."
-				actions={
-					<div className="button-row">
-						{runtime.data?.ui.metering && <Link to="/accounting">Usage &amp; statements</Link>}
-						<Button icon={<Database size={16} />} onClick={() => setSourcesOpen(true)}>
-							Catalog sources
-						</Button>
-						<Button
-							type="primary"
-							icon={<Plus size={16} />}
-							disabled={loading || !!readOnly}
-							onClick={() => open()}
-						>
-							Add custom cost
-						</Button>
-					</div>
-				}
-			/>
+			<div className="key-toolbar">
+				<span className="muted-copy">
+					Prices in USD per 1M tokens. Select a model to see pricing tiers or override its rates.
+				</span>
+				<div className="button-row">
+					{runtime.data?.ui.metering && <Link to="/accounting">Usage &amp; statements</Link>}
+					<Button icon={<Database size={16} />} onClick={() => setSourcesOpen(true)}>
+						Catalog sources
+					</Button>
+					<Button
+						type="primary"
+						icon={<Plus size={16} />}
+						disabled={loading || !!readOnly}
+						onClick={() => open()}
+					>
+						Add custom cost
+					</Button>
+				</div>
+			</div>
 			{readOnly && (
 				<StatusBanner state="warn" title="Custom costs are read-only">
 					{readOnly}
@@ -671,7 +679,7 @@ function PriceEditor(props: {
 				problem = 'Enter a rate for each threshold or use catalog rates for the tier.';
 			for (const rates of [draft, ...tiers.map(t => t.rates)]) {
 				const values = Object.values(rates).flatMap(value =>
-					typeof value === 'object' ? Object.values(value) : [value]
+					value !== null && typeof value === 'object' ? Object.values(value) : [value]
 				);
 				if (values.some(value => !/^\d+(\.\d{1,6})?$/.test(String(value))))
 					problem = 'Use non-negative rates with up to six decimal places.';

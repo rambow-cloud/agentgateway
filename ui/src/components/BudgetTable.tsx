@@ -20,6 +20,7 @@ import {
 	type BudgetRow,
 	type BudgetStatus,
 	budgetPeriod,
+	budgetRatio,
 	budgetState,
 	currentUsage,
 	entries,
@@ -47,7 +48,13 @@ function Usage({ row }: { row: BudgetRow }) {
 							Usage unavailable
 						</span>
 					);
-				const ratio = Number(usage.used) / Number(entry.limit.amount);
+				const ratio = budgetRatio(usage.used, entry.limit.amount);
+				if (ratio === undefined)
+					return (
+						<span key={entry.name} className="budget-muted">
+							Usage unavailable
+						</span>
+					);
 				const scopeLabel = usage.subjects ? ' (highest observed scope)' : '';
 				const label = `${entry.name}${scopeLabel} · ${usage.used} / ${entry.limit.amount} ${entry.limit.unit}`;
 				return (
@@ -92,9 +99,14 @@ function ResetUsage({ row, status }: { row: BudgetRow; status: BudgetStatus }) {
 				title="Reset usage?"
 				okText="Reset usage"
 				okButtonProps={{ danger: true, disabled: reset.isError }}
+				cancelButtonProps={{ disabled: reset.isPending }}
+				closable={!reset.isPending}
+				maskClosable={!reset.isPending}
 				confirmLoading={reset.isPending}
 				onOk={() => reset.mutate()}
-				onCancel={() => setOpen(false)}
+				onCancel={() => {
+					if (!reset.isPending) setOpen(false);
+				}}
 			>
 				<p>
 					{row.id} ·{' '}
@@ -219,6 +231,23 @@ function Details({ row }: { row: BudgetRow }) {
 							entry={entry}
 						/>
 						<Tag>{entry.onBudgetExceeded}</Tag>
+						{entry.notifications && entry.notifications.length > 0 && (
+							<span>
+								{entry.notifications.map(n => {
+									const channels = n.channels ?? [];
+									return (
+										<Tag
+											key={`${n.thresholdPercent}-${channels.map(c => `${c.type}:${c.name || c.url}`).join('|')}`}
+											color="blue"
+											title={channels.map(c => `${c.type}: ${c.name || c.url}`).join(', ')}
+										>
+											Alert {n.thresholdPercent}% (
+											{[...new Set(channels.map(c => c.type))].join('/') || 'Channel'})
+										</Tag>
+									);
+								})}
+							</span>
+						)}
 					</div>
 				))
 			)}
@@ -301,9 +330,9 @@ function BudgetList({ accessKey }: { accessKey: string }) {
 			</StatusBanner>
 		);
 	if (!query.data) return <StatusBanner state="loading" title="Loading budgets" />;
-	const rows = query.data.resources;
+	const rows = query.data.resources ?? [];
 	const options = namespaces.data;
-	const create = writable && (!managed || (!!options?.namespaces.length && !namespaces.isError));
+	const create = writable && (!managed || (!!options?.namespaces?.length && !namespaces.isError));
 	const editor =
 		action && !revoked && (!managed || options) ? (
 			<BudgetEditor

@@ -530,6 +530,7 @@ async fn apply_refreshes_expired_browser_session() {
 		.encode_refresh_session(&RefreshSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: None,
 			refresh_token: SecretString::new("refresh-token".into()),
 			expires_at_unix: now_unix() + 300,
 		})
@@ -703,6 +704,7 @@ async fn apply_handles_refresh_failures() {
 		.encode_refresh_session(&RefreshSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: None,
 			refresh_token: SecretString::new("refresh-token".into()),
 			expires_at_unix: now_unix() + 300,
 		})
@@ -1497,6 +1499,7 @@ async fn apply_permissive_continue_still_clears_refresh_cookie() {
 		.encode_refresh_session(&RefreshSession {
 			policy_id: policy.policy_id.clone(),
 			subject: Some("user-1".into()),
+			login_iat: None,
 			refresh_token: SecretString::new("refresh-token".into()),
 			expires_at_unix: now_unix() + 300,
 		})

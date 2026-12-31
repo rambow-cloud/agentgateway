@@ -1,3 +1,14 @@
+export interface BudgetNotificationChannel {
+	type: 'Webhook' | 'Slack' | (string & {});
+	url: string;
+	name?: string;
+}
+
+export interface BudgetNotification {
+	thresholdPercent: number;
+	channels: BudgetNotificationChannel[];
+}
+
 export interface BudgetEntry {
 	name: string;
 	subject?: Record<string, string>;
@@ -9,6 +20,7 @@ export interface BudgetEntry {
 		timeZone?: string;
 	};
 	onBudgetExceeded: 'Audit' | 'Block' | 'Degrade';
+	notifications?: BudgetNotification[];
 }
 
 export interface BudgetStatus {
@@ -137,13 +149,26 @@ export function scope(row: BudgetRow) {
 
 // The gateway uses decimal amounts with up to 28 fractional places. Compare
 // exact values even when token counts exceed Number.MAX_SAFE_INTEGER.
-function scaled(amount: string) {
-	const [whole, fraction = ''] = decimalAmount(amount).split('.');
-	return BigInt(whole + fraction.padEnd(28, '0'));
+function scaled(amount: string): bigint | undefined {
+	const normalized = decimalAmount(amount).trim();
+	if (!/^\d+(?:\.\d+)?$/.test(normalized)) return undefined;
+	const [whole, fraction = ''] = normalized.split('.');
+	return BigInt(whole + fraction.slice(0, 28).padEnd(28, '0'));
+}
+
+export function budgetRatio(used: string, limit: string): number | undefined {
+	const u = scaled(used);
+	const l = scaled(limit);
+	if (u === undefined || l === undefined || l <= 0n) return undefined;
+	const bps = (u * 10000n) / l;
+	return Number(bps) / 10000;
 }
 
 export function nearLimit(used: string, limit: string) {
-	return scaled(used) * 5n >= scaled(limit) * 4n;
+	const u = scaled(used);
+	const l = scaled(limit);
+	if (u === undefined || l === undefined || l <= 0n) return false;
+	return u * 5n >= l * 4n;
 }
 
 export function currentUsage(row: BudgetRow, entry: BudgetEntry): EntryUsage | undefined {
@@ -156,7 +181,7 @@ export function currentUsage(row: BudgetRow, entry: BudgetEntry): EntryUsage | u
 			(highest, s) =>
 				s.window.expired
 					? highest
-					: !highest || scaled(s.usage.used) > scaled(highest.usage.used)
+					: !highest || (scaled(s.usage.used) ?? -1n) > (scaled(highest.usage.used) ?? -1n)
 						? s
 						: highest,
 			undefined

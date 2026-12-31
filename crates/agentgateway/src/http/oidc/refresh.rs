@@ -74,9 +74,12 @@ impl OidcPolicy {
 			.session
 			.decode_refresh_session(&cookie)
 			.map_err(Arc::new)?;
-		// Bind the independently encrypted cookies to the same policy and original subject.
+		// Bind the independently encrypted cookies to the same policy, subject, and login time.
 		if refresh_session.policy_id != browser_session.policy_id
 			|| refresh_session.subject != browser_session.subject
+			|| refresh_session
+				.login_iat
+				.is_some_and(|iat| Some(iat) != browser_session.login_iat)
 		{
 			return Err(Arc::new(Error::InvalidSession));
 		}
@@ -91,10 +94,13 @@ impl OidcPolicy {
 			.refresh_cache
 			.0
 			.entry_async(&key, |_, refresh| {
-				if refresh
-					.peek()
-					.is_none_or(|cached| cached.expires_at > Instant::now())
-				{
+				if refresh.peek().is_none_or(|cached| {
+					cached.expires_at > Instant::now()
+						&& match &cached.result {
+							Ok(refreshed) => refreshed.expires_at_unix > now_unix(),
+							Err(_) => true,
+						}
+				}) {
 					EntryAction::Retain(refresh.clone())
 				} else {
 					EntryAction::ReplaceWithGuard
@@ -111,13 +117,12 @@ impl OidcPolicy {
 						.await
 						.map(Arc::new)
 						.map_err(Arc::new);
-					let ttl = if result
-						.as_ref()
-						.is_err_and(|err| !err.is_terminal_refresh_failure())
-					{
-						Duration::from_secs(1)
-					} else {
-						Duration::from_secs(30)
+					let ttl = match &result {
+						Ok(refreshed) => {
+							Duration::from_secs(refreshed.expires_at_unix.saturating_sub(now_unix()).min(30))
+						},
+						Err(err) if !err.is_terminal_refresh_failure() => Duration::from_secs(1),
+						Err(_) => Duration::from_secs(30),
 					};
 					CachedRefresh {
 						result,
@@ -154,11 +159,13 @@ impl OidcPolicy {
 		&self,
 		refresh_token: Option<SecretString>,
 		subject: Option<String>,
+		login_iat: Option<i64>,
 	) -> Result<String, Error> {
 		if let Some(refresh_token) = refresh_token {
 			let refresh_session = RefreshSession {
 				policy_id: self.policy_id.clone(),
 				subject,
+				login_iat,
 				refresh_token,
 				expires_at_unix: now_unix().saturating_add(self.session.ttl.as_secs()),
 			};
@@ -224,7 +231,11 @@ impl OidcPolicy {
 			.refresh_token
 			.map(SecretString::from)
 			.unwrap_or(refresh_session.refresh_token);
-		let refresh_cookie = self.refresh_cookie(Some(refresh_token), browser_session.subject)?;
+		let refresh_cookie = self.refresh_cookie(
+			Some(refresh_token),
+			browser_session.subject,
+			browser_session.login_iat,
+		)?;
 		let mut response_headers = HeaderMap::new();
 		// These cookies ride on an arbitrary upstream response; make sure a shared cache never stores them.
 		response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

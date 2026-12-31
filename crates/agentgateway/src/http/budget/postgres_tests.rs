@@ -314,6 +314,7 @@ async fn initialization_prunes_expired_rows_and_preloads_live_ones() {
 			rolling: Duration::from_secs(60 * 60),
 		}),
 		on_budget_exceeded: BudgetExceededAction::Block,
+		notifications: Vec::new(),
 	};
 	let now = Utc::now();
 	let (window_start, window_end) = budget_window(now, Duration::from_secs(60 * 60)).unwrap();
@@ -516,6 +517,7 @@ fn calendar_group(namespace: &str, zone: &str) -> MatchedBudgets {
 			},
 			window: None,
 			on_budget_exceeded: BudgetExceededAction::Block,
+			notifications: Vec::new(),
 		}],
 	}
 }

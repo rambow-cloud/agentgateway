@@ -79,8 +79,12 @@ function History({
 				key === 'from' || key === 'to' ? String(new Date(value).getTime()) : value.trim()
 			);
 		}
+		const from = next.has('from') ? Number(next.get('from')) : undefined;
+		const to = next.has('to') ? Number(next.get('to')) : undefined;
 		const bad =
-			next.has('from') && next.has('to') && Number(next.get('from')) > Number(next.get('to'));
+			(from !== undefined && !Number.isFinite(from)) ||
+			(to !== undefined && !Number.isFinite(to)) ||
+			(from !== undefined && to !== undefined && from > to);
 		setInvalid(bad);
 		if (bad) return;
 		setFilters(next.toString());

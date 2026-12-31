@@ -24,10 +24,12 @@ export function getLog(id: string) {
 	});
 }
 
-export function analyticsSummary(request: AnalyticsSummaryRequest) {
+export function analyticsSummary(request: AnalyticsSummaryRequest, signal?: AbortSignal) {
 	return requestJson<AnalyticsSummaryResponse>('/api/logs/analytics/summary', {
 		method: 'POST',
-		body: JSON.stringify(request)
+		headers: { 'X-Requested-With': 'agentgateway' },
+		body: JSON.stringify(request),
+		signal
 	});
 }
 
@@ -42,28 +44,41 @@ export async function* streamLogs(
 		signal
 	});
 	if (!response.ok || !response.body) {
-		throw new Error(await response.text());
+		const message = (await response.text().catch(() => '')).trim();
+		throw new Error(message || `Log stream failed (${response.status})`);
 	}
 
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = '';
 
-	while (true) {
-		const { value, done } = await reader.read();
-		if (done) break;
-		buffer += decoder.decode(value, { stream: true });
-		const events = buffer.split('\n\n');
-		buffer = events.pop() ?? '';
-		for (const raw of events) {
-			const eventName = raw.match(/^event:\s*(.+)$/m)?.[1];
-			const data = raw.match(/^data:\s*(.+)$/m)?.[1];
-			if (eventName === 'log' && data) {
-				yield JSON.parse(data) as TailEvent;
-			}
-			if (eventName === 'error' && data) {
-				throw new Error(JSON.parse(data).message ?? 'log stream failed');
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true });
+			const events = buffer.split(/\r?\n\r?\n/);
+			buffer = events.pop() ?? '';
+			for (const raw of events) {
+				let eventName = '';
+				const dataLines: string[] = [];
+				for (const line of raw.split(/\r?\n/)) {
+					if (line.startsWith('event:')) {
+						eventName = line.slice(6).trim();
+					} else if (line.startsWith('data:')) {
+						dataLines.push(line.slice(5).trimStart());
+					}
+				}
+				const data = dataLines.join('\n');
+				if (eventName === 'log' && data) {
+					yield JSON.parse(data) as TailEvent;
+				}
+				if (eventName === 'error' && data) {
+					throw new Error(JSON.parse(data).message ?? 'log stream failed');
+				}
 			}
 		}
+	} finally {
+		void reader.cancel().catch(() => {});
 	}
 }

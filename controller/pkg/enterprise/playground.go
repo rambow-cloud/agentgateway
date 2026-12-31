@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -71,9 +72,11 @@ func playgroundPaths(lists []*unstructured.UnstructuredList, origin string, scop
 			route := &list.Items[i]
 			spec, _ := route.Object["spec"].(fields)
 			status, _ := route.Object["status"].(fields)
+			reqHost := strings.ToLower(endpoint.Hostname())
 			if hosts, _ := spec["hostnames"].([]any); len(hosts) > 0 && !slices.ContainsFunc(hosts, func(v any) bool {
 				host, _ := v.(string)
-				return endpoint.Hostname() == host || strings.HasPrefix(host, "*.") && strings.HasSuffix(endpoint.Hostname(), host[1:])
+				host = strings.ToLower(host)
+				return reqHost == host || (len(host) > 2 && strings.HasPrefix(host, "*.") && strings.HasSuffix(reqHost, host[1:]))
 			}) {
 				continue
 			}
@@ -334,7 +337,10 @@ func (a API) playground(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			if _, e := w.Write(buf[:n]); e != nil || rc.Flush() != nil {
+			if _, e := w.Write(buf[:n]); e != nil {
+				return
+			}
+			if e := rc.Flush(); e != nil && !errors.Is(e, http.ErrNotSupported) {
 				return
 			}
 		}

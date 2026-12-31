@@ -70,6 +70,7 @@ func TestDirectoryGateway(t *testing.T) {
 	}
 	check("PUT", "", "alice", 412)
 	check("PUT", "/directory", "stable", 404)
+	check("GET", "/directory?unexpected=1", "stable", 400)
 	check("GET", "/../secret", "stable", 404)
 	require.Zero(t, calls)
 	check("GET", "", "stable", 403)

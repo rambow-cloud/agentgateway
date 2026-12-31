@@ -44,7 +44,8 @@ export function CostCurrency({ select }: { select: (quote: Quote | undefined) =>
 			select(undefined);
 			return;
 		}
-		const timer = setTimeout(() => select(undefined), remaining);
+		const delay = Math.min(remaining, 2147483647);
+		const timer = setTimeout(() => select(undefined), delay);
 		return () => clearTimeout(timer);
 	}, [quote, table, query.isError, select]);
 	return (

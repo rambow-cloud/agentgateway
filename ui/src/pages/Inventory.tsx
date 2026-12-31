@@ -62,7 +62,7 @@ function InventoryCount({ item }: { item: Collection }) {
 		<Link to="/inventory/$collection" params={{ collection: item.key }} className="inventory-count">
 			<Icon size={18} />
 			<span>{item.label}</span>
-			<strong>{query.data?.partial ? 'Partial' : (query.data?.resources.length ?? '…')}</strong>
+			<strong>{query.data?.partial ? 'Partial' : (query.data?.resources?.length ?? '…')}</strong>
 			<ChevronRight size={15} />
 		</Link>
 	);
@@ -71,7 +71,7 @@ function InventoryCount({ item }: { item: Collection }) {
 export function Dashboard() {
 	const runtime = useRuntimeInfo();
 	const features = runtime.data?.ui.features;
-	const telemetry = features?.telemetry !== false;
+	const telemetry = Boolean(runtime.data) && features?.telemetry !== false;
 	const analytics = features?.logAccess?.analytics !== false;
 	const stats = useQuery({
 		queryKey: [
@@ -82,14 +82,17 @@ export function Dashboard() {
 			telemetry,
 			features?.logAccess
 		],
-		queryFn: () =>
-			analyticsSummary({
-				timeRange: {
-					from: new Date(Date.now() - 86400000).toISOString(),
-					to: new Date().toISOString()
+		queryFn: ({ signal }) =>
+			analyticsSummary(
+				{
+					timeRange: {
+						from: new Date(Date.now() - 86400000).toISOString(),
+						to: new Date().toISOString()
+					},
+					bucketSeconds: 3600
 				},
-				bucketSeconds: 3600
-			}),
+				signal
+			),
 		enabled: telemetry && analytics,
 		retry: false,
 		staleTime: 30000,
@@ -117,25 +120,71 @@ export function Dashboard() {
 			<Panel>
 				<div className="key-toolbar">
 					<strong>Traffic</strong>
-					<Tag>Last 24 hours</Tag>
+					<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+						<Tag>Last 24 hours</Tag>
+						{stats.data?.updatedAt && (
+							<span className="muted-copy">
+								Updated {new Date(stats.data.updatedAt).toLocaleTimeString()}
+							</span>
+						)}
+						{telemetry && (
+							<Link to="/llm/logs" style={{ fontSize: 13 }}>
+								Tracing
+							</Link>
+						)}
+						{runtime.data?.ui.features?.spend && (
+							<Link to="/llm/costs" search={{ tab: 'spend' } as never} style={{ fontSize: 13 }}>
+								Spend
+							</Link>
+						)}
+					</div>
 				</div>
 				{telemetry && analytics && total ? (
-					<div className="traffic-totals">
-						{[
-							['Requests', total.requests.toLocaleString()],
-							['Tokens', total.tokens.toLocaleString()],
-							['Errors', total.errors.toLocaleString()],
-							[
-								'Error rate',
-								total.requests ? `${((total.errors * 100) / total.requests).toFixed(2)}%` : '—'
-							]
-						].map(([label, value]) => (
-							<div key={label}>
-								<span>{label}</span>
-								<strong>{value}</strong>
+					<>
+						<div className="traffic-totals">
+							{[
+								['Requests', total.requests.toLocaleString()],
+								...(typeof stats.data?.toolCalls === 'number'
+									? [['Tool calls', stats.data.toolCalls.toLocaleString()]]
+									: []),
+								['Tokens', total.tokens.toLocaleString()],
+								['Errors', total.errors.toLocaleString()],
+								[
+									'Error rate',
+									total.requests ? `${((total.errors * 100) / total.requests).toFixed(2)}%` : '—'
+								]
+							].map(([label, value]) => (
+								<div key={label}>
+									<span>{label}</span>
+									<strong>{value}</strong>
+								</div>
+							))}
+						</div>
+						{stats.data?.slowRoutes && stats.data.slowRoutes.length > 0 && (
+							<div style={{ marginTop: 14 }}>
+								<strong style={{ fontSize: 13 }}>Slow routes (p95)</strong>
+								<div style={{ display: 'grid', gap: 6, marginTop: 6 }}>
+									{stats.data.slowRoutes.map(item => (
+										<div
+											key={item.route}
+											style={{
+												display: 'flex',
+												justifyContent: 'space-between',
+												fontSize: 13,
+												gap: 12
+											}}
+										>
+											<Link to="/llm/logs">{item.route}</Link>
+											<span className="muted-copy">
+												{item.p95Ms.toFixed(1)} ms · {item.requests.toLocaleString()} req ·{' '}
+												{item.errors.toLocaleString()} err
+											</span>
+										</div>
+									))}
+								</div>
 							</div>
-						))}
-					</div>
+						)}
+					</>
 				) : (
 					<span className="muted-copy">
 						{!analytics
