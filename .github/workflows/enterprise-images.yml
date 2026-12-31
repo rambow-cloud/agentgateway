@@ -5,7 +5,7 @@ on:
     tags: ['enterprise-v*.*.*']
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 concurrency:
@@ -30,19 +30,24 @@ jobs:
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
         with:
           node-version: '26.15.0'
-      - name: Select native toolchains and image names
+      - name: Select native toolchains and release versions
         run: |
           rustup show active-toolchain
           npm install -g "$(node -p 'require("./ui/package.json").packageManager')"
           echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
           tag="check-${GITHUB_SHA:0:12}"
+          chart_version="0.0.0-check.${GITHUB_SHA:0:12}"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ $GITHUB_REF_NAME =~ ^enterprise-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ $GITHUB_REF_NAME =~ ^enterprise-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
             tag="$GITHUB_REF_NAME"
+            chart_version="${tag#enterprise-v}"
           fi
           echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "CHART_VERSION=$chart_version" >> "$GITHUB_ENV"
       - name: Build and check all three images
         run: deploy/enterprise/images.sh build
+      - name: Package and lint all four Helm charts
+        run: deploy/enterprise/charts.sh package
       - name: Verify login and personnel management on a fresh database
         working-directory: deploy/enterprise
         run: |
@@ -65,29 +70,101 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sign in Helm to GHCR for release tags
+        if: github.event_name == 'push'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | ./tools/helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Publish tested images
         id: publish
         if: github.event_name == 'push'
         run: deploy/enterprise/images.sh push
+      - name: Publish tested Helm charts
+        id: publish_charts
+        if: github.event_name == 'push'
+        run: deploy/enterprise/charts.sh push
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: github.event_name == 'push'
         with:
           name: enterprise-image-digests
           path: target/enterprise/digests.txt
           if-no-files-found: error
-      - name: Preserve tested images if publishing fails
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: github.event_name == 'push'
+        with:
+          name: enterprise-chart-digests
+          path: target/enterprise/chart-digests.txt
+          if-no-files-found: error
+      - name: Generate GitHub Release notes
+        if: github.event_name == 'push'
+        run: |
+          cat > target/enterprise/release-notes.md <<EOF
+          基于提交 [\`${GITHUB_SHA:0:10}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) 发布，适用于 Linux amd64。未合入 \`main\`，未覆盖 \`latest\`。
+
+          ## 容器镜像
+
+          \`\`\`text
+          ${IMAGE_PREFIX}/agentgateway:${IMAGE_TAG}
+          ${IMAGE_PREFIX}/agentgateway-controller:${IMAGE_TAG}
+          ${IMAGE_PREFIX}/agentgateway-enterprise:${IMAGE_TAG}
+          \`\`\`
+
+          已核对的镜像摘要：
+
+          \`\`\`text
+          $(cat target/enterprise/digests.txt)
+          \`\`\`
+
+          ## Helm Charts (OCI)
+
+          \`\`\`text
+          $(cat target/enterprise/chart-digests.txt)
+          \`\`\`
+
+          示例安装命令：
+
+          \`\`\`bash
+          export REGISTRY=${IMAGE_PREFIX}
+          export TAG=${IMAGE_TAG}
+          export CHART_VERSION=${CHART_VERSION}
+          helm upgrade --install agw-crds oci://\${REGISTRY}/charts/agentgateway-crds --version "\$CHART_VERSION" -n agw-system --create-namespace --wait
+          helm upgrade --install agw oci://\${REGISTRY}/charts/agentgateway --version "\$CHART_VERSION" -n agw-system --wait \\
+            --set-string image.registry="\$REGISTRY" --set-string image.tag="\$TAG" \\
+            --set-string controller.image.repository=agentgateway-controller \\
+            --set-string proxy.image.repository=agentgateway
+          helm upgrade --install access oci://\${REGISTRY}/charts/agentgateway-enterprise --version "\$CHART_VERSION" -n red --create-namespace --wait \\
+            --set budgetDimensions.enabled=false \\
+            --set-string image="\$REGISTRY/agentgateway-enterprise:\$TAG"
+          \`\`\`
+          EOF
+      - name: Create GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Enterprise gateway ${{ env.CHART_VERSION }}
+          prerelease: ${{ contains(github.ref_name, '-rc.') }}
+          body_path: target/enterprise/release-notes.md
+          files: |
+            target/enterprise/digests.txt
+            target/enterprise/chart-digests.txt
+            target/enterprise/charts/*.tgz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Preserve tested images and charts if publishing fails
         id: archive
-        if: failure() && steps.publish.outcome == 'failure'
+        if: failure() && (steps.publish.outcome == 'failure' || steps.publish_charts.outcome == 'failure')
         shell: bash
         run: |
           docker save "$IMAGE_PREFIX/agentgateway:$IMAGE_TAG" \
             "$IMAGE_PREFIX/agentgateway-controller:$IMAGE_TAG" \
             "$IMAGE_PREFIX/agentgateway-enterprise:$IMAGE_TAG" | gzip -1 > target/enterprise-linux-amd64.tar.gz
+          tar -czf target/enterprise-charts.tar.gz -C target/enterprise/charts .
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: failure() && steps.archive.outcome == 'success'
         with:
           name: enterprise-tested-images
-          path: target/enterprise-linux-amd64.tar.gz
+          path: |
+            target/enterprise-linux-amd64.tar.gz
+            target/enterprise-charts.tar.gz
           compression-level: 0
           retention-days: 3
           if-no-files-found: error

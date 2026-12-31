@@ -48,7 +48,7 @@ case ${1:-build} in
   package) ;; # Use binaries already built in target/enterprise.
   push)
     : "${IMAGE_PREFIX:?set the target registry and namespace}" "${IMAGE_TAG:?set the release tag}"
-    [[ $tag =~ ^enterprise-v[0-9]+\.[0-9]+\.[0-9]+$ && $revision != *-dirty ]] || exit 2
+    [[ $tag =~ ^enterprise-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ && $revision != *-dirty ]] || exit 2
     for name in "${components[@]}"; do
       [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$prefix/$name:$tag") == "$revision" ]]
     done

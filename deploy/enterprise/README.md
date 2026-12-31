@@ -34,18 +34,18 @@ deploy/enterprise/images.sh build
 | local/agentgateway-controller:local-dev | 原生 Gateway API 控制器 |
 | local/agentgateway-enterprise:local-dev | 企业 CRD 调谐与可选的共用 React UI 服务 |
 
-[Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。选取已审核并通过测试的 dev 提交创建新标签。打标签不会把 dev 合入 main。例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
+[Enterprise images 工作流](../../.github/workflows/enterprise-images.yml) 在 GitHub 标准 Linux amd64 运行器执行。先在 Actions 手动运行验证，手动运行不会推送。正式发布前确认仓库允许 Actions 写入 Packages，已有同名包需要给此仓库写权限。选取已审核并通过测试的 dev 提交创建新标签。打标签不会把 dev 合入 main。支持按日期版本及 RC 标签（符合 SemVer 2.0，月/日不带前导零），例如以下命令**会触发发布**，请先把示例版本换成尚未使用的版本。
 
 ```bash
 git fetch origin dev
 git log -1 origin/dev
-git tag enterprise-v1.0.0 origin/dev
-git push origin refs/tags/enterprise-v1.0.0
+git tag enterprise-v2026.12.31-rc.1 origin/dev
+git push origin refs/tags/enterprise-v2026.12.31-rc.1
 ```
 
-仅 `enterprise-v主.次.补丁` 标签触发这条发布路径。三个镜像先构建，在临时 PostgreSQL 和 Dex 上通过登录与人员管理验收，再通过 [kind 集群测试](KUBERNETES.md#自动验收) 后推送到 `ghcr.io/<仓库所有者>/<镜像名>:<标签>`。工作流按远端摘要回拉，校验镜像 ID 与测试版本一致。不覆盖 latest。仅在三个推送均成功且下载到 `enterprise-image-digests` 工件后投产。推送中断时可能只有部分镜像存在，请勿混用版本。私有包需先用具有 read:packages 的凭据登录 GHCR。正式环境优先按摘要拉取。此处的 v1.0.0 仅展示命名规则。
+仅 `enterprise-v<主>.<次>.<补丁>` 或 `enterprise-v<主>.<次>.<补丁>-rc.<N>` 标签触发这条发布路径（例如 `enterprise-v2026.12.31-rc.1` 或 `enterprise-v2026.12.31`）。三个镜像先构建、四个 Helm Chart（`agentgateway`、`agentgateway-crds`、`agentgateway-enterprise`、`agentgateway-standalone`）完成 lint 与打包，在临时 PostgreSQL 和 Dex 上通过登录与人员管理验收，再通过 [kind 集群测试](KUBERNETES.md#自动验收) 后推送镜像到 `ghcr.io/<仓库所有者>/<镜像名>:<标签>` 并推送 Chart 到 `oci://ghcr.io/<仓库所有者>/charts/<chart名>:<去掉enterprise-v前缀的版本>`。工作流会回拉校验镜像与 Chart 摘要一致，不覆盖 latest，并自动创建对应 GitHub Release（`-rc.` 标签标记为 Pre-release）。仅在镜像和 Chart 均推送成功且产出 `enterprise-image-digests` 与 `enterprise-chart-digests` 工件后投产。推送中断时可能只有部分工件存在，请勿混用版本。私有包需先用具有 read:packages 的凭据登录 GHCR。正式环境优先按摘要拉取。
 
-遇到 GHCR 返回 `unknown blob` 时，工作流等待 5、15、30、60 秒后重试同一镜像。推送或回拉核验失败时，工作流仍会失败，并尝试将三个已测试的镜像保存为 `enterprise-tested-images` 工件，保留三天供排查。只有完整的 `enterprise-image-digests` 工件可用于确认正式发布成功。
+遇到 GHCR 返回 `unknown blob` 时，工作流等待 5、15、30、60 秒后重试同一镜像或 Chart。推送或回拉核验失败时，工作流仍会失败，并尝试将三个已测试的镜像和 Chart 归档保存为 `enterprise-tested-images` 工件，保留三天供排查。只有完整的 `enterprise-image-digests` 与 `enterprise-chart-digests` 工件可用于确认发布成功。
 
 ### 离线搬运本地开发镜像
 
