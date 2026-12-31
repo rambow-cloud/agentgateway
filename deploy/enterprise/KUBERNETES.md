@@ -13,18 +13,20 @@ Kubernetes 模式以命名空间为隔离边界。Operator 权限包括读取该
 ```bash
 kubectl config current-context
 export REGISTRY=ghcr.io/rambow-cloud
-export TAG=enterprise-v1.0.0
+export TAG=enterprise-v2026.12.31-rc.1
+export CHART_VERSION=2026.12.31-rc.1
 export NS=red
-CHART=controller/install/helm
+export CHART=controller/install/helm
+# 使用已发布的 OCI Chart（下方离线预检或本地开发仍使用 $CHART）
 kubectl create namespace "$NS"
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
-helm upgrade --install agw-crds "$CHART/agentgateway-crds" -n agw-system --create-namespace --wait
-helm upgrade --install agw "$CHART/agentgateway" -n agw-system --wait \
+helm upgrade --install agw-crds "oci://$REGISTRY/charts/agentgateway-crds" --version "$CHART_VERSION" -n agw-system --create-namespace --wait
+helm upgrade --install agw "oci://$REGISTRY/charts/agentgateway" --version "$CHART_VERSION" -n agw-system --wait \
   --set-string image.registry="$REGISTRY" --set-string image.tag="$TAG" \
   --set-string controller.image.repository=agentgateway-controller \
   --set-string proxy.image.repository=agentgateway
 kubectl wait --for=condition=Accepted gatewayclass/agentgateway --timeout=120s
-helm upgrade --install access "$CHART/agentgateway-enterprise" -n "$NS" --wait --set budgetDimensions.enabled=false \
+helm upgrade --install access "oci://$REGISTRY/charts/agentgateway-enterprise" --version "$CHART_VERSION" -n "$NS" --wait --set budgetDimensions.enabled=false \
   --set-string image="$REGISTRY/agentgateway-enterprise:$TAG"
 kubectl -n "$NS" get deploy access-access
 ```
