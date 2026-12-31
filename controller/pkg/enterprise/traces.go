@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -193,7 +194,7 @@ SETTINGS max_execution_time=3,max_result_bytes=8388608,result_overflow_mode='thr
 			return nil, err
 		}
 		projected := fields{}
-		for _, raw := range []string{resource, attrs} {
+		for i, raw := range []string{resource, attrs} {
 			var data fields
 			decoder := json.NewDecoder(strings.NewReader(raw))
 			decoder.UseNumber()
@@ -201,11 +202,17 @@ SETTINGS max_execution_time=3,max_result_bytes=8388608,result_overflow_mode='thr
 				return nil, err
 			}
 			for name, value := range traceAttributes(data, a.Identity.traceMetadata, payload) {
+				if i == 1 {
+					if _, exists := projected[name]; exists {
+						continue
+					}
+				}
 				projected[name] = value
 			}
 		}
 		projected["cluster_name"] = a.Identity.cluster
-		log := traceLog(trace, span, ts, time.Duration(elapsed), projected, search.IncludeAttributes || get.IncludePayload)
+		duration := time.Duration(min(elapsed, uint64(math.MaxInt64)))
+		log := traceLog(trace, span, ts, duration, projected, search.IncludeAttributes || get.IncludePayload)
 		if len(parent) == 16 && traceKey.MatchString(trace+"."+parent) {
 			log["parentSpanId"] = parent
 		}

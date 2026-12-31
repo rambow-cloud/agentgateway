@@ -444,8 +444,8 @@ export function invalidateConfigViews(queryClient: ReturnType<typeof useQueryCli
 }
 
 async function requireWritableConfigFile(queryClient: ReturnType<typeof useQueryClient>) {
-	const runtime = await requireWritableRuntime(queryClient);
 	const overrideHybridFileWrite = takeHybridFileWriteOverride();
+	const runtime = await requireWritableRuntime(queryClient);
 	if (
 		runtime.ui.fileReadOnly ||
 		(runtime.ui.configStoreMode === 'hybrid' && !overrideHybridFileWrite)

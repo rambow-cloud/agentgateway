@@ -97,7 +97,11 @@ impl Binding {
 		if !self.target.same_service(&other.target) {
 			return false;
 		}
-		self.grants.extend(other.grants.clone());
+		for (name, grant) in &other.grants {
+			self.grants
+				.entry(name.clone())
+				.or_insert_with(|| grant.clone());
+		}
 		true
 	}
 }
@@ -220,7 +224,7 @@ impl Batch {
 		let Some((uid, _)) = self.domain.expose_secret().split_once('.') else {
 			return;
 		};
-		let mut renewed = None;
+		let mut renewed: Option<&SecretString> = None;
 		self.rules.retain(|rule| {
 			for binding in policies.iter().filter_map(|p| p.rls.as_ref()) {
 				if binding.target.same_service(target)
@@ -231,8 +235,9 @@ impl Batch {
 						.expose_secret()
 						.split_once('.')
 						.is_some_and(|(next, _)| next == uid)
+					&& renewed.is_none_or(|d| d.expose_secret() == grant.domain.expose_secret())
 				{
-					renewed = Some(&grant.domain);
+					renewed.get_or_insert(&grant.domain);
 					return true;
 				}
 			}

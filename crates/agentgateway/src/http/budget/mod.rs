@@ -226,7 +226,13 @@ impl<'de> Deserialize<'de> for BudgetAmount {
 		D: Deserializer<'de>,
 	{
 		let number = serde_json::Number::deserialize(deserializer)?;
-		let amount = Decimal::from_str(&number.to_string()).map_err(serde::de::Error::custom)?;
+		let text = number.to_string();
+		let amount = if let Some((base, _)) = text.split_once(['e', 'E']) {
+			Decimal::from_str_exact(base).map_err(serde::de::Error::custom)?;
+			Decimal::from_scientific(&text).map_err(serde::de::Error::custom)?
+		} else {
+			Decimal::from_str(&text).map_err(serde::de::Error::custom)?
+		};
 		if amount < Decimal::ZERO {
 			return Err(serde::de::Error::custom(
 				"budget amount must not be negative",
@@ -696,8 +702,7 @@ impl BudgetPolicy {
 			};
 			// Local IDs identify the scope, not the unit or window. A response
 			// initiated before an incompatible reload cannot charge its successor.
-			if budgets.attribute
-				&& budgets.kubernetes_window.is_none()
+			if budgets.kubernetes_window.is_none()
 				&& !counter.definition.as_ref().is_some_and(|d| {
 					d.budget.limit.unit == budget.limit.unit && d.budget.window == budget.window
 				}) {

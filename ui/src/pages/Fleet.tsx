@@ -168,22 +168,32 @@ function FleetConsole({ actor, readOnly }: { actor: string | null; readOnly: boo
 	const changes = review && writable && dialog?.mode === 'review' && (
 		<>
 			{review.author === actor && !review.discarded && review.deployed == null && (
-				<Button danger onClick={() => submit('discard')}>
+				<Button danger disabled={busy} loading={busy} onClick={() => submit('discard')}>
 					Discard
 				</Button>
 			)}
 			{review.author !== actor && status(review) === 'Awaiting approval' && (
-				<Button type="primary" disabled={stale} onClick={() => submit('approve')}>
+				<Button
+					type="primary"
+					disabled={stale || busy}
+					loading={busy}
+					onClick={() => submit('approve')}
+				>
 					Approve
 				</Button>
 			)}
 			{status(review) === 'Approved' && (
-				<Button type="primary" disabled={stale} onClick={() => submit('publish')}>
+				<Button
+					type="primary"
+					disabled={stale || busy}
+					loading={busy}
+					onClick={() => submit('publish')}
+				>
 					Publish
 				</Button>
 			)}
 			{status(review) === 'Active' && (
-				<Button danger onClick={() => open('rollback', review)}>
+				<Button danger disabled={busy} onClick={() => open('rollback', review)}>
 					Emergency rollback
 				</Button>
 			)}

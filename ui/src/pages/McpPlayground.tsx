@@ -153,7 +153,26 @@ export function McpPlaygroundPage() {
 		);
 	}
 
+	const activeRequest = useRef<AbortController | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: abort in-flight requests whenever the connection target changes or unmounts
+	useEffect(() => {
+		return () => {
+			activeRequest.current?.abort();
+			activeRequest.current = null;
+		};
+	}, [baseUrl, selection, token]);
+
+	function beginRequest() {
+		activeRequest.current?.abort();
+		const controller = new AbortController();
+		activeRequest.current = controller;
+		return controller;
+	}
+
 	function resetSession() {
+		activeRequest.current?.abort();
+		activeRequest.current = null;
+		setLoading(null);
 		setDiscovery(null);
 		setConfigOpen(true);
 		setSessionId('');
@@ -167,16 +186,24 @@ export function McpPlaygroundPage() {
 		connection.token !== token
 	) {
 		setConnection({ baseUrl, selection, token });
-		resetSession();
+		setLoading(null);
+		setDiscovery(null);
+		setConfigOpen(true);
+		setSessionId('');
+		setResult(null);
+		setError(null);
 	}
 
 	async function initialize() {
+		const controller = beginRequest();
+		const { signal } = controller;
 		setLoading('initialize');
 		setError(null);
 		try {
 			const response = await sendMcpJsonRpc({
 				baseUrl,
 				auth,
+				signal,
 				body: {
 					jsonrpc: '2.0',
 					id: nextRpcId(),
@@ -191,14 +218,17 @@ export function McpPlaygroundPage() {
 					}
 				}
 			});
+			if (signal.aborted) return;
 			checkDiscoveryResponse(response);
 			const nextSessionId = response.sessionId ?? sessionId;
 			if (response.sessionId) setSessionId(response.sessionId);
-			await sendInitializedNotification(baseUrl, nextSessionId, auth);
+			await sendInitializedNotification(baseUrl, nextSessionId, auth, signal);
+			if (signal.aborted) return;
 			const toolsResponse = await sendMcpJsonRpc({
 				baseUrl,
 				sessionId: nextSessionId,
 				auth,
+				signal,
 				body: {
 					jsonrpc: '2.0',
 					id: nextRpcId(),
@@ -206,6 +236,7 @@ export function McpPlaygroundPage() {
 					params: {}
 				}
 			});
+			if (signal.aborted) return;
 			checkDiscoveryResponse(toolsResponse);
 			setDiscovery(toolsResponse);
 			if (toolsResponse.sessionId) setSessionId(toolsResponse.sessionId);
@@ -215,14 +246,20 @@ export function McpPlaygroundPage() {
 				setToolName(nextTools[0].name);
 			}
 		} catch (err) {
+			if (signal.aborted) return;
 			setError(err instanceof Error ? err.message : 'MCP initialize failed');
 		} finally {
-			setLoading(null);
+			if (activeRequest.current === controller) {
+				activeRequest.current = null;
+				setLoading(null);
+			}
 		}
 	}
 
 	async function callTool() {
 		if (!selectedTool || loading) return;
+		const controller = beginRequest();
+		const { signal } = controller;
 		setResult(null);
 		setLoading('call');
 		setError(null);
@@ -235,6 +272,7 @@ export function McpPlaygroundPage() {
 				baseUrl,
 				sessionId,
 				auth,
+				signal,
 				body: {
 					jsonrpc: '2.0',
 					id: nextRpcId(),
@@ -245,12 +283,17 @@ export function McpPlaygroundPage() {
 					}
 				}
 			});
+			if (signal.aborted) return;
 			setResult(response);
 			if (response.sessionId) setSessionId(response.sessionId);
 		} catch (err) {
+			if (signal.aborted) return;
 			setError(err instanceof Error ? err.message : 'MCP tools/call failed');
 		} finally {
-			setLoading(null);
+			if (activeRequest.current === controller) {
+				activeRequest.current = null;
+				setLoading(null);
+			}
 		}
 	}
 
@@ -310,6 +353,11 @@ export function McpPlaygroundPage() {
 						>
 							Add {currentOrigin()} to the MCP CORS policy and expose Mcp-Session-Id so this
 							playground can keep a browser session.
+							{upsertPolicy.error ? (
+								<div className="field-error" role="alert">
+									{upsertPolicy.error.message}
+								</div>
+							) : null}
 						</StatusBanner>
 					) : null}
 					{targetsError ? (
@@ -839,13 +887,16 @@ function ContentBlock(props: { block: unknown }) {
 	}
 	if (block.type === 'image' && typeof block.data === 'string') {
 		const mimeType = typeof block.mimeType === 'string' ? block.mimeType : 'image/png';
-		return (
-			<img
-				className="mcp-image-output"
-				src={`data:${mimeType};base64,${block.data}`}
-				alt="MCP tool output"
-			/>
-		);
+		if (/^image\/(png|jpeg|gif|webp)$/i.test(mimeType)) {
+			return (
+				<img
+					className="mcp-image-output"
+					src={`data:${mimeType};base64,${block.data}`}
+					alt="MCP tool output"
+				/>
+			);
+		}
+		return <JsonBlock value={props.block} />;
 	}
 	if (block.type === 'resource') {
 		return (

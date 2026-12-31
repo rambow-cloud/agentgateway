@@ -5,6 +5,7 @@ import {
 	type BudgetRow,
 	budgetLimit,
 	budgetPeriod,
+	budgetRatio,
 	budgetState,
 	currentUsage,
 	decimalAmount,
@@ -188,4 +189,15 @@ test('scope severity uses exact decimal thresholds and large token counts', () =
 		]
 	} as unknown as BudgetRow;
 	assert.equal(budgetState(row), 'exceeded');
+});
+
+test('nearLimit and budgetRatio handle invalid amounts, zero limits, and >28 fractional digits', () => {
+	assert.equal(nearLimit('—', '10'), false);
+	assert.equal(nearLimit('10', '—'), false);
+	assert.equal(nearLimit('10', '0'), false);
+	assert.equal(nearLimit('0.12345678901234567890123456789', '1'), false);
+	assert.equal(budgetRatio('—', '10'), undefined);
+	assert.equal(budgetRatio('10', '0'), undefined);
+	assert.equal(budgetRatio('9007199254740993', '18014398509481986'), 0.5);
+	assert.equal(budgetRatio('80', '100'), 0.8);
 });

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"sync/atomic"
 	"time"
 
@@ -166,7 +167,10 @@ func (c *ExtensionController) applyClass(ctx context.Context, class *object, des
 		name := resource.GetName()
 		keep.Insert(name)
 		if d, ok := resource.(*appsv1.Deployment); ok {
-			annotations := map[string]string{}
+			annotations := maps.Clone(d.Spec.Template.Annotations)
+			if annotations == nil {
+				annotations = map[string]string{}
+			}
 			if cache != "" {
 				annotations[extensions.ManagedLabel+"-cache"] = cache
 			}
@@ -193,13 +197,19 @@ func (c *ExtensionController) applyClass(ctx context.Context, class *object, des
 			// Create. Replace them with the fetched UID and resourceVersion.
 			if obj.GetKind() == "Service" {
 				// Preserve the IP allocation and other API-assigned fields.
-				spec := existing.Object["spec"].(fields)
-				desired := raw["spec"].(fields)
-				spec["ports"], spec["selector"] = desired["ports"], desired["selector"]
+				spec, ok := existing.Object["spec"].(fields)
+				desiredSpec, okDesired := raw["spec"].(fields)
+				if !ok || !okDesired {
+					return fmt.Errorf("invalid Service spec for %s", name)
+				}
+				spec["ports"], spec["selector"] = desiredSpec["ports"], desiredSpec["selector"]
 			} else {
 				existing.Object["spec"] = raw["spec"]
 			}
 			labels := existing.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
+			}
 			labels["app"] = obj.GetLabels()["app"]
 			existing.SetLabels(labels)
 			_, err = cli.Update(ctx, existing, metav1.UpdateOptions{FieldManager: extensionManager})

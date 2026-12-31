@@ -283,7 +283,9 @@ function ResourceEditor({
 		enabled: !readOnly && !!row && !row.managed,
 		refetchInterval: 10000,
 		queryFn: () =>
-			requestJson<{ update: boolean; delete: boolean }>(`/api/${kind}/${row?.name}?permissions`),
+			requestJson<{ update: boolean; delete: boolean }>(
+				`/api/${kind}/${encodeURIComponent(row?.name ?? '')}?permissions`
+			),
 		gcTime: 0,
 		retry: false
 	});

@@ -20,6 +20,7 @@ import {
 	type BudgetRow,
 	type BudgetStatus,
 	budgetPeriod,
+	budgetRatio,
 	budgetState,
 	currentUsage,
 	entries,
@@ -47,7 +48,13 @@ function Usage({ row }: { row: BudgetRow }) {
 							Usage unavailable
 						</span>
 					);
-				const ratio = Number(usage.used) / Number(entry.limit.amount);
+				const ratio = budgetRatio(usage.used, entry.limit.amount);
+				if (ratio === undefined)
+					return (
+						<span key={entry.name} className="budget-muted">
+							Usage unavailable
+						</span>
+					);
 				const scopeLabel = usage.subjects ? ' (highest observed scope)' : '';
 				const label = `${entry.name}${scopeLabel} · ${usage.used} / ${entry.limit.amount} ${entry.limit.unit}`;
 				return (
@@ -92,9 +99,14 @@ function ResetUsage({ row, status }: { row: BudgetRow; status: BudgetStatus }) {
 				title="Reset usage?"
 				okText="Reset usage"
 				okButtonProps={{ danger: true, disabled: reset.isError }}
+				cancelButtonProps={{ disabled: reset.isPending }}
+				closable={!reset.isPending}
+				maskClosable={!reset.isPending}
 				confirmLoading={reset.isPending}
 				onOk={() => reset.mutate()}
-				onCancel={() => setOpen(false)}
+				onCancel={() => {
+					if (!reset.isPending) setOpen(false);
+				}}
 			>
 				<p>
 					{row.id} ·{' '}

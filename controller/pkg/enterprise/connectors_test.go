@@ -95,7 +95,7 @@ func TestConnectorAPI(t *testing.T) {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		body := w.Body.String()
-		if w.Code != code || w.Header().Get("Location") != "" || strings.Contains(body, "private") || strings.Contains(body, "internal") {
+		if w.Code != code || w.Header().Get("Location") != "" || w.Header().Get("Content-Security-Policy") == "" || strings.Contains(body, "private") || strings.Contains(body, "internal") {
 			t.Fatalf("%s %d", path, w.Code)
 		}
 		return body
@@ -111,6 +111,8 @@ func TestConnectorAPI(t *testing.T) {
 	check("GET", "grants", "invalid token", 401)
 	check("GET", "grants?user=other", alice, 400)
 	check("GET", "status?audience=x&audience=y", alice, 400)
+	check("GET", "status?audience=solo-connector%3A%2F%2F", alice, 400)
+	check("GET", "status?audience=solo-connector%3A%2F%2Fg%20", alice, 400)
 	check("DELETE", "grants/a%2Fb", alice, 400)
 	check("POST", "exchange", alice, 404)
 	if calls != 0 {

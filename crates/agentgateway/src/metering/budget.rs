@@ -151,7 +151,14 @@ pub(super) async fn reserve(
 			Ok(Some(guard))
 		},
 		Ok(Ok(false)) => Err(BudgetExceeded { retry_after: None }.into()),
-		_ => Err(ProxyError::MeteringUnavailable),
+		Ok(Err(error)) => {
+			tracing::warn!(%error, "team budget admission failed");
+			Err(ProxyError::MeteringUnavailable)
+		},
+		Err(_) => {
+			tracing::warn!("team budget admission timed out");
+			Err(ProxyError::MeteringUnavailable)
+		},
 	}
 }
 
@@ -172,11 +179,23 @@ async fn expire(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, org: &str) -> an
 
 pub(super) async fn cleanup(pool: &PgPool) -> anyhow::Result<()> {
 	let orgs:Vec<String>=sqlx::query_scalar("SELECT DISTINCT m.organization FROM agw_team_months m JOIN agw_team_holds h ON h.bucket=m.id WHERE h.state='pending' AND h.expires_at<=now()").fetch_all(pool).await?;
+	let mut last_err = None;
 	for org in orgs {
-		let mut tx = pool.begin().await?;
-		lock_period(&mut tx, &org).await?;
-		expire(&mut tx, &org).await?;
-		tx.commit().await?;
+		let res: anyhow::Result<()> = async {
+			let mut tx = pool.begin().await?;
+			lock_period(&mut tx, &org).await?;
+			expire(&mut tx, &org).await?;
+			tx.commit().await?;
+			Ok(())
+		}
+		.await;
+		if let Err(error) = res {
+			tracing::warn!(%org, %error, "expired team budget hold cleanup failed");
+			last_err = Some(error);
+		}
+	}
+	if let Some(error) = last_err {
+		return Err(error);
 	}
 	Ok(())
 }

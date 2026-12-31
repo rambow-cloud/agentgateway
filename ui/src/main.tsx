@@ -157,6 +157,8 @@ const composableRoute = createRoute({
 const connectorsRoute = createRoute({
 	getParentRoute: () => appRoute,
 	path: '/connectors',
+	validateSearch: (search: Record<string, unknown>): { audience?: string } =>
+		typeof search.audience === 'string' ? { audience: search.audience } : {},
 	component: ConnectorsPage
 });
 

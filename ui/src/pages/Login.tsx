@@ -17,7 +17,12 @@ export function LoginPage() {
 	const params = new URLSearchParams(window.location.search);
 	const status = params.get('status') ?? '';
 	const message = messages.get(status);
-	const returnTo = withBasePath(params.get('returnTo') || '/ui', apiBase);
+	const rawReturnTo = params.get('returnTo') ?? '';
+	const safeReturnTo =
+		rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//') && !rawReturnTo.includes('\\')
+			? rawReturnTo
+			: '/ui';
+	const returnTo = withBasePath(safeReturnTo, apiBase);
 	const query = new URLSearchParams({ returnTo });
 
 	useEffect(() => {

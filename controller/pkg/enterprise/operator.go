@@ -151,7 +151,10 @@ func (o Operator) reference(ctx context.Context, kind, name string) (*object, er
 	return r, err
 }
 func (o Operator) credentials(ctx context.Context, p *object) (fields, string, string, error) {
-	spec := p.Object["spec"].(fields)
+	spec, ok := p.Object["spec"].(fields)
+	if !ok {
+		return fields{}, "", "InvalidPolicy", nil
+	}
 	binding, err := o.reference(ctx, "roles", value(spec, "roleBindingRef"))
 	if err != nil {
 		return nil, "", "", err
@@ -177,7 +180,10 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 		if budget == nil {
 			return fields{}, "", "MissingBudget", nil
 		}
-		b := budget.Object["spec"].(fields)
+		b, ok := budget.Object["spec"].(fields)
+		if !ok {
+			return fields{}, "", "InvalidBudget", nil
+		}
 		zone := value(b, "window", "timeZone")
 		if _, err := time.LoadLocation(zone); err != nil || zone == "Local" {
 			return fields{}, "", "InvalidBudget", nil
@@ -196,8 +202,14 @@ func (o Operator) credentials(ctx context.Context, p *object) (fields, string, s
 	revision := fmt.Sprintf("%x", sha256.Sum256(encoded))
 	hashes := map[string]bool{}
 	for _, raw := range subjects {
-		s := raw.(fields)
+		s, ok := raw.(fields)
+		if !ok {
+			return fields{}, "", "InvalidRoleBinding", nil
+		}
 		name, digest := value(s, "virtualKey"), value(s, "keyHash")
+		if name == "" || digest == "" {
+			return fields{}, "", "InvalidRoleBinding", nil
+		}
 		if hashes[digest] || data[name] != nil {
 			return fields{}, "", "DuplicateKey", nil
 		}
@@ -303,15 +315,16 @@ func (o Operator) syncPolicy(ctx context.Context, p *object) error {
 	ready := true
 	found := false
 	for _, a := range ancestors {
-		if value(a.(fields), "controllerName") != "agentgateway.dev/agentgateway" {
+		ancestor, ok := a.(fields)
+		if !ok || value(ancestor, "controllerName") != "agentgateway.dev/agentgateway" {
 			continue
 		}
 		found = true
 		attached, accepted := false, false
-		conditions, _, _ := unstructured.NestedSlice(a.(fields), "conditions")
+		conditions, _, _ := unstructured.NestedSlice(ancestor, "conditions")
 		for _, c := range conditions {
-			condition := c.(fields)
-			if condition["observedGeneration"] != policy.GetGeneration() || condition["status"] != "True" {
+			condition, ok := c.(fields)
+			if !ok || condition["observedGeneration"] != policy.GetGeneration() || condition["status"] != "True" {
 				continue
 			}
 			switch value(condition, "type") {
@@ -335,8 +348,7 @@ func (o Operator) condition(ctx context.Context, p *object, reason string, ok bo
 	}
 	old, _, _ := unstructured.NestedSlice(p.Object, "status", "conditions")
 	if len(old) == 1 {
-		prev := old[0].(fields)
-		if prev["observedGeneration"] == p.GetGeneration() && prev["reason"] == reason && prev["status"] == status {
+		if prev, valid := old[0].(fields); valid && prev["observedGeneration"] == p.GetGeneration() && prev["reason"] == reason && prev["status"] == status {
 			return nil
 		}
 	}

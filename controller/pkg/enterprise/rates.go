@@ -69,12 +69,15 @@ var rateClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*htt
 // headers, identities, budget amounts or query parameters leave the cluster.
 func (c *rateCache) load(ctx context.Context, client *http.Client, now time.Time) *referenceRates {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if now.Before(c.next) {
-		return c.rates
+		cached := c.rates
+		c.mu.Unlock()
+		return cached
 	}
+	// Fail closed immediately on refresh window expiry and avoid holding the lock during HTTP I/O.
 	c.rates = nil
 	c.next = now.Add(time.Minute)
+	c.mu.Unlock()
 	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, referenceURL, nil)
 	if err != nil {
 		return nil
@@ -91,12 +94,14 @@ func (c *rateCache) load(ctx context.Context, client *http.Client, now time.Time
 	if err != nil {
 		return nil
 	}
+	c.mu.Lock()
 	c.rates = rates
 	c.next = now.Add(time.Hour)
 	published, _ := time.Parse(time.DateOnly, rates.Date) // validated by readRates
 	if expiry := published.Add(7 * 24 * time.Hour); expiry.Before(c.next) {
 		c.next = expiry
 	}
+	c.mu.Unlock()
 	return rates
 }
 

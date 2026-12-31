@@ -536,6 +536,9 @@ async fn write_counters(
 				scopes.push(scope);
 			}
 		}
+		if ids.is_empty() {
+			continue;
+		}
 		sqlx::query(BATCH_UPSERT)
 			.bind(ids)
 			.bind(starts)

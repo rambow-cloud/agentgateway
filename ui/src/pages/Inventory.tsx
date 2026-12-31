@@ -69,17 +69,20 @@ function InventoryCount({ item }: { item: Collection }) {
 
 export function Dashboard() {
 	const runtime = useRuntimeInfo();
-	const telemetry = runtime.data?.ui.features?.telemetry !== false;
+	const telemetry = Boolean(runtime.data) && runtime.data?.ui.features?.telemetry !== false;
 	const stats = useQuery({
 		queryKey: ['dashboard', runtime.data?.user?.subject],
-		queryFn: () =>
-			analyticsSummary({
-				timeRange: {
-					from: new Date(Date.now() - 86400000).toISOString(),
-					to: new Date().toISOString()
+		queryFn: ({ signal }) =>
+			analyticsSummary(
+				{
+					timeRange: {
+						from: new Date(Date.now() - 86400000).toISOString(),
+						to: new Date().toISOString()
+					},
+					bucketSeconds: 3600
 				},
-				bucketSeconds: 3600
-			}),
+				signal
+			),
 		enabled: telemetry,
 		retry: false,
 		staleTime: 30000,

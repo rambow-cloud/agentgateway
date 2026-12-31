@@ -664,7 +664,7 @@ function PriceEditor(props: {
 				problem = 'Enter a rate for each threshold or use catalog rates for the tier.';
 			for (const rates of [draft, ...tiers.map(t => t.rates)]) {
 				const values = Object.values(rates).flatMap(value =>
-					typeof value === 'object' ? Object.values(value) : [value]
+					value !== null && typeof value === 'object' ? Object.values(value) : [value]
 				);
 				if (values.some(value => !/^\d+(\.\d{1,6})?$/.test(String(value))))
 					problem = 'Use non-negative rates with up to six decimal places.';
