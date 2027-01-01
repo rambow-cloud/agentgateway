@@ -1139,10 +1139,14 @@ mod responses {
 				if let Value::String(raw) = &mut resp_val {
 					*raw = raw.replace("\r\n", "\n");
 				}
-				json!({
+				let mut report = json!({
 					"response": resp_val,
 					"parsed": llm_response,
-				})
+				});
+				if let Some(status) = resp.error_status() {
+					report["status"] = json!(status.as_u16());
+				}
+				report
 			},
 			Err(error) => json!({ "error": error.to_string() }),
 		};
@@ -1294,13 +1298,16 @@ mod responses {
 	const STREAM_FILTERS: &[(&str, &str)] = &[
 		(r#""created":[0-9]+"#, r#""created":123"#),
 		(r#""created_at":[0-9]+"#, r#""created_at":123"#),
-		(r#""id":"(resp|msg|call)_[0-9a-f]+""#, r#""id":"$1_xxx""#),
-		(r#""id":"rs_[0-9a-f]{16}""#, r#""id":"rs_xxx""#),
+		(r#""id":"(resp|msg|call)_[0-9a-f]+""#, r#""id":"${1}_xxx""#),
+		(r#""id":"(rs|fc)_[0-9a-f]{16}""#, r#""id":"${1}_xxx""#),
 		(
 			r#""item_id":"(msg|call)_[0-9a-f]+""#,
-			r#""item_id":"$1_xxx""#,
+			r#""item_id":"${1}_xxx""#,
 		),
-		(r#""item_id":"rs_[0-9a-f]{16}""#, r#""item_id":"rs_xxx""#),
+		(
+			r#""item_id":"(rs|fc)_[0-9a-f]{16}""#,
+			r#""item_id":"${1}_xxx""#,
+		),
 		(r#""call_id":"call_[0-9a-f]+""#, r#""call_id":"call_xxx""#),
 		(
 			r#"\\"call_id\\":\\"call_[0-9a-f]+\\""#,
@@ -1365,6 +1372,14 @@ mod responses {
 		("multiple_text_blocks", ALL_ANTHROPIC),
 		("max_tokens", ALL_ANTHROPIC),
 		("refusal", &[MESSAGES_TO_COMPLETIONS, MESSAGES_TO_RESPONSES]),
+		(
+			"schema_enforcement_failed",
+			&[
+				MESSAGES_TO_MESSAGES,
+				MESSAGES_TO_COMPLETIONS,
+				MESSAGES_TO_RESPONSES,
+			],
+		),
 		(
 			"redacted_thinking",
 			&[MESSAGES_TO_COMPLETIONS, MESSAGES_TO_RESPONSES],
@@ -1608,10 +1623,18 @@ mod responses {
 		("stream-truncated_tool_call", ALL_COMPLETIONS),
 		// Captured from the API: the token limit cuts the text.
 		("stream-length", ALL_COMPLETIONS),
+		(
+			"stream-refusal",
+			&[COMPLETIONS_TO_MESSAGES, COMPLETIONS_TO_RESPONSES],
+		),
+		(
+			"stream-tool_call_finish_stop",
+			&[COMPLETIONS_TO_MESSAGES, COMPLETIONS_TO_RESPONSES],
+		),
 	];
 	const VERTEX_GEMINI_STREAM_RESPONSES: &[&str] = &[
 		"stream_tool",
-		// Thought text, signed text, then two calls, one signed; CRLF event endings as Gemini sends.
+		// Thought text, signed text, then two calls, one signed.
 		"stream_thinking_tools",
 		"stream_max_tokens",
 		"stream_safety",
@@ -1694,7 +1717,6 @@ mod responses {
 						1024 * 1024,
 						reporter,
 						"input-model",
-						"message-id",
 						LogContentFields {
 							completion: true,
 							tool_calls: true,
@@ -2513,7 +2535,6 @@ mod responses {
 					BUFFER_LIMIT,
 					reporter,
 					"input-model",
-					&message_id,
 					LOG_CONTENT,
 					None,
 				)
@@ -2524,7 +2545,6 @@ mod responses {
 					BUFFER_LIMIT,
 					reporter,
 					"input-model",
-					&message_id,
 					LOG_CONTENT,
 					None,
 					None,
@@ -2647,16 +2667,16 @@ data: [DONE]
 		let delta = json!({"id": "c", "model": "m", "choices": [{"index": 0, "delta": {"content": "x".repeat(100)}}]});
 		let stream = |deltas: usize| format!("data: {delta}\n\n").repeat(deltas) + FINISH_CHUNK;
 
-		let (events, logged) = translate_to_responses(stream(10)).await;
+		let (events, logged) = translate_to_responses(stream(5)).await;
 		let done = events.last().unwrap();
 		assert_eq!(done["type"], "response.completed");
 		assert_eq!(
 			done["response"]["output"][0]["content"][0]["text"],
-			"x".repeat(1000)
+			"x".repeat(500)
 		);
 		assert_eq!(logged.total_tokens, Some(2));
 
-		let (events, logged) = translate_to_responses(stream(11)).await;
+		let (events, logged) = translate_to_responses(stream(6)).await;
 		let failed = events.last().unwrap();
 		assert_eq!(failed["type"], "response.failed");
 		assert_eq!(failed["response"]["output"], json!([]));
@@ -2667,8 +2687,8 @@ data: [DONE]
 		let mut overflowing = delta.clone();
 		overflowing["usage"] = usage["usage"].clone();
 		for body in [
-			format!("data: {usage}\n\n") + &format!("data: {delta}\n\n").repeat(11),
-			format!("data: {delta}\n\n").repeat(10) + &format!("data: {overflowing}\n\n"),
+			format!("data: {usage}\n\n") + &format!("data: {delta}\n\n").repeat(6),
+			format!("data: {delta}\n\n").repeat(5) + &format!("data: {overflowing}\n\n"),
 		] {
 			let (events, logged) = translate_to_responses(body + "data: [DONE]\n\n").await;
 			assert_eq!(events.last().unwrap()["type"], "response.failed");
@@ -2700,7 +2720,7 @@ data: [DONE]
 			translate_to_responses(format!("data: {delta}\n\n").repeat(3) + FINISH_CHUNK).await;
 		let done = events.last().unwrap();
 		assert_eq!(done["type"], "response.completed");
-		assert_eq!(done["response"]["output"][1]["name"], name);
+		assert_eq!(done["response"]["output"][0]["name"], name);
 	}
 
 	/// Nothing reaches the client after the response ends, though usage the provider still sends counts.
@@ -2735,14 +2755,14 @@ data: [DONE]
 	}
 
 	#[rstest::rstest]
-	#[case::fits(1024, "response.completed")]
-	#[case::overflow(600, "response.failed")]
+	#[case::fits(1168, "response.completed")]
+	#[case::overflow(1167, "response.failed")]
 	#[tokio::test]
 	async fn bedrock_to_responses_stream_limits_held_text(
 		#[case] limit: usize,
 		#[case] terminal: &str,
 	) {
-		// The fixture's largest event is 508 bytes and its text 656 bytes in all.
+		// The fixture's text is 656 bytes in all, and its content part counts as `HELD_ITEM_BYTES` more.
 		let input = fs::read(fixture_path("response/bedrock/basic.bin")).unwrap();
 		let (events, logged) = bedrock_to_responses(input, limit, None).await;
 		assert_eq!(events.last().unwrap()["type"], terminal);
@@ -2840,7 +2860,6 @@ data: [DONE]
 					limit,
 					log,
 					"input-model",
-					"message-id",
 					LogContentFields::default(),
 					tool_names,
 					None,
@@ -3030,6 +3049,10 @@ data: [DONE]
 				json!({"contentBlockIndex": 0, "delta": {"text": "a"}}),
 			));
 		}
+		input.extend(bedrock_event(
+			"messageStop",
+			json!({"stopReason": "end_turn"}),
+		));
 		let output = run_stream(vec![Bytes::from(input)], |response, log| {
 			response.map(|body| {
 				conversion::bedrock::from_completions::translate_stream(
@@ -3766,13 +3789,13 @@ mod request_text {
 			});
 
 			for (index, (message, text)) in sent.iter().zip(&joined).enumerate() {
-				// text a guard may not edit (signed or thought parts) is in the message but not visited
+				// a thought is in the message but not visited as part of it
 				if !text
 					.split_whitespace()
 					.eq(message.content.split_whitespace())
 				{
 					assert!(
-						has_uneditable_text(&input),
+						input.contains("\"thought\""),
 						"{path:?}: message {index} is {:?} but visited {text:?}",
 						message.content
 					);
@@ -3781,12 +3804,6 @@ mod request_text {
 			let after = serde_json::to_string(&request.to_value().unwrap()).unwrap();
 			assert_eq!(before, after, "{path:?}: visiting changed the request");
 		}
-	}
-
-	fn has_uneditable_text(input: &str) -> bool {
-		["\"thought\"", "\"thoughtSignature\"", "\"signature\""]
-			.iter()
-			.any(|key| input.contains(key))
 	}
 
 	#[test]

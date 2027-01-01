@@ -122,6 +122,7 @@ fn provider_preset_from_proto(
 		ProviderPreset::Typesafe => Ok(llm::custom::ProviderPreset::Typesafe),
 		ProviderPreset::Nebius => Ok(llm::custom::ProviderPreset::Nebius),
 		ProviderPreset::Coreweave => Ok(llm::custom::ProviderPreset::Coreweave),
+		ProviderPreset::Workersai => Ok(llm::custom::ProviderPreset::Workersai),
 		ProviderPreset::Unspecified => Err(ProtoError::Generic(format!(
 			"AI backend provider at index {provider_idx} requires a provider preset"
 		))),
@@ -185,7 +186,12 @@ fn resolve_provider_connection(
 		});
 	}
 	if let Some(preset) = preset {
-		return provider_connection_from_url(preset.base_url(), provider_idx);
+		let Some(base_url) = preset.base_url() else {
+			return Err(ProtoError::Generic(format!(
+				"AI backend provider preset at index {provider_idx} requires baseUrl"
+			)));
+		};
+		return provider_connection_from_url(base_url, provider_idx);
 	}
 	Ok(ProviderConnection {
 		host_override: None,
@@ -1037,6 +1043,28 @@ fn request_mirrors_from_proto(
 		.collect()
 }
 
+fn convert_rejection_body(
+	rejection: &proto::agent::backend_policy_spec::ai::RequestRejection,
+	diagnostics: &mut Diagnostics,
+) -> (Bytes, Option<Arc<cel::Expression>>) {
+	let body = Bytes::from(rejection.body.clone());
+	if rejection.body_expression.is_empty() {
+		return (body, None);
+	}
+	let expression = permissive_cel_expression(
+		diagnostics,
+		"guardrail rejection body",
+		rejection.body_expression.clone(),
+	)
+	.without_response_attributes();
+	let body = if body.is_empty() {
+		llm::policy::RequestRejection::default().body
+	} else {
+		body
+	};
+	(body, Some(Arc::new(expression)))
+}
+
 fn convert_backend_ai_policy(
 	ai: &proto::agent::backend_policy_spec::Ai,
 	diagnostics: &mut Diagnostics,
@@ -1047,12 +1075,14 @@ fn convert_backend_ai_policy(
 			.iter()
 			.map(|reqp| {
 				let rejection = if let Some(resp) = &reqp.rejection {
+					let (body, body_expression) = convert_rejection_body(resp, diagnostics);
 					let status = u16::try_from(resp.status)
 						.ok()
 						.and_then(|c| StatusCode::from_u16(c).ok())
 						.unwrap_or(StatusCode::FORBIDDEN);
 					llm::policy::RequestRejection {
-						body: Bytes::from(resp.body.clone()),
+						body,
+						body_expression,
 						status,
 						headers: resp.headers.as_ref().map(header_modifier_from_proto),
 					}
@@ -1125,12 +1155,14 @@ fn convert_backend_ai_policy(
 
 		let response = pg.response.iter().flat_map(|reqp| {
 			let rejection = if let Some(resp) = &reqp.rejection {
+				let (body, body_expression) = convert_rejection_body(resp, diagnostics);
 				let status = u16::try_from(resp.status)
 					.ok()
 					.and_then(|c| StatusCode::from_u16(c).ok())
 					.unwrap_or(StatusCode::FORBIDDEN);
 				llm::policy::RequestRejection {
-					body: Bytes::from(resp.body.clone()),
+					body,
+					body_expression,
 					status,
 					headers: resp.headers.as_ref().map(header_modifier_from_proto),
 				}
@@ -5369,6 +5401,23 @@ mod tests {
 	}
 
 	#[test]
+	fn rejection_expression_does_not_buffer_llm_response() {
+		let expression = "toJson(variables())";
+		let proto = proto::agent::backend_policy_spec::ai::RequestRejection {
+			body_expression: expression.to_string(),
+			..Default::default()
+		};
+		let (_, xds) = convert_rejection_body(&proto, &mut Diagnostics::default());
+		let local: llm::policy::RequestRejection =
+			serde_json::from_value(serde_json::json!({"bodyExpression": expression})).unwrap();
+		for expr in [xds, local.body_expression] {
+			let attributes = expr.unwrap().attributes();
+			assert!(attributes.contains(cel::Attributes::Request));
+			assert!(!attributes.contains(cel::Attributes::ResponseBody));
+		}
+	}
+
+	#[test]
 	fn response_guard_rejection_headers_from_proto_are_applied() {
 		use proto::agent::backend_policy_spec::ai::{PromptGuard, RequestRejection, ResponseGuard};
 
@@ -5389,6 +5438,7 @@ mod tests {
 							}],
 							remove: vec!["server".to_string()],
 						}),
+						body_expression: String::new(),
 					}),
 					kind: Some(response_guard::Kind::Regex(Default::default())),
 					scope: vec![],
@@ -7470,6 +7520,29 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgltxBTVDLg7C6vE1T
 				None,
 				None,
 				true,
+				0,
+			)
+			.is_err()
+		);
+		let workersai = resolve_provider_connection(
+			Some(llm::custom::ProviderPreset::Workersai),
+			Some("https://api.cloudflare.com/client/v4/accounts/acct/ai/v1"),
+			None,
+			None,
+			false,
+			0,
+		)?;
+		assert_eq!(
+			workersai.path_prefix.as_deref(),
+			Some("/client/v4/accounts/acct/ai/v1")
+		);
+		assert!(
+			resolve_provider_connection(
+				Some(llm::custom::ProviderPreset::Workersai),
+				None,
+				None,
+				None,
+				false,
 				0,
 			)
 			.is_err()

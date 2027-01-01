@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { Button, Checkbox, Input, InputNumber, Table, Tag } from 'antd';
+import { Button, Checkbox, Input, InputNumber, Tag } from 'antd';
 import {
 	Bot,
 	Check,
@@ -21,6 +21,7 @@ import type { BudgetStatus, BudgetStatusResponse } from '@/api/budgetsApi';
 import type { ConfigResource } from '@/api/configResourcesApi';
 import { ConfigDiffSaveActions } from '@/components/ConfigDiffDrawer';
 import { CopyButton } from '@/components/CopyButton';
+import { DataTable } from '@/components/DataTable';
 import { LostFieldsWarning, useMergedEdits, useRowKeys } from '@/components/EditorContracts';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import { KeySets } from '@/components/KeySets';
@@ -427,7 +428,7 @@ function KeysEditor() {
 						</div>
 					</div>
 				) : (
-					<Table<KeyResource>
+					<DataTable<KeyResource>
 						rowKey={apiKeyRef}
 						dataSource={filteredKeys}
 						locale={{ emptyText: 'No keys match your search' }}
@@ -485,6 +486,7 @@ function KeysEditor() {
 							{
 								title: 'Budget usage',
 								key: 'budgets',
+								className: 'wide',
 								hidden: !showModels && !keys.some(row => row.value.budgets?.length),
 								width: '25%',
 								render: (_, { value: item }) => (

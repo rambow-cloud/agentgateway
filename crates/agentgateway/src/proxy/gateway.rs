@@ -13,7 +13,6 @@ use agent_hbone::server::H2Request;
 use anyhow::anyhow;
 use bytes::Bytes;
 use futures::pin_mut;
-use futures_util::FutureExt;
 use futures_util::future::{self, Either};
 use http::{HeaderValue, StatusCode, Version, header};
 use hyper_util::rt::TokioIo;
@@ -48,7 +47,7 @@ const CONNECTION_TASK_SIZE: usize = 4 * 1024;
 const HTTP_CONNECTION_FUTURE_SIZE: usize = 4 * 1024;
 // Hyper HTTP/1 reserves the service future even when idle. Only active requests pay for the box.
 const HTTP_SERVICE_FUTURE_SIZE: usize = 128;
-const PROXY_REQUEST_FUTURE_SIZE: usize = 16 * 1024;
+const PROXY_REQUEST_FUTURE_SIZE: usize = 6 * 1024;
 
 #[cfg(test)]
 #[path = "gateway_test.rs"]
@@ -190,10 +189,7 @@ impl Gateway {
 		let drain = self.drain.clone();
 		let subdrain = self.drain.clone();
 		let mut js = JoinSet::new();
-		let mut binds = {
-			let mut binds = self.pi.stores.binds.write();
-			binds.subscribe()
-		};
+		let mut binds = self.pi.stores.binds.subscribe();
 		let mut active: HashMap<BindKey, ActiveBind> = HashMap::new();
 		let mut handle_bind = |js: &mut JoinSet<anyhow::Result<()>>, b: BindEvent| {
 			let (bind_key, bind, listeners) = match b {
@@ -857,6 +853,24 @@ impl Gateway {
 					} else {
 						None
 					};
+					let tcp_target = if let (Some(policy), Some(identity)) = (
+						substrate_egress_actor_resolution.as_ref(),
+						actor_identity.as_ref(),
+					) {
+						match substrate::authorize_tcp(
+							&super::httpproxy::PolicyClient::new(inputs.clone()),
+							policy,
+							identity,
+							&authority,
+						)
+						.await
+						{
+							Ok(target) => target,
+							Err(error) => return Ok(error.into_response_with_grpc(false)),
+						}
+					} else {
+						None
+					};
 					if let Some(identity) = actor_identity.as_ref() {
 						debug!(
 							bind = %bind.key,
@@ -885,12 +899,20 @@ impl Gateway {
 						if let Some(policy) = substrate_egress_actor_resolution {
 							downstream.ext_mut().insert(policy);
 						}
+						let protocol = if let Some(target) = tcp_target {
+							downstream
+								.ext_mut()
+								.insert(super::httpproxy::DynamicBackendOverride(target));
+							BindProtocol::tcp
+						} else {
+							bind.protocol
+						};
 						downstream.ext_mut().insert(ConnectHeaders(connect_headers));
 						downstream.ext_mut().insert(ConnectAuthority(authority));
 						if let Some(buffer) = buffer {
 							downstream.ext_mut().insert(BufferLimit::new(buffer));
 						}
-						Self::proxy_bind(bind.key.clone(), bind.protocol, downstream, inputs, drain).await;
+						Self::proxy_bind(bind.key.clone(), protocol, downstream, inputs, drain).await;
 					});
 
 					Ok(
@@ -1061,7 +1083,7 @@ impl Gateway {
 				if let Some(buffer) = buffer {
 					req.extensions_mut().insert(BufferLimit::new(buffer));
 				}
-				let req = if pending {
+				let mut req = if pending {
 					let body_pending = service_body_pending.clone();
 					req.map(|b| crate::http::Body::new(TrackBodyEof::new(b, body_pending)))
 				} else {
@@ -1069,18 +1091,20 @@ impl Gateway {
 				};
 
 				let request = async move {
+					let tracer = dtrace::DebugTracer::for_request(&req);
 					let mut response =
-						telemetry::request_scope(dtrace::DebugTracer::maybe_scope(req, |req| async move {
-							proxy.proxy(connection, req).map(Ok::<_, Infallible>).await
+						telemetry::request_scope(dtrace::DebugTracer::maybe_scope(tracer, || {
+							proxy.proxy(connection, &mut req)
 						}))
-						.await?;
+						.await;
+					drop(req);
 					close_if_draining(
 						is_http1,
 						drain_observer.as_ref(),
 						&close_connection,
 						&mut response,
 					);
-					Ok(response.map(|body| body.with_drop_guard(request_permit)))
+					Ok::<_, Infallible>(response.map(|body| body.with_drop_guard(request_permit)))
 				};
 				Either::Right(Box::pin(request.assert_size::<PROXY_REQUEST_FUTURE_SIZE>()))
 					.assert_size::<HTTP_SERVICE_FUTURE_SIZE>()
@@ -1167,6 +1191,9 @@ impl Gateway {
 	) {
 		if stream.ext::<ActorIdentity>().is_some()
 			&& stream.ext::<EgressTlsMode>() != Some(&EgressTlsMode::Passthrough)
+			&& stream
+				.ext::<super::httpproxy::DynamicBackendOverride>()
+				.is_none()
 		{
 			debug!(bind=%bind_name, "actor egress denied unsupported protocol");
 			return;

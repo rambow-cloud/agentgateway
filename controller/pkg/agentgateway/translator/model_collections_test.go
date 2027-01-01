@@ -209,8 +209,12 @@ func TestModelProviderInlinePolicies(t *testing.T) {
 		Policies: &agentgateway.ModelPolicies{
 			Transformations: []agentgateway.FieldTransformation{{Field: "temperature", Expression: "0.5"}},
 			Auth:            &agentgateway.ModelBackendAuth{InlineKey: &apiKey},
-			Health:          &agentgateway.Health{UnhealthyCondition: new(agentgateway.CELExpression("response.code >= 500"))},
-			TLS:             &agentgateway.BackendTLS{InsecureSkipVerify: new(agentgateway.InsecureTLSModeAll)},
+			ExtAuth: &agentgateway.ExtAuth{
+				URL:  new(agentgateway.LongString("https://auth.example.com/check")),
+				HTTP: &agentgateway.AgentExtAuthHTTP{},
+			},
+			Health: &agentgateway.Health{UnhealthyCondition: new(agentgateway.CELExpression("response.code >= 500"))},
+			TLS:    &agentgateway.BackendTLS{InsecureSkipVerify: new(agentgateway.InsecureTLSModeAll)},
 			Headers: &agentgateway.HeaderModifiers{
 				Request:  &gwv1.HTTPHeaderFilter{Add: []gwv1.HTTPHeader{{Name: "x-model-request-policy", Value: "enabled"}}},
 				Response: &gwv1.HTTPHeaderFilter{Add: []gwv1.HTTPHeader{{Name: "x-model-response-policy", Value: "enabled"}}},
@@ -226,8 +230,8 @@ func TestModelProviderInlinePolicies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(provider.InlinePolicies) != 6 {
-		t.Fatalf("inline policies = %d, want 6", len(provider.InlinePolicies))
+	if len(provider.InlinePolicies) != 7 {
+		t.Fatalf("inline policies = %d, want 7", len(provider.InlinePolicies))
 	}
 	if provider.InlinePolicies[0].GetBackendTls() == nil {
 		t.Errorf("TLS policy = %#v, want backend TLS", provider.InlinePolicies[0])
@@ -241,6 +245,9 @@ func TestModelProviderInlinePolicies(t *testing.T) {
 	if provider.InlinePolicies[3].GetAuth() == nil {
 		t.Errorf("auth policy = %#v, want backend auth", provider.InlinePolicies[3])
 	}
+	if provider.InlinePolicies[4].GetExtAuthz() == nil {
+		t.Errorf("extAuth policy = %#v, want backend extAuthz", provider.InlinePolicies[4])
+	}
 	routePolicy, err := translateModelRouteAIPolicy(RouteContext{}, owner)
 	if err != nil {
 		t.Fatal(err)
@@ -248,11 +255,11 @@ func TestModelProviderInlinePolicies(t *testing.T) {
 	if got := routePolicy.GetTransformations()["temperature"]; got != "0.5" {
 		t.Errorf("temperature transformation = %q, want %q", got, "0.5")
 	}
-	if provider.InlinePolicies[4].GetRequestHeaderModifier() == nil {
-		t.Errorf("request header policy = %#v, want request header modifier", provider.InlinePolicies[4])
+	if provider.InlinePolicies[5].GetRequestHeaderModifier() == nil {
+		t.Errorf("request header policy = %#v, want request header modifier", provider.InlinePolicies[5])
 	}
-	if provider.InlinePolicies[5].GetResponseHeaderModifier() == nil {
-		t.Errorf("response header policy = %#v, want response header modifier", provider.InlinePolicies[5])
+	if provider.InlinePolicies[6].GetResponseHeaderModifier() == nil {
+		t.Errorf("response header policy = %#v, want response header modifier", provider.InlinePolicies[6])
 	}
 }
 
@@ -348,6 +355,8 @@ func TestValidateModelBaseURL(t *testing.T) {
 	}{
 		{name: "public address", provider: agentgateway.ModelProviderOpenAI, baseURL: new(agentgateway.LongString("https://api.example.com/v1"))},
 		{name: "ollama requires base URL", provider: agentgateway.ModelProviderOllama, wantErr: "ollama requires baseURL"},
+		{name: "workersai requires base URL", provider: agentgateway.ModelProviderWorkersAI, wantErr: "workersai requires baseURL"},
+		{name: "workersai account URL", provider: agentgateway.ModelProviderWorkersAI, baseURL: new(agentgateway.LongString("https://api.cloudflare.com/client/v4/accounts/acct/ai/v1"))},
 		{name: "localhost", provider: agentgateway.ModelProviderOllama, baseURL: new(agentgateway.LongString("http://localhost:11434/v1")), wantErr: "cannot target localhost, loopback, link-local, or unspecified"},
 		{name: "loopback IPv4", provider: agentgateway.ModelProviderOpenAI, baseURL: new(agentgateway.LongString("https://127.0.0.1/v1")), wantErr: "cannot target localhost, loopback, link-local, or unspecified"},
 		{name: "loopback IPv6", provider: agentgateway.ModelProviderOpenAI, baseURL: new(agentgateway.LongString("https://[::1]/v1")), wantErr: "cannot target localhost, loopback, link-local, or unspecified"},

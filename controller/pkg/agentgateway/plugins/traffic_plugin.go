@@ -326,6 +326,11 @@ func attachPolicy(ctx krt.HandlerContext, policy *agentgateway.AgentgatewayPolic
 		}, existingStatus, policy.Generation, attachmentErrorConditionMap(baseConds, attachmentErrors), controller))
 	}
 
+	deprecations := BackendPolicyDeprecations(policy.Spec.Backend, "spec.backend")
+	for i := range ancestors {
+		ancestors[i].Conditions = UpdateDeprecatedCondition(ancestors[i].Conditions, policy.Generation, deprecations)
+	}
+
 	// Sort only our new entries. MergeAncestors keeps existing entries in place, matching the order the status
 	// syncer writes, so a re-sort of the whole list would make desired and live status differ without a change.
 	slices.SortStableFunc(ancestors, func(a, b gwv1.PolicyAncestorStatus) int {
@@ -996,12 +1001,11 @@ func processJWTAuthenticationPolicy(ctx PolicyCtx, jwt *agentgateway.JWTAuthenti
 		if len(jwt.Providers) != 1 {
 			errs = append(errs, fmt.Errorf("jwtAuthentication.mcp requires exactly one provider, found %d", len(jwt.Providers)))
 		} else {
-			mcp, err := translateJWTMCPConfig(jwt.MCP)
+			mcp, err := translateJWTMCPConfig(ctx, jwt.MCP, policy.Namespace)
 			if err != nil {
 				errs = append(errs, err)
-			} else {
-				p.Mcp = mcp
 			}
+			p.Mcp = mcp
 		}
 	}
 

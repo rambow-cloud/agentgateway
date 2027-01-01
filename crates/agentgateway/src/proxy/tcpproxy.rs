@@ -113,10 +113,16 @@ impl TCPProxy {
 			.as_ref()
 			.and_then(|tls| tls.server_name.as_deref())
 			.map(|s| s.to_string());
+		let backend_override = connection
+			.ext::<httpproxy::DynamicBackendOverride>()
+			.map(|target| &target.0);
 		let destination = crate::cel::DestinationContext {
 			address: self.target_address.ip(),
 			port: self.target_address.port(),
-			hostname: sni.as_deref().map(strng::new),
+			hostname: match backend_override {
+				Some(Target::Hostname(hostname, _)) => Some(hostname.clone()),
+				_ => sni.as_deref().map(strng::new),
+			},
 		};
 		if let Some(authz) = frontend_policies.network_authorization.as_ref() {
 			authz.apply(&cel::Executor::new_tcp(
@@ -133,11 +139,7 @@ impl TCPProxy {
 						.as_ref()
 						.expect("expected source context")
 						.clone(),
-					crate::cel::DestinationContext::from_tcp_connection(
-						connection
-							.ext::<TCPConnectionInfo>()
-							.expect("tcp connection must be set"),
-					),
+					destination.clone(),
 				)
 				.await?;
 		}
@@ -194,24 +196,23 @@ impl TCPProxy {
 			.ext::<WaypointService>()
 			.map(|_| crate::client::HboneSourceRole::Waypoint)
 			.or(Some(crate::client::HboneSourceRole::Gateway));
-		let mut backend_call =
-			if let Some(target) = connection.ext::<httpproxy::DynamicBackendOverride>() {
-				if !matches!(selected_backend.backend.backend, Backend::Dynamic(_, _)) {
-					return Err(ProxyError::SubstrateEgressDenied(
-						"substrate egress requires a dynamic TCP route backend".to_owned(),
-					));
-				}
-				BackendCall::new(target.0.clone(), backend_policies)
-			} else {
-				Self::build_backend_call(
-					&mut Some(log),
-					Some(&destination),
-					&inputs,
-					&selected_backend.backend.backend,
-					backend_policies,
-					hbone_source,
-				)?
-			};
+		let mut backend_call = if let Some(target) = backend_override {
+			if !matches!(selected_backend.backend.backend, Backend::Dynamic(_, _)) {
+				return Err(ProxyError::SubstrateEgressDenied(
+					"substrate egress requires a dynamic TCP route backend".to_owned(),
+				));
+			}
+			BackendCall::new(target.clone(), backend_policies)
+		} else {
+			Self::build_backend_call(
+				&mut Some(log),
+				Some(&destination),
+				&inputs,
+				&selected_backend.backend.backend,
+				backend_policies,
+				hbone_source,
+			)?
+		};
 		if let Some(tunnel) = backend_call.backend_policies.tunnel.clone() {
 			backend_call.set_tunnel_proxy(resolve_tunnel_backend_call(
 				&mut Some(log),
@@ -587,9 +588,7 @@ mod tests {
 		}
 		Stores {
 			discovery: crate::store::DiscoveryStoreUpdater::new(Arc::new(RwLock::new(discovery_store))),
-			binds: crate::store::BindStoreUpdater::new(Arc::new(RwLock::new(
-				crate::store::BindStore::with_ipv6_enabled(true),
-			))),
+			binds: crate::store::BindStoreUpdater::new(crate::store::BindStore::with_ipv6_enabled(true)),
 		}
 	}
 

@@ -40,12 +40,12 @@ import type { RuntimeInfo, RuntimeUser } from '@/api/runtimeApi';
 import { canCompose } from '@/api/runtimeApi';
 import logoDark from '@/assets/agw-dark.svg';
 import logoLight from '@/assets/agw-light.svg';
-import { buildVersionLabel } from '@/buildVersion';
 import { preloadEditors } from '@/components/lazyEditor';
 import { StatusBanner, Tooltip, useDismissiblePopover } from '@/components/Primitives';
 import { useRuntimeInfo } from '@/hooks';
 import { canConfigure, showCosts, showKeys } from '@/navigation';
 import { collections } from '@/pages/Inventory';
+import { productVersion } from '@/productVersion';
 import { useTheme } from '@/theme';
 
 type NavItemConfig = {
@@ -78,6 +78,9 @@ function projectLinks(managed: boolean) {
 	];
 }
 
+// Module level, so remounts and StrictMode log the version once per page load.
+let versionLogged = false;
+
 export function Shell() {
 	const router = useRouterState();
 
@@ -97,7 +100,15 @@ export function Shell() {
 	}, [navigate, subject, router.location.pathname]);
 
 	const dumpMode = runtime.data?.ui.gatewayMode === 'xds';
+	const build = runtime.data?.build;
+	const version = build ? productVersion(build.version, build.gitRevision) : null;
+	const logLine = version?.logLine;
 	useEffect(preloadEditors, []);
+	useEffect(() => {
+		if (!logLine || versionLogged) return;
+		versionLogged = true;
+		console.info(logLine);
+	}, [logLine]);
 	const access = runtime.data?.ui.access;
 	const restricted =
 		access &&
@@ -111,7 +122,7 @@ export function Shell() {
 			managed={runtime.data?.ui.gatewayMode === 'managed'}
 			navGroups={navGroups}
 			user={runtime.isError ? undefined : runtime.data?.user}
-			build={runtime.data?.build}
+			build={build}
 		>
 			{runtime.data?.configReload && !runtime.data.configReload.synchronized && (
 				<StatusBanner state="warn" title="Configuration reload failed">
@@ -164,6 +175,7 @@ function AppLayout({
 	const navigate = useNavigate();
 	const { theme, toggleTheme } = useTheme();
 	const [collapsed, setCollapsed] = useState(false);
+	const version = build ? productVersion(build.version, build.gitRevision) : null;
 	const nav = navGroups.flatMap(group => group.items);
 	const path = router.location.pathname;
 	const matchedNav = nav.find(
@@ -202,13 +214,23 @@ function AppLayout({
 	return (
 		<Layout className={collapsed ? 'app-shell sidebar-collapsed' : 'app-shell'}>
 			<aside className="sidebar" id="app-sidebar">
-				<Link to="/" className="brand" aria-label="agentgateway home">
-					<img className="brand-logo brand-logo-light" src={logoLight} alt="agentgateway" />
-					<img className="brand-logo brand-logo-dark" src={logoDark} alt="agentgateway" />
-					{build?.version && (
-						<small title={build.gitRevision}>{buildVersionLabel(build.version)}</small>
+				<div className="brand">
+					<Link to="/" aria-label="agentgateway home">
+						<img className="brand-logo brand-logo-light" src={logoLight} alt="agentgateway" />
+						<img className="brand-logo brand-logo-dark" src={logoDark} alt="agentgateway" />
+					</Link>
+					{version ? (
+						<Link
+							to="/settings/about"
+							className="brand-version"
+							title={version.tag ? `Version: ${version.tag}` : `Commit: ${version.commit} (local)`}
+						>
+							{version.value}
+						</Link>
+					) : (
+						<span className="brand-version" />
 					)}
-				</Link>
+				</div>
 				<nav ref={primary} className="nav-list" aria-label="Primary">
 					<Menu
 						mode="inline"

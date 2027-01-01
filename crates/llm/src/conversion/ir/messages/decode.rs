@@ -131,6 +131,7 @@ pub fn read_stop_reason(
 		Some(messages::StopReason::MaxTokens) => StopReason::Length,
 		Some(messages::StopReason::Refusal) => StopReason::ContentFilter,
 		Some(messages::StopReason::ModelContextWindowExceeded) => StopReason::ContextWindow,
+		Some(messages::StopReason::SchemaEnforcementFailed) => StopReason::SchemaEnforcementFailed,
 	}
 }
 
@@ -158,6 +159,7 @@ impl From<crate::types::messages::AccountingUsage> for Usage {
 			output_tokens: accounting.output_tokens,
 			cache_read_tokens: accounting.cache_read_input_tokens,
 			cache_write_tokens: accounting.cache_creation_input_tokens,
+			cache_write_lifetimes: None,
 			reasoning_tokens: None,
 			input_audio_tokens: None,
 			output_audio_tokens: None,

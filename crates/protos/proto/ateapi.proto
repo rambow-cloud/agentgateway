@@ -38,6 +38,7 @@ enum ActorState {
 // The minimal running-actor assignment required by AgentGateway ingress.
 message WorkerAssignment {
   repeated string worker_pod_ips = 5;
+  string worker_spiffe_id = 10;
 }
 
 message ResourceMetadata {
@@ -76,6 +77,7 @@ message EgressRule {
   HTTPRule http = 1;
   HTTPSRule https = 2;
   TLSPassthroughRule tls_passthrough = 3;
+  TcpRule tcp = 4;
 }
 
 message HTTPRule {
@@ -133,6 +135,11 @@ enum ActorCertificateKeyType {
 }
 
 message TLSPassthroughRule {
+  repeated string hostnames = 1;
+  Ports ports = 2;
+}
+
+message TcpRule {
   repeated string hostnames = 1;
   Ports ports = 2;
 }

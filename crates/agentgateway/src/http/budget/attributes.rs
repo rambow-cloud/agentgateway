@@ -792,7 +792,7 @@ pub(super) mod tests {
 		usage.total_tokens = Some(2);
 		for group in &matched {
 			policy.register_scope(group).unwrap();
-			assert!(policy.check(group).unwrap().is_none());
+			assert!(policy.check(group, Utc::now()).unwrap().is_none());
 			policy.settle(group, &usage);
 		}
 		policy.flush().await.unwrap();
@@ -818,12 +818,12 @@ pub(super) mod tests {
 			assert!(idle.attribute_status(&value, None).is_none());
 		}
 		idle.register_scope(&matched[1]).unwrap();
-		assert!(idle.check(&matched[1]).unwrap().is_some());
+		assert!(idle.check(&matched[1], Utc::now()).unwrap().is_some());
 		let restarted = Arc::new(BudgetPolicy::default());
 		restarted.initialize(pool).await.unwrap();
 		for (i, group) in scope("A").iter().enumerate() {
 			restarted.register_scope(group).unwrap();
-			assert_eq!(restarted.check(group).unwrap().is_some(), i == 1);
+			assert_eq!(restarted.check(group, Utc::now()).unwrap().is_some(), i == 1);
 			assert_eq!(
 				restarted
 					.counters
@@ -835,7 +835,7 @@ pub(super) mod tests {
 		}
 		for group in scope("B") {
 			restarted.register_scope(&group).unwrap();
-			assert!(restarted.check(&group).unwrap().is_none());
+			assert!(restarted.check(&group, Utc::now()).unwrap().is_none());
 		}
 		assert!(restarted.status(None).unwrap().budgets.is_empty());
 	}
@@ -949,7 +949,7 @@ pub(super) mod tests {
 		assert_eq!(
 			groups
 				.iter()
-				.filter(|g| policy.check(g).unwrap().is_some())
+				.filter(|g| policy.check(g, Utc::now()).unwrap().is_some())
 				.count(),
 			1
 		);
@@ -1188,7 +1188,7 @@ team: 'request.headers["x-team"]'
 		for tokens in [None, Some(95), Some(10)] {
 			usage.total_tokens = tokens;
 			for g in &alice {
-				assert!(policy.check(g).unwrap().is_none());
+				assert!(policy.check(g, Utc::now()).unwrap().is_none());
 				let receipt = policy.settle(g, &usage);
 				assert_eq!(tokens.is_some(), receipt.is_some());
 				if let Some(charge) = receipt {
@@ -1201,7 +1201,7 @@ team: 'request.headers["x-team"]'
 		}
 		for g in &alice {
 			assert_eq!(used(g), Decimal::from(105));
-			assert!(policy.check(g).unwrap().is_some());
+			assert!(policy.check(g, Utc::now()).unwrap().is_some());
 		}
 		assert_eq!(used(&bob[0]), Decimal::from(105));
 		assert_eq!(used(&carol[1]), Decimal::from(105));

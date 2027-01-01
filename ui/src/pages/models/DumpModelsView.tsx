@@ -1,6 +1,7 @@
-import { Button, Table, Tag } from 'antd';
+import { Button, Tag } from 'antd';
 import { Eye } from 'lucide-react';
 
+import { DataTable } from '@/components/DataTable';
 import { Drawer, EmptyState, Panel, Tooltip, YamlBlock } from '@/components/Primitives';
 import { useStickyQueryParam } from '@/drawerRouteState';
 import type { DumpModel, VirtualModelRouting } from '@/gateway-admin';
@@ -22,7 +23,7 @@ export function DumpModelsView(props: { models: DumpModel[] }) {
 					/>
 				) : (
 					<div className="table-wrap">
-						<Table
+						<DataTable
 							size="middle"
 							className="dump-models-table"
 							rowKey="key"
@@ -79,13 +80,16 @@ export function DumpModelsView(props: { models: DumpModel[] }) {
 									onHeaderCell: () => ({ 'aria-label': 'Actions' }),
 									align: 'right',
 									render: (_, model) => (
-										<Tooltip content="View model">
-											<Button
-												aria-label={`View ${model.name}`}
-												icon={<Eye size={16} />}
-												onClick={() => setSelectedKey(model.key)}
-											/>
-										</Tooltip>
+										<div className="row-actions">
+											<Tooltip content="View model">
+												<Button
+													type="text"
+													aria-label={`View ${model.name}`}
+													icon={<Eye size={16} />}
+													onClick={() => setSelectedKey(model.key)}
+												/>
+											</Tooltip>
+										</div>
 									)
 								}
 							]}
@@ -114,8 +118,10 @@ export function DumpModelsView(props: { models: DumpModel[] }) {
 							<strong>{selectedModel.listenerKey}</strong>
 						</div>
 					</div>
-					<span className="field-label">Model YAML</span>
-					<YamlBlock value={selectedModel} />
+					<div className="drawer-yaml-section">
+						<span className="field-label">Model YAML</span>
+						<YamlBlock value={selectedModel} />
+					</div>
 				</Drawer>
 			) : null}
 		</>

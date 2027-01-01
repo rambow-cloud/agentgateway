@@ -15,7 +15,7 @@ RUN --mount=type=cache,id=agentgateway-ui-pnpm,target=/pnpm/store \
 
 RUN pnpm build
 
-FROM docker.io/library/rust:1.100.0-trixie AS musl-builder
+FROM docker.io/library/rust:1.101.0-trixie AS musl-builder
 
 ARG TARGETARCH
 
@@ -37,7 +37,7 @@ else
 fi
 EOF
 
-FROM docker.io/library/rust:1.100.0-trixie AS base-builder
+FROM docker.io/library/rust:1.101.0-trixie AS base-builder
 
 ARG TARGETARCH
 
@@ -64,6 +64,7 @@ WORKDIR /app
 COPY Makefile Cargo.toml Cargo.lock ./
 COPY .cargo ./.cargo
 COPY crates ./crates
+COPY fuzz ./fuzz
 COPY tools ./tools
 COPY catalog ./catalog
 COPY --from=node /app/dist ./ui/dist

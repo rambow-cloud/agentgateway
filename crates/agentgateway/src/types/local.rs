@@ -717,6 +717,10 @@ pub struct LocalUIConfig {
 	#[serde(default, deserialize_with = "de_gateway_refs")]
 	#[cfg_attr(feature = "schema", schemars(with = "LocalGatewayRefs"))]
 	gateways: Vec<Strng>,
+	/// hostnames restricts which hostnames the UI is served on when attached to a gateway. Can include wildcards.
+	/// If unset, any hostname is served.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	hostnames: Vec<Strng>,
 	/// policies defines route-level policies for the UI and required UI API routes.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	policies: Option<LocalUIPolicy>,
@@ -1183,16 +1187,23 @@ impl LocalLLMModels {
 	}
 
 	#[allow(deprecated)]
-	fn apply_provider_defaults(&mut self) {
+	fn apply_provider_defaults(&mut self) -> anyhow::Result<()> {
 		if self.params.base_url.is_some()
 			|| self.params.host_override.is_some()
 			|| self.params.path_override.is_some()
 		{
-			return;
+			return Ok(());
 		}
 		if let LocalModelAIProvider::Preset(preset) = &self.provider {
-			self.params.base_url = Some(strng::new(preset.base_url()));
+			let Some(base_url) = preset.base_url() else {
+				bail!(
+					"model {} uses a provider without a default endpoint and must set params.baseUrl",
+					self.name
+				);
+			};
+			self.params.base_url = Some(strng::new(base_url));
 		}
+		Ok(())
 	}
 
 	#[allow(deprecated)]
@@ -1953,9 +1964,9 @@ impl LocalBackend {
 				}
 				let mut targets = vec![];
 				let mut backends = vec![];
-				for (idx, t) in tgt.targets.iter().enumerate() {
+				for t in tgt.targets.iter() {
 					validate_mcp_target_name(t.name.as_str()).map_err(Error::msg)?;
-					let name = strng::format!("mcp/{}/{}", name.clone(), idx);
+					let name = strng::format!("mcp/{}/{}", name.clone(), t.name);
 					let spec = match t.spec.clone() {
 						LocalMcpTargetSpec::Sse { backend } => {
 							let (bref, path, be) = Self::process_mcp_backend(
@@ -4916,7 +4927,7 @@ async fn convert_attached_ui(
 			rule_name: None,
 			kind: None,
 		},
-		hostnames: vec![],
+		hostnames: ui_config.hostnames,
 		matches: route_matches,
 		backends: vec![RouteBackendReference {
 			weight: 1,
@@ -5404,7 +5415,7 @@ async fn convert_llm_config(
 			})?;
 			model_config.apply_provider_reference(provider)?;
 		}
-		model_config.apply_provider_defaults();
+		model_config.apply_provider_defaults()?;
 		model_config.apply_base_url()?;
 		let model_name = strng::new(&model_config.name);
 		// Index is needed when the same model pattern without an ID has different match criteria.
