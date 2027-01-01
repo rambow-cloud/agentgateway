@@ -319,6 +319,10 @@ async fn llm_token_budget_persists_and_blocks_requests() {
 						"limit": {"unit": "Tokens", "amount": 40},
 						"window": {"rolling": "1h"},
 						"onBudgetExceeded": "Block"
+					}, {
+						"name": "lifetime",
+						"limit": {"unit": "Tokens", "amount": 40},
+						"onBudgetExceeded": "Block"
 					}]
 				}
 			],
@@ -410,6 +414,17 @@ async fn llm_token_budget_persists_and_blocks_requests() {
 			.and_then(|value| value.parse::<u64>().ok())
 			.is_some_and(|seconds| seconds > 0)
 	);
+
+	let response = RequestBuilder::new(Method::POST, "http://lo/v1/chat/completions")
+		.header("authorization", "Bearer sk-other-budget")
+		.body(Body::from(
+			llm_body!("requests/completions/basic.json").to_vec(),
+		))
+		.send(io.clone())
+		.await
+		.unwrap();
+	assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+	assert!(!response.headers().contains_key(header::RETRY_AFTER));
 	assert_eq!(mock.received_requests().await.unwrap().len(), 0);
 
 	let response = RequestBuilder::new(Method::GET, "http://lo/plain")
@@ -1114,6 +1129,65 @@ llm:
 }
 
 #[tokio::test]
+async fn llm_gemini_embedding_batch_rewrites_every_model() {
+	let mock = body_mock(br#"{"embeddings":[{"values":[0.5]},{"values":[0.25]}]}"#).await;
+	let t = setup_local_llm_config(&format!(
+		r#"
+llm:
+  port: 0
+  models:
+  - name: alias
+    provider: gemini
+    params:
+      baseUrl: http://{}
+      model: gemini-embedding-2
+  virtualModels:
+  - name: virtual
+    routing:
+      weighted:
+        targets:
+        - model: alias
+"#,
+		mock.address(),
+	))
+	.await;
+	let io = t.serve_http(strng::literal!("bind/0"));
+	let batch = |first: &str, second: &str| {
+		json!({"requests": [
+			{"model": format!("models/{first}"), "content": {"parts": [{"text": "a"}]}},
+			{"model": format!("models/{second}"), "content": {"parts": [{"text": "b"}]}, "outputDimensionality": 32},
+		]})
+	};
+	let send = async |body: Value| {
+		RequestBuilder::new(
+			Method::POST,
+			"http://lo/v1beta/models/virtual:batchEmbedContents?alt=json",
+		)
+		.header(header::CONTENT_TYPE, "application/json")
+		.body(Body::from(serde_json::to_vec(&body).unwrap()))
+		.send(io.clone())
+		.await
+		.unwrap()
+	};
+
+	let mixed = send(batch("virtual", "other")).await;
+	assert_eq!(mixed.status(), StatusCode::BAD_REQUEST);
+
+	let res = send(batch("virtual", "virtual")).await;
+	assert_eq!(res.status(), StatusCode::OK);
+	let request = single_upstream_request(&mock).await;
+	assert_eq!(
+		request.url.path(),
+		"/v1beta/models/gemini-embedding-2:batchEmbedContents"
+	);
+	assert_eq!(request.url.query(), Some("alt=json"));
+	assert_eq!(
+		serde_json::from_slice::<Value>(&request.body).unwrap(),
+		batch("gemini-embedding-2", "gemini-embedding-2")
+	);
+}
+
+#[tokio::test]
 async fn llm_local_router_handles_models_virtual_model_and_missing_model() {
 	let mock = body_mock(llm_body!("response/completions/basic.json")).await;
 	let config = format!(
@@ -1572,6 +1646,49 @@ llm:
 		"gen_ai.usage.output_tokens": 45
 	});
 	assert!(is_json_subset(&want, &log), "want={want:#?} got={log:#?}");
+}
+
+#[rstest::rstest]
+#[case::json_with_charset(Some("application/json; charset=utf-8"))]
+#[case::form(Some("application/x-www-form-urlencoded"))]
+#[case::missing(None)]
+#[tokio::test]
+async fn llm_model_router_overrides_detect_body_for_any_content_type(
+	#[case] content_type: Option<&str>,
+) {
+	let mock = body_mock(b"{}").await;
+	let config = format!(
+		r#"
+llm:
+  port: 0
+  models:
+  - name: image-model
+    provider: openAI
+    params:
+      baseUrl: http://{}/v1
+    overrides:
+      n: 1
+"#,
+		mock.address()
+	);
+	let t = setup_local_llm_config(&config).await;
+	let io = t.serve_http(strng::literal!("bind/0"));
+
+	let mut req = RequestBuilder::new(Method::POST, "http://lo/v1/images/generations");
+	if let Some(content_type) = content_type {
+		req = req.header(header::CONTENT_TYPE, content_type);
+	}
+	let res = req
+		.body(Body::from(r#"{"model":"image-model","n":10}"#))
+		.send(io)
+		.await
+		.unwrap();
+	assert_eq!(res.status(), StatusCode::OK);
+	let upstream = single_upstream_request(&mock).await;
+	assert_eq!(
+		serde_json::from_slice::<Value>(&upstream.body).unwrap(),
+		json!({"model": "image-model", "n": 1})
+	);
 }
 
 #[tokio::test]

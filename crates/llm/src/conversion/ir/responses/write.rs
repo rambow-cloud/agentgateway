@@ -9,7 +9,6 @@ impl WriteFromIr<ir::Reply> for responses::Response {
 	type Context<'a> = &'a mut Drops;
 	type Error = std::convert::Infallible;
 
-	/// An early stop marks only the final output item incomplete.
 	fn from_ir(reply: ir::Reply, dropped: Self::Context<'_>) -> Result<Self, Self::Error> {
 		let mut writer = Writer {
 			dropped,
@@ -29,20 +28,41 @@ impl WriteFromIr<ir::Reply> for responses::Response {
 			writer.part(part);
 		}
 		writer.end_message();
-		let (status, incomplete_details) = writer.status(&stop_reason);
-		let usage = usage.map(|usage| writer.usage(usage));
-		let service_tier = writer.service_tier(speed, service_tier);
-
 		let builder = types::responses::ResponseBuilder::new(id, model);
-		let mut response = builder.response(status, usage, None, incomplete_details);
+		let mut response = builder.response(responses::Status::Completed, None, None, None);
+		writer.set_status(&mut response, &stop_reason);
+		response.usage = usage.map(|usage| writer.usage(usage));
+		response.service_tier = write_service_tier(speed, service_tier, writer.dropped);
 		response.output = writer.output;
-		if matches!(response.status, responses::Status::Incomplete)
-			&& let Some(item) = response.output.last_mut()
-		{
-			mark_incomplete(item);
+		if !matches!(response.status, responses::Status::Completed) {
+			// Clients can replay signed and redacted reasoning even when the reply was cut short.
+			if let Some(item) = response.output.last_mut()
+				&& !matches!(
+					item,
+					responses::OutputItem::Reasoning(responses::ReasoningItem {
+						encrypted_content: Some(_),
+						..
+					})
+				) {
+				mark_incomplete(item);
+			}
+			response
+				.output
+				.iter_mut()
+				.filter(|item| is_interrupted_call(item))
+				.for_each(mark_incomplete);
 		}
-		response.service_tier = service_tier;
 		Ok(response)
+	}
+}
+
+pub(super) fn schema_enforcement_error() -> responses::ResponseError {
+	responses::ResponseError {
+		code: responses::ResponseErrorCode::Other("schema_enforcement_failed".to_string()),
+		message: "Model output did not match the requested schema".to_string(),
+		misalignment: None,
+		param: None,
+		r#type: None,
 	}
 }
 
@@ -150,27 +170,16 @@ impl Writer<'_> {
 			}));
 	}
 
-	fn status(
-		&mut self,
-		reason: &StopReason,
-	) -> (responses::Status, Option<responses::IncompleteDetails>) {
-		let incomplete_reason = match reason {
-			StopReason::Completed | StopReason::ToolUse | StopReason::StopSequence(None) => None,
-			StopReason::StopSequence(Some(_)) => {
-				self.dropped.unsupported("stop_sequence");
-				None
-			},
-			StopReason::Length | StopReason::ContextWindow => Some("max_output_tokens"),
-			StopReason::ContentFilter => Some("content_filter"),
-		};
-		match incomplete_reason {
-			None => (responses::Status::Completed, None),
-			Some(reason) => (
-				responses::Status::Incomplete,
-				Some(responses::IncompleteDetails {
-					reason: reason.to_string(),
-				}),
-			),
+	fn set_status(&mut self, response: &mut responses::Response, stop_reason: &StopReason) {
+		if let StopReason::StopSequence(Some(_)) = stop_reason {
+			self.dropped.unsupported("stop_sequence");
+		}
+		if stop_reason == &StopReason::SchemaEnforcementFailed {
+			response.status = responses::Status::Failed;
+			response.error = Some(schema_enforcement_error());
+		} else if let Some(details) = incomplete_details(stop_reason) {
+			response.status = responses::Status::Incomplete;
+			response.incomplete_details = Some(details);
 		}
 	}
 
@@ -180,21 +189,35 @@ impl Writer<'_> {
 		}
 		response_usage(&usage)
 	}
+}
 
-	fn service_tier(
-		&mut self,
-		speed: Option<Speed>,
-		service_tier: Option<String>,
-	) -> Option<responses::ServiceTierResponses> {
-		if let Some(speed) = speed {
-			return Some(speed.into());
-		}
-		let tier = serde_json::from_value(serde_json::Value::String(service_tier?)).ok();
-		if tier.is_none() {
-			self.dropped.unsupported("service_tier");
-		}
-		tier
+pub(super) fn incomplete_details(reason: &StopReason) -> Option<responses::IncompleteDetails> {
+	let reason = match reason {
+		StopReason::Completed
+		| StopReason::ToolUse
+		| StopReason::StopSequence(_)
+		| StopReason::SchemaEnforcementFailed => return None,
+		StopReason::Length | StopReason::ContextWindow => "max_output_tokens",
+		StopReason::ContentFilter => "content_filter",
+	};
+	Some(responses::IncompleteDetails {
+		reason: reason.to_string(),
+	})
+}
+
+pub(super) fn write_service_tier(
+	speed: Option<Speed>,
+	service_tier: Option<String>,
+	dropped: &mut Drops,
+) -> Option<responses::ServiceTierResponses> {
+	if let Some(speed) = speed {
+		return Some(speed.into());
 	}
+	let tier = serde_json::from_value(serde_json::Value::String(service_tier?)).ok();
+	if tier.is_none() {
+		dropped.unsupported("service_tier");
+	}
+	tier
 }
 
 /// The totals already include cached input and reasoning output.
@@ -204,6 +227,7 @@ pub(super) fn response_usage(usage: &Usage) -> responses::ResponseUsage {
 		output_tokens,
 		cache_read_tokens,
 		cache_write_tokens,
+		cache_write_lifetimes: _,
 		reasoning_tokens,
 		input_audio_tokens: _,
 		output_audio_tokens: _,
@@ -227,7 +251,15 @@ pub(super) fn response_usage(usage: &Usage) -> responses::ResponseUsage {
 	}
 }
 
-pub fn mark_incomplete(item: &mut responses::OutputItem) {
+/// Providers can send parallel calls in turns, or end a cut call like a whole one, so only a closed
+/// JSON object shows that a call finished.
+pub(super) fn is_interrupted_call(item: &responses::OutputItem) -> bool {
+	matches!(item, responses::OutputItem::FunctionCall(call)
+		if !call.arguments.trim_end().ends_with('}')
+			|| serde_json::from_str::<serde::de::IgnoredAny>(&call.arguments).is_err())
+}
+
+pub(super) fn mark_incomplete(item: &mut responses::OutputItem) {
 	let incomplete = responses::OutputStatus::Incomplete;
 	match item {
 		responses::OutputItem::Message(message) => message.status = incomplete,

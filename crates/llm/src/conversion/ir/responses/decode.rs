@@ -47,7 +47,7 @@ impl ReadIntoIr<ir::Reply> for responses::Response {
 }
 
 /// A faster tier is the speed the reply was served with; any other is its capacity tier.
-fn read_service_tier(
+pub(super) fn read_service_tier(
 	tier: Option<&responses::ServiceTierResponses>,
 ) -> (Option<Speed>, Option<String>) {
 	let Some(tier) = tier else {
@@ -176,6 +176,7 @@ impl From<&responses::ResponseUsage> for ir::Usage {
 				.cache_write_tokens
 				.and_then(|tokens| u64::try_from(tokens).ok())
 				.and_then(reported),
+			cache_write_lifetimes: None,
 			reasoning_tokens: reported(u64::from(usage.output_tokens_details.reasoning_tokens)),
 			input_audio_tokens: None,
 			output_audio_tokens: None,

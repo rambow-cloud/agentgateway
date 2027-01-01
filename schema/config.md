@@ -7859,6 +7859,7 @@
 |`ui.clientSetup.mcp`|object|MCP client and playground defaults.|
 |`ui.clientSetup.mcp.baseUrl`|string|External MCP gateway URL, excluding the configured MCP endpoint path.|
 |`ui.gateways`|string|gateways attaches the UI and UI backend routes to named gateways. This can take the form of `<gateway-name>` or `<gateway-name>/<listener-name>` to attach to a specific listener within a gateway.<br>When omitted and a gateway named `default` exists, the UI routes attach to it.|
+|`ui.hostnames`|[]string|hostnames restricts which hostnames the UI is served on when attached to a gateway. Can include wildcards.<br>If unset, any hostname is served.|
 |`ui.policies`|object|policies defines route-level policies for the UI and required UI API routes.|
 |`ui.policies.cors`|object|Handle CORS preflight requests and append configured CORS headers to applicable requests.|
 |`ui.policies.cors.allowCredentials`|boolean|Add `Access-Control-Allow-Credentials: true` on allowed CORS responses.|
@@ -8204,6 +8205,8 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<BackendAuth>.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
 |`<BackendAuth>.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
 |`<BackendAuth>.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
+|`<BackendAuth>.jwtSign.cache`|object|Reuse signed tokens across requests with identical claims. When unset, every request<br>signs a new token. A token is reused for up to half of `ttl`, so the backend may<br>receive tokens with only half of their lifetime remaining.|
+|`<BackendAuth>.jwtSign.cache.maxEntries`|integer|Maximum number of signed tokens to keep in the cache. Defaults to 1024. Set to 0 to disable.|
 |`<BackendAuth>.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exchanges the incoming request's token for a backend access token at an OAuth 2.0 token<br>endpoint, using RFC 8693 token exchange or an RFC 7523 JWT bearer grant. Responses are cached.<br>Exactly one of service, host, or backend may be set.|
 |`<BackendAuth>.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
 |`<BackendAuth>.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
@@ -8514,6 +8517,7 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.request[].azureContentSafety.detectJailbreak.apiVersion`|string|API version to use (default: "2024-02-15-preview")|
 |`<Guardrails>.request[].rejection`|object|Response returned when the request is rejected.|
 |`<Guardrails>.request[].rejection.body`|array|Response body returned when content is rejected.|
+|`<Guardrails>.request[].rejection.bodyExpression`|string|CEL expression that computes the response body. Mutually exclusive with `body`.<br>`guardrails[0]` describes the guard that rejected.|
 |`<Guardrails>.request[].rejection.status`|integer|HTTP status code returned when content is rejected.|
 |`<Guardrails>.request[].rejection.headers`|object|Headers to add, set, or remove from the rejection response.|
 |`<Guardrails>.request[].rejection.headers.add`|object|Headers to append without replacing existing values.|
@@ -8575,6 +8579,7 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.response[].azureContentSafety.detectJailbreak.apiVersion`|string|API version to use (default: "2024-02-15-preview")|
 |`<Guardrails>.response[].rejection`|object|Response returned when the LLM response is rejected.|
 |`<Guardrails>.response[].rejection.body`|array|Response body returned when content is rejected.|
+|`<Guardrails>.response[].rejection.bodyExpression`|string|CEL expression that computes the response body. Mutually exclusive with `body`.<br>`guardrails[0]` describes the guard that rejected.|
 |`<Guardrails>.response[].rejection.status`|integer|HTTP status code returned when content is rejected.|
 |`<Guardrails>.response[].rejection.headers`|object|Headers to add, set, or remove from the rejection response.|
 |`<Guardrails>.response[].rejection.headers.add`|object|Headers to append without replacing existing values.|

@@ -9,7 +9,8 @@ use crate::llm::{AIProvider, NamedAIProvider};
 use crate::serdes::FileInlineOrRemote;
 use crate::types::agent::{
 	Backend, BackendTrafficPolicy, BindProtocol, ListenerTarget, PathMatch, PolicyPhase,
-	PolicyTarget, PolicyType, ResourceName, RouteBackendTarget, Target, TrafficPolicy,
+	PolicyTarget, PolicyType, ResourceName, RouteBackendTarget, SimpleBackendReference, Target,
+	TrafficPolicy,
 };
 use crate::types::local::NormalizedLocalConfig;
 use crate::*;
@@ -686,6 +687,40 @@ async fn test_named_mcp_backend_config() {
 }
 
 #[tokio::test]
+async fn mcp_target_reference_is_stable_across_reload() {
+	let yaml = |targets: &[&str]| {
+		let targets: String = targets
+			.iter()
+			.map(|n| format!("  - name: {n}\n    mcp:\n      host: http://{n}.example.com/mcp\n"))
+			.collect();
+		format!("mcp:\n  port: 3000\n  targets:\n{targets}")
+	};
+	let old = normalize_test_yaml(&yaml(&["jira"])).await.unwrap();
+	let new = normalize_test_yaml(&yaml(&["docs", "jira"])).await.unwrap();
+
+	let jira_ref = old
+		.backends
+		.iter()
+		.find_map(|b| match &b.backend {
+			Backend::MCP(_, mcp) => mcp.targets[0].spec.backend().cloned(),
+			_ => None,
+		})
+		.unwrap();
+	let SimpleBackendReference::Backend(key) = jira_ref else {
+		panic!("expected a backend reference");
+	};
+	let resolved = new
+		.backends
+		.iter()
+		.find(|b| b.backend.name() == key)
+		.unwrap();
+	let Backend::Opaque(_, target) = &resolved.backend else {
+		panic!("expected an opaque backend");
+	};
+	assert_hostname_target(target, "jira.example.com", 80);
+}
+
+#[tokio::test]
 async fn test_mcp_to_aws_backend_config() {
 	test_config_parsing("mcp_to_aws_backend").await;
 }
@@ -885,6 +920,37 @@ llm:
 	)
 	.await
 	.expect("model displayName should be accepted");
+}
+
+#[tokio::test]
+async fn test_llm_model_preset_without_default_endpoint_requires_base_url() {
+	let err = normalize_test_config(
+		r#"
+llm:
+  models:
+  - name: "@cf/*"
+    provider: workersai
+"#,
+	)
+	.await
+	.expect_err("workersai without baseUrl should fail");
+	assert!(
+		err.to_string().contains("must set params.baseUrl"),
+		"{err:?}"
+	);
+
+	normalize_test_config(
+		r#"
+llm:
+  models:
+  - name: "@cf/*"
+    provider: workersai
+    params:
+      baseUrl: https://api.cloudflare.com/client/v4/accounts/acct/ai/v1
+"#,
+	)
+	.await
+	.expect("workersai with baseUrl should be accepted");
 }
 
 #[tokio::test]

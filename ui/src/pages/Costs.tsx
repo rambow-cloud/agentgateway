@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Button, Checkbox, Input, Table, Tabs, Tag } from 'antd';
+import { Button, Checkbox, Input, Tabs, Tag } from 'antd';
 import { ChevronDown, Database, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -14,6 +14,7 @@ import { BudgetTable } from '@/components/BudgetTable';
 import { catalogProviderKeys } from '@/components/CatalogModelSelector';
 import { ConfigDiffSaveActions, ConfigSaveButton } from '@/components/ConfigDiffDrawer';
 import { CostCurrency, CurrencyContext } from '@/components/CostCurrency';
+import { DataTable } from '@/components/DataTable';
 import { FreeformCombobox } from '@/components/FreeformCombobox';
 import { GovernancePanel } from '@/components/GovernancePanel';
 import {
@@ -340,7 +341,11 @@ function CostsEditor() {
 		const next = row
 			? `#${new URLSearchParams({ provider: row.provider, model: row.model })}`
 			: '#add';
-		window.history.pushState(null, '', next);
+		window.history.pushState(
+			window.history.state,
+			'',
+			window.location.pathname + window.location.search + next
+		);
 		setHash(next);
 	}
 	function close() {
@@ -453,7 +458,7 @@ function CostsEditor() {
 						Could not load model and provider configuration. Showing the full catalog.
 					</StatusBanner>
 				)}
-				<Table<Price>
+				<DataTable<Price>
 					size="middle"
 					loading={active.isLoading || (onlyReachable && (models.isLoading || shared.isLoading))}
 					rowKey={row => JSON.stringify([row.provider, row.model])}
@@ -485,6 +490,7 @@ function CostsEditor() {
 						{
 							title: 'Model',
 							key: 'model',
+							className: 'wide',
 							sorter: (a, b) => a.model.localeCompare(b.model),
 							render: (_, r) => (
 								<div className="cost-model">
@@ -524,15 +530,17 @@ function CostsEditor() {
 							key: 'edit',
 							width: 52,
 							render: (_, row) => (
-								<Tooltip content="Model pricing">
-									<Button
-										type="text"
-										size="small"
-										aria-label={`Pricing for ${row.provider}/${row.model}`}
-										icon={<Pencil size={15} />}
-										onClick={() => open(row)}
-									/>
-								</Tooltip>
+								<div className="row-actions">
+									<Tooltip content="Model pricing">
+										<Button
+											type="text"
+											size="small"
+											aria-label={`Pricing for ${row.provider}/${row.model}`}
+											icon={<Pencil size={15} />}
+											onClick={() => open(row)}
+										/>
+									</Tooltip>
+								</div>
 							)
 						}
 					]}

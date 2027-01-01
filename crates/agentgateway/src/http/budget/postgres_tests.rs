@@ -486,18 +486,18 @@ async fn calendar_usage_is_shared_across_pools_and_survives_restart() {
 	assert!(b.status(None).unwrap().budgets.is_empty());
 	a.flush().await.unwrap();
 	for proxy in [&a, &b] {
-		assert!(proxy.check(&scoped).unwrap().is_some());
+		assert!(proxy.check(&scoped, Utc::now()).unwrap().is_some());
 	}
 	drop((a, b));
 	let restarted = start().await;
 	restarted.register_scope(&scoped).unwrap();
-	assert!(restarted.check(&scoped).unwrap().is_some());
+	assert!(restarted.check(&scoped, Utc::now()).unwrap().is_some());
 	for independent in [
 		calendar_group("blue", "America/Los_Angeles"),
 		calendar_group("red", "America/Vancouver"),
 	] {
 		restarted.register_scope(&independent).unwrap();
-		assert!(restarted.check(&independent).unwrap().is_none());
+		assert!(restarted.check(&independent, Utc::now()).unwrap().is_none());
 	}
 }
 
@@ -566,12 +566,12 @@ async fn postgres_disconnected_proxies_recover_and_retry_unknown_commits() {
 	second.initialize_xds(cfg).await;
 	assert!(second.database.get().is_none());
 	second.register_scope(&group).unwrap();
-	assert!(second.check(&group).unwrap().is_none());
+	assert!(second.check(&group, Utc::now()).unwrap().is_none());
 	charge(&second, 5);
-	assert!(second.check(&group).unwrap().is_some());
+	assert!(second.check(&group, Utc::now()).unwrap().is_some());
 	charge(&first, 3);
 	assert!(first.flush().await.is_err());
-	assert!(first.check(&group).unwrap().is_some());
+	assert!(first.check(&group, Utc::now()).unwrap().is_some());
 	online(true).await;
 	tokio::time::timeout(Duration::from_secs(16), async {
 		while second.database.get().is_none() {
@@ -652,7 +652,7 @@ async fn locked_database_does_not_block_xds_startup_or_sync() {
 	.expect("blocked SQL must time out");
 	assert!(failed.is_err());
 	assert!(starting.database.get().is_none());
-	assert!(existing.check(&group).unwrap().is_some());
+	assert!(existing.check(&group, Utc::now()).unwrap().is_some());
 	lock.rollback().await.unwrap();
 	tokio::time::timeout(Duration::from_secs(24), async {
 		loop {

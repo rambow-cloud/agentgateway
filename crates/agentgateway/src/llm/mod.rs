@@ -916,7 +916,6 @@ impl ChatTranslation {
 					})
 				},
 				InputFormat::Messages => {
-					let msg = conversion::bedrock::message_id(&resp);
 					let tool_name_map = ctx.tool_name_map.clone();
 					resp.map(move |b| {
 						conversion::bedrock::from_messages::translate_stream(
@@ -924,14 +923,12 @@ impl ChatTranslation {
 							ctx.buffer_limit,
 							ctx.logger,
 							&ctx.model,
-							&msg,
 							ctx.log_content,
 							tool_name_map,
 						)
 					})
 				},
 				InputFormat::Responses => {
-					let msg = conversion::bedrock::message_id(&resp);
 					let tool_name_map = ctx.tool_name_map.clone();
 					resp.map(move |b| {
 						conversion::bedrock::from_responses::translate_stream(
@@ -939,7 +936,6 @@ impl ChatTranslation {
 							ctx.buffer_limit,
 							ctx.logger,
 							&ctx.model,
-							&msg,
 							ctx.log_content,
 							tool_name_map,
 							ctx.namespaces,
@@ -2462,15 +2458,16 @@ impl AIProvider {
 		// Unfortunately we buffer just due to how our interface works. Ideally we could not when
 		// it is not even JSON
 		let buffer = http::buffer_limit(&hreq);
-		let is_json = hreq
-			.headers()
-			.typed_get::<headers::ContentType>()
-			.map(|v| v == headers::ContentType::json())
-			.unwrap_or_default();
 		let multipart_boundary = model_router::multipart_boundary(&hreq);
 		let operation = model_router::classify_operation(hreq.uri().path());
 		let (mut parts, mut managed_body) = hreq.into_parts();
 		let cached = managed_body.remove_extension::<json::ParsedJson>();
+		// The model router parses the body whatever its content type.
+		let is_json = cached.is_some()
+			|| matches!(
+				http::classify_content_type(&parts.headers),
+				http::WellKnownContentTypes::Json
+			);
 		let Ok(bytes) = http::read_body_with_limit(managed_body.take_content(), buffer).await else {
 			return Err(AIError::RequestTooLarge);
 		};
@@ -2543,6 +2540,12 @@ impl AIProvider {
 			&& let Some(body) = body.as_object_mut()
 		{
 			body.remove("model");
+			let path = parts.uri.path();
+			if let Some((_, _, "batchEmbedContents")) = gemini::model_path(path)
+				&& let Some(model) = types::detect::extract_model_from_path(path)
+			{
+				gemini::rewrite_batch_model(body, &model)?;
+			}
 		}
 
 		let parsed = match &req {
@@ -3060,7 +3063,7 @@ impl AIProvider {
 		let LLMLogging {
 			response: log,
 			guardrails: guardrail_log,
-			content: log_content,
+			content: mut log_content,
 		} = logging;
 		let BufferedResponse {
 			mut parts,
@@ -3082,11 +3085,18 @@ impl AIProvider {
 				&bytes,
 				model_catalog.map(|c| c.as_handle()),
 			)?;
+			let error_status = resp.error_status();
+			if let Some(status) = error_status {
+				parts.status = status;
+			}
 			let prompt_guard_headers =
 				response_prompt_guard_headers(&parts.headers, rate_limit.request_traceparent.as_ref());
 
 			// Apply response prompt guard
-			if req.input_format.supports_prompt_guard() && !rate_limit.prompt_guard.is_empty() {
+			if req.input_format.supports_prompt_guard()
+				&& !rate_limit.prompt_guard.is_empty()
+				&& (error_status.is_none() || log_content.completion || log_content.tool_calls)
+			{
 				let llm = Box::new(LLMContext::from_llm_info(
 					LLMInfo::new(
 						req.clone(),
@@ -3094,7 +3104,7 @@ impl AIProvider {
 					),
 					model_catalog,
 				));
-				if let Some(dr) = Policy::apply_response_prompt_guard(
+				let rejection = Policy::apply_response_prompt_guard(
 					&client,
 					resp.as_mut(),
 					&prompt_guard_headers,
@@ -3107,7 +3117,13 @@ impl AIProvider {
 				.map_err(|e| {
 					warn!("failed to apply response prompt guard: {e}");
 					AIError::PromptWebhookError
-				})? {
+				});
+				if error_status.is_some() {
+					// The client only receives the error, so the output is just kept out of logs.
+					if !matches!(rejection, Ok(None)) {
+						log_content = LogContentFields::default();
+					}
+				} else if let Some(dr) = rejection? {
 					return Ok(dr.map(|replacement| {
 						managed_body.replace_content(replacement.into_boxed().into());
 						managed_body

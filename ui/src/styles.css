@@ -217,16 +217,36 @@ a {
 	padding: 0 8px 12px;
 }
 
-.brand small {
-	width: 150px;
+/* Centred under the logo, with a fixed height so loading doesn't move it. */
+.brand-version {
+	position: relative;
+	left: 75px;
+	max-width: 150px;
+	height: 16px;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	margin-top: -6px;
+	transform: translateX(-50%);
 	color: var(--muted);
-	text-align: center;
 	font-size: 11px;
-	font-weight: 400;
+	line-height: 16px;
+}
+
+a.brand-version:hover {
+	color: var(--text);
+	text-decoration: underline;
+}
+
+a.brand-version:active {
+	color: var(--primary);
+	text-decoration: underline;
+}
+
+a.brand-version:focus-visible {
+	outline: 2px solid var(--primary);
+	outline-offset: 1px;
+	border-radius: 2px;
 }
 
 .brand-logo {
@@ -342,6 +362,65 @@ a {
 	color: var(--muted);
 }
 
+.about {
+	max-width: 680px;
+}
+
+.about-caption {
+	margin: 0 0 8px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.about-card {
+	padding: 0 16px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--surface);
+}
+
+.about-row {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	min-height: 48px;
+	padding: 8px 0;
+}
+
+.about-row + .about-row {
+	border-top: 1px solid var(--line);
+}
+
+.about-row-label {
+	width: 120px;
+	flex-shrink: 0;
+	color: var(--muted);
+}
+
+.about-row-value {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+/* Fixed width, so "Copied" and "Copy failed" never move anything. */
+.about-row > .ant-btn {
+	width: 120px;
+	flex-shrink: 0;
+}
+
+.about-release-notes.ant-btn {
+	margin-top: 12px;
+}
+
+/* Hover is the pressed shade at half strength; repeated classes outrank antd's variant vars. */
+.about-row > .ant-btn.ant-btn.ant-btn-variant-outlined,
+.about-release-notes.ant-btn.ant-btn.ant-btn-variant-outlined {
+	--ant-btn-bg-color-hover: color-mix(in srgb, var(--text) 5%, var(--surface));
+	--ant-btn-bg-color-active: color-mix(in srgb, var(--text) 10%, var(--surface));
+}
+
 .app-shell .main-area {
 	min-width: 0;
 	margin-left: 220px;
@@ -453,7 +532,7 @@ a {
 
 .mobile-nav-menu .ant-dropdown-menu {
 	width: min(320px, calc(100vw - 32px));
-	max-height: min(520px, calc(100vh - 82px));
+	max-height: calc(100dvh - 70px);
 	overflow: auto;
 }
 
@@ -533,6 +612,10 @@ a {
 .empty-state p {
 	margin: 6px 0 0;
 	color: var(--muted);
+}
+
+.section-heading + .json-block {
+	margin-top: 12px;
 }
 
 .section-heading.compact {
@@ -1390,6 +1473,10 @@ details summary {
 	margin-bottom: 0;
 }
 
+.mcp-tool-form .schema-details[open] summary {
+	margin-bottom: 8px;
+}
+
 .mcp-tool-form .schema-details summary {
 	margin-top: 0;
 }
@@ -1592,6 +1679,10 @@ details summary {
 
 .drawer-content > .policy-form-section {
 	margin-top: 18px;
+}
+
+.drawer-content > .policy-form-section + .status-banner {
+	margin-top: 14px;
 }
 
 .drawer-content > .policy-form-section + .traffic-policy-section {
@@ -2818,6 +2909,9 @@ details summary {
 .cost-tier-header .muted-copy {
 	margin: 0;
 }
+.cost-tier-header + .muted-copy {
+	margin: 0 0 8px;
+}
 .cost-tiers {
 	border-block-start: 1px solid var(--line);
 }
@@ -3820,13 +3914,73 @@ details summary {
 .logs-filter-bar {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 12px;
-	align-items: end;
+	gap: 8px;
+	align-items: center;
+	border-bottom: 1px solid var(--line);
+	padding: 10px 14px;
 }
 
 .logs-filter-bar .multi-check {
-	flex: 0 1 220px;
-	min-width: 170px;
+	flex: 0 1 188px;
+	min-width: 140px;
+	gap: 0;
+}
+
+.logs-filter-bar .multi-check .ant-select.ant-select-multiple {
+	--ant-select-height: 34px;
+	--ant-select-multi-item-height: 24px;
+	height: 34px;
+}
+
+.logs-filter-bar .ant-select-content > .ant-select-content-item-prefix {
+	max-width: none;
+}
+
+.logs-filter-bar .several .ant-select-content > .ant-select-content-item:first-child {
+	max-width: calc(100% - 48px);
+}
+
+/* One value needs no room for the "+n" tag. */
+.logs-filter-bar
+	.multi-check:not(.several)
+	.ant-select-content
+	> .ant-select-content-item:first-child {
+	max-width: calc(100% - 6px);
+}
+
+/* The placeholder already names the filter. */
+.logs-filter-bar .multi-check > span {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.logs-footer {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+}
+
+.log-call-error {
+	display: block;
+	overflow: hidden;
+	color: var(--bad);
+	font-size: 12px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.log-call-preview:not(:empty) + .log-call-error {
+	margin-top: 3px;
+}
+
+.live-toggle.ant-btn.on,
+.live-toggle.ant-btn.on:not(:disabled):is(:hover, :active) {
+	border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+	background: var(--ok-bg);
+	color: var(--ok);
 }
 
 .analytics-controls-left .multi-check {
@@ -3866,14 +4020,6 @@ details summary {
 
 .analytics-controls-right {
 	flex: 0 0 180px;
-}
-
-.logs-stream-toggle.ant-checkbox-wrapper {
-	align-items: center;
-	line-height: normal;
-	min-height: 40px;
-	color: var(--muted);
-	font-weight: 700;
 }
 
 /* Logs / analytics / costs (antd) */
@@ -4080,8 +4226,14 @@ details summary {
 	font-size: 12px;
 }
 
-.log-model-resolved {
+.log-meta-item.log-model-resolved {
+	display: block;
 	font-family: var(--mono);
+}
+
+.log-model-resolved svg {
+	margin-right: 4px;
+	vertical-align: -1px;
 }
 
 .log-meta-item {
@@ -4353,9 +4505,14 @@ details summary {
 
 fieldset.field {
 	min-width: 0;
-	margin: 0;
+	margin: 0 0 14px;
 	padding: 0;
 	border: 0;
+}
+
+fieldset.field:last-child,
+.log-attribute-settings .field {
+	margin-bottom: 0;
 }
 
 .field {
@@ -4392,10 +4549,6 @@ fieldset.field {
 
 .advanced-setting-panel .field {
 	margin-bottom: 0;
-}
-
-.logs-filter-bar .field {
-	min-width: 170px;
 }
 
 .analytics-controls-right .field {
@@ -4437,7 +4590,6 @@ fieldset.field {
 	color: var(--muted);
 	font-size: 12px;
 	font-variant-numeric: tabular-nums;
-	text-align: right;
 }
 
 .weighted-target-bar {
@@ -5118,6 +5270,101 @@ textarea {
 	gap: 22px;
 }
 
+.policy-list {
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--surface);
+}
+
+.policy-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	min-height: 58px;
+	border: 0;
+	background: none;
+	color: var(--text);
+	padding: 9px 14px;
+	text-align: left;
+}
+
+.policy-row + .policy-row {
+	border-top: 1px solid var(--line);
+}
+
+.policy-row:not(:disabled):hover {
+	background: var(--surface-2);
+}
+
+.policy-row:focus-visible {
+	outline: 2px solid var(--primary);
+	outline-offset: -2px;
+	border-radius: 7px;
+}
+
+.policy-row:disabled {
+	cursor: not-allowed;
+	opacity: 0.55;
+}
+
+.policy-row .policy-icon {
+	width: 20px;
+	height: 20px;
+	border: 0;
+	background: none;
+	color: var(--muted);
+}
+
+.policy-row.enabled .policy-icon {
+	color: var(--primary);
+}
+
+.policy-row-text {
+	display: grid;
+	flex: 1;
+	gap: 2px;
+	min-width: 0;
+}
+
+.policy-row strong {
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.policy-row small {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 13px;
+	line-height: 1.4;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+@media (max-width: 620px) {
+	.policy-row small {
+		display: -webkit-box;
+		white-space: normal;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+	}
+}
+
+.policy-row.enabled small {
+	color: var(--text);
+}
+
+.policy-row .ant-tag {
+	flex: none;
+	margin: 0;
+}
+
+.policy-row > svg {
+	flex: none;
+	color: var(--muted);
+}
+
 .policy-page-section h3 {
 	margin: 0 0 10px;
 	color: var(--muted);
@@ -5126,63 +5373,14 @@ textarea {
 	letter-spacing: 0;
 }
 
-.policy-page-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-	gap: 18px;
-	align-items: stretch;
-}
-
-.policy-tile {
-	display: flex;
-	height: 100%;
-	min-height: 132px;
-	flex-direction: column;
-	gap: 8px;
-	border: 1px solid var(--line);
-	border-radius: 8px;
-	background: var(--surface);
-	color: var(--text);
-	padding: 13px;
-	text-align: left;
-	text-decoration: none;
-	box-shadow: var(--shadow);
-}
-
-.policy-tile:hover {
-	border-color: color-mix(in srgb, var(--primary) 45%, var(--line));
-	background: var(--surface-2);
-}
-
-.policy-tile.enabled {
-	border-color: color-mix(in srgb, var(--ok) 32%, var(--line));
-}
-
-.policy-tile strong {
-	font-size: 15px;
-}
-
-.policy-tile > span:not(.policy-icon) {
-	color: var(--text);
-	font-size: 13px;
+.policy-page-section h3 > span {
+	margin-left: 8px;
+	color: var(--ok);
 	font-weight: 500;
-	line-height: 1.35;
-}
-
-.policy-tile small {
-	margin-top: auto;
-	color: var(--muted);
-	font-size: 12px;
-	line-height: 1.35;
-}
-
-.policy-tile-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
 }
 
 .policy-icon {
+	flex: none;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -5631,13 +5829,11 @@ textarea {
 	background: var(--surface-2);
 }
 
-.traffic-policy-summary strong,
-.traffic-policy-list-item strong {
+.traffic-policy-summary strong {
 	display: block;
 }
 
-.traffic-policy-summary small,
-.traffic-policy-list-item small {
+.traffic-policy-summary small {
 	display: block;
 	margin-top: 3px;
 	color: var(--muted);
@@ -5656,34 +5852,6 @@ textarea {
 	display: flex;
 	flex-direction: column;
 	gap: 18px;
-}
-
-.traffic-policy-catalog-grid {
-	display: grid;
-	grid-template-columns: 1fr;
-	gap: 10px;
-}
-
-.traffic-policy-list-item {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	gap: 12px;
-	align-items: center;
-	border: 1px solid var(--line);
-	border-radius: 8px;
-	background: var(--surface);
-	color: var(--text);
-	padding: 11px 12px;
-	text-align: left;
-}
-
-.traffic-policy-list-item:hover {
-	border-color: color-mix(in srgb, var(--primary) 45%, var(--line));
-	background: var(--surface-2);
-}
-
-.traffic-policy-list-item.enabled {
-	border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
 }
 
 .traffic-dump-panel {
@@ -6362,7 +6530,6 @@ textarea {
 	.playground-shell,
 	.form-grid,
 	.form-grid.three,
-	.logs-filter-bar,
 	.policy-controls,
 	.playground-control-row,
 	.policy-form-section.compact,
@@ -6434,8 +6601,7 @@ textarea {
 		grid-template-columns: 1fr;
 	}
 
-	.target-row.weighted,
-	.target-row.failover {
+	.target-row.weighted {
 		grid-template-columns: 1fr;
 	}
 
@@ -6447,10 +6613,6 @@ textarea {
 		min-width: 720px;
 	}
 
-	.logs-filter-bar {
-		gap: 10px;
-	}
-
 	.analytics-controls {
 		align-items: stretch;
 		flex-direction: column;
@@ -6458,15 +6620,6 @@ textarea {
 
 	.analytics-controls-right {
 		flex-basis: auto;
-	}
-
-	.logs-filter-bar .field,
-	.logs-stream-toggle {
-		margin-bottom: 0;
-	}
-
-	.logs-stream-toggle {
-		justify-content: flex-start;
 	}
 
 	.expanded-log {
@@ -6672,9 +6825,41 @@ textarea {
 }
 
 /* Traffic: row actions, card-like buttons and option checkboxes */
-.ant-table-cell > .row-actions {
+.ant-table-cell > .row-actions,
+.traffic-bind-header .row-actions {
 	justify-content: flex-end;
-	gap: 8px;
+	gap: 2px;
+}
+
+:is(.ant-table-cell, .traffic-bind-header) .row-actions .ant-btn-icon-only {
+	width: 30px;
+	height: 30px;
+}
+
+:is(.ant-table-cell, .traffic-bind-header)
+	.row-actions
+	.ant-btn-icon-only:not(:hover, :focus-visible) {
+	color: var(--muted);
+}
+
+/* The name of a table row, which opens it. */
+.table-name {
+	border: 0;
+	background: none;
+	color: var(--text);
+	padding: 0;
+	font-weight: 600;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+
+.table-name:not(:disabled):hover {
+	color: var(--ant-color-link);
+	text-decoration: underline;
+}
+
+.table-name:disabled {
+	cursor: default;
 }
 
 /* Small in-table actions (Show, Copy, Edit) were bold. */
@@ -6737,8 +6922,7 @@ textarea {
 	color: var(--ok);
 }
 
-.ant-btn.traffic-policy-summary,
-.ant-btn.traffic-policy-list-item {
+.ant-btn.traffic-policy-summary {
 	display: grid;
 	height: auto;
 	white-space: normal;
@@ -6755,15 +6939,6 @@ textarea {
 
 .ant-btn.traffic-policy-summary:not(:disabled):is(:hover, :active) {
 	background: var(--surface-2);
-}
-
-.ant-btn.traffic-policy-list-item {
-	padding: 11px 12px;
-}
-
-.ant-btn.traffic-policy-list-item .ant-tag {
-	justify-self: end;
-	margin: 0;
 }
 
 /* A checkbox with a title and description lines up with the title's first line, not the middle. */
@@ -6836,38 +7011,6 @@ textarea {
 
 .target-prefix + .ant-input {
 	border-radius: 0 6px 6px 0;
-}
-
-/* Policies and guardrails (antd) */
-.ant-btn.policy-tile {
-	display: flex;
-	height: 100%;
-	flex-direction: column;
-	align-items: stretch;
-	justify-content: flex-start;
-	border-color: var(--line);
-	padding: 13px;
-	text-align: left;
-	white-space: normal;
-	font-weight: 400;
-}
-
-.ant-btn.policy-tile:not(:disabled):hover {
-	border-color: color-mix(in srgb, var(--primary) 45%, var(--line));
-	background: var(--surface-2);
-	color: var(--text);
-}
-
-.ant-btn.policy-tile:not(:disabled):active {
-	background: color-mix(in srgb, var(--primary) 8%, var(--surface-2));
-}
-
-.ant-btn.policy-tile.enabled:not(:hover) {
-	border-color: color-mix(in srgb, var(--ok) 32%, var(--line));
-}
-
-.policy-tile-header .ant-tag {
-	margin: 0;
 }
 
 .config-option-row .ant-checkbox-label {
@@ -7003,19 +7146,6 @@ textarea {
 	padding: 0;
 }
 
-.logs-stream-toggle.ant-checkbox-wrapper {
-	align-items: center;
-	min-height: 58px;
-}
-
-.logs-stream-toggle .ant-checkbox {
-	margin-inline-start: 6px;
-}
-
-.logs-stream-toggle .ant-checkbox-label {
-	padding-inline: 13px 0;
-}
-
 .option-checkbox.ant-checkbox-wrapper {
 	line-height: normal;
 }
@@ -7052,11 +7182,6 @@ textarea {
 
 .policy-scope .custom-select {
 	min-width: 200px;
-}
-
-.policy-tile-badges {
-	display: inline-flex;
-	gap: 6px;
 }
 
 .provider-tiles {
@@ -7803,4 +7928,288 @@ textarea {
 	margin-top: 6px;
 	font-size: 22px;
 	color: var(--text);
+}
+
+/* Table rows as cards. */
+@media (max-width: 760px) {
+	#root .data-table .ant-table-container table,
+	#root .model-inventory table {
+		display: block;
+		min-width: 0;
+		max-width: 100%;
+	}
+
+	#root .data-table :is(colgroup, .ant-table-thead, .ant-table-measure-row),
+	#root .model-inventory thead {
+		display: none;
+	}
+
+	#root .data-table .ant-table-tbody,
+	#root .model-inventory tbody {
+		display: block;
+	}
+
+	#root .data-table .ant-table-tbody > .ant-table-row,
+	#root .model-inventory tbody tr {
+		position: relative;
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 10px 16px;
+		border-bottom: 1px solid var(--line);
+		padding: 14px 16px;
+	}
+
+	#root .data-table .ant-table-tbody > .ant-table-row:last-child,
+	#root .model-inventory tbody:last-child tr:last-child {
+		border-bottom: 0;
+	}
+
+	#root .data-table .ant-table .ant-table-row > .ant-table-cell,
+	#root .model-inventory tr > :is(th, td) {
+		/* A column, since antd aligns cells with inline styles. */
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		width: auto;
+		max-width: none;
+		min-width: 0;
+		border: 0;
+		background: transparent;
+		padding: 0;
+		text-align: left;
+		overflow-wrap: anywhere;
+	}
+
+	#root .data-table .ant-table-row > .ant-table-cell[data-label]:not(:first-child)::before {
+		display: block;
+		margin-bottom: 3px;
+		color: var(--muted);
+		content: attr(data-label);
+		font-family: var(--font-sans);
+		font-size: 12px;
+	}
+
+	#root .data-table .ant-table-row > :is(.ant-table-cell:first-child, .wide) {
+		grid-column: 1 / -1;
+	}
+
+	#root .data-table .ant-table-row > .ant-table-cell:first-child {
+		padding-right: 80px;
+		font-size: 15px;
+	}
+
+	.data-table .ant-table .ant-table-row > .ant-table-cell:has(> .row-actions) {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+	}
+
+	#root .data-table .ant-table-cell > .row-actions .ant-btn-icon-only,
+	#root .traffic-bind-header .row-actions .ant-btn-icon-only,
+	#root .model-inventory .inventory-actions .ant-btn {
+		width: 36px;
+		height: 36px;
+	}
+
+	#root .data-table .ant-table-expanded-row,
+	#root .data-table .ant-table-expanded-row > td,
+	#root .data-table .ant-table-placeholder,
+	#root .data-table .ant-table-placeholder > td {
+		display: block;
+	}
+
+	#root .cost-catalog .data-table .ant-table-row > .wide {
+		order: -1;
+		padding-right: 40px;
+	}
+
+	#root .cost-catalog .data-table .ant-table-row > .ant-table-cell.wide[data-label]::before {
+		content: none;
+	}
+
+	#root
+		.data-table
+		.ant-table-cell
+		> :is(.breakdown-share, .log-model-cell, .log-call-preview, .log-call-error) {
+		align-self: stretch;
+	}
+
+	/* A resolved model that does not fit beside the provider gets its own line. */
+	.log-model-cell .log-cell-secondary {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+
+	/* A call: status, model and time, then the prompt and how long it took. */
+	#root .log-table.data-table .ant-table .ant-table-tbody > .ant-table-row {
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		gap: 8px 12px;
+		align-items: center;
+	}
+
+	#root .log-table.data-table .ant-table .ant-table-row > .ant-table-cell[data-label]::before {
+		content: none;
+	}
+
+	#root .log-table.data-table .ant-table .ant-table-row > .log-td-time {
+		order: 3;
+		grid-column: auto;
+		padding: 0;
+		font-size: 12px;
+	}
+
+	#root .log-table.data-table .ant-table .log-td-time .log-cell-primary {
+		color: var(--muted);
+	}
+
+	#root .log-table.data-table .ant-table .log-td-time .log-cell-secondary,
+	#root .log-table.data-table .ant-table .ant-table-row > .ant-table-row-expand-icon-cell,
+	#root .log-table.data-table .ant-table .ant-table-row > [data-label='Cost'] {
+		display: none;
+	}
+
+	#root .log-table.data-table .ant-table .ant-table-row > [data-label='Status'] {
+		order: 1;
+	}
+
+	#root .log-table .log-status-indicators {
+		gap: 6px;
+	}
+
+	#root .log-table .log-status-indicators > :nth-child(2) {
+		position: static;
+	}
+
+	#root .log-table.data-table .ant-table .ant-table-row > [data-label='Model'] {
+		order: 2;
+	}
+
+	#root .log-table.data-table .ant-table .ant-table-row > [data-label='Prompt'] {
+		order: 4;
+		grid-column: 1 / 3;
+	}
+
+	#root .log-table.data-table .ant-table .ant-table-row > [data-label='Duration'] {
+		order: 5;
+		align-items: flex-end;
+		align-self: start;
+	}
+
+	#root .log-table .log-row.bad {
+		box-shadow: inset 3px 0 0 var(--bad);
+	}
+
+	#root .log-table .log-row.bad > td:first-child {
+		box-shadow: none;
+	}
+
+	#root .model-inventory tbody th {
+		grid-column: 1 / -1;
+	}
+
+	#root .model-inventory tbody tr {
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 4px 12px;
+	}
+
+	#root .model-inventory tbody tr:has(> th) > th {
+		padding-bottom: 6px;
+	}
+
+	#root .model-inventory td:empty {
+		display: none;
+	}
+
+	#root .model-inventory .inventory-destination {
+		order: 1;
+	}
+
+	#root .model-inventory .inventory-traffic {
+		order: 2;
+	}
+
+	#root .model-inventory .inventory-source,
+	#root .model-inventory .inventory-policies {
+		order: 3;
+		grid-column: 1 / -1;
+	}
+
+	#root .model-inventory .inventory-policies:not(:empty)::before {
+		content: 'Policies: ';
+	}
+}
+
+@media (max-width: 620px) {
+	.page-actions,
+	.page-actions > .button-row {
+		width: 100%;
+	}
+
+	.page-actions .ant-btn,
+	.page-actions .ant-picker {
+		flex: 1 1 auto;
+	}
+
+	.status-banner.ant-alert:has(.ant-alert-actions) {
+		flex-wrap: wrap;
+	}
+
+	.status-banner.ant-alert .ant-alert-actions {
+		width: 100%;
+		margin: 10px 0 0 28px;
+	}
+
+	.drawer-footer.ant-drawer-footer {
+		padding: 12px;
+	}
+
+	.drawer-footer .ant-btn {
+		padding-inline: 10px;
+	}
+
+	.logs-filter-bar {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.logs-filter-bar .multi-check {
+		min-width: 0;
+	}
+
+	.logs-filter-bar .multi-check .ant-select {
+		padding-inline: 10px;
+	}
+
+	/* Leaves room for the longest label, "All user agents". */
+	.logs-filter-bar .multi-check .ant-select-prefix {
+		display: none;
+	}
+
+	.logs-filter-bar > .ant-btn {
+		grid-column: 1 / -1;
+	}
+
+	/* iOS zooms the page when a smaller input takes focus. */
+	:root :is(input, textarea)[class]:not(.monaco-editor *) {
+		font-size: 16px;
+	}
+
+	.mini-chat {
+		min-height: 220px;
+	}
+
+	.settings-nav .ant-menu-item-group-title {
+		display: none;
+	}
+
+	.settings-nav .ant-menu-item-group-list {
+		display: flex;
+		gap: 4px;
+	}
+
+	.settings-nav .ant-menu-item {
+		width: auto;
+		margin: 0;
+	}
 }

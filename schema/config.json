@@ -5226,6 +5226,17 @@
               "type": "null"
             }
           ]
+        },
+        "cache": {
+          "description": "Reuse signed tokens across requests with identical claims. When unset, every request\nsigns a new token. A token is reused for up to half of `ttl`, so the backend may\nreceive tokens with only half of their lifetime remaining.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JwtSignCacheConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -5243,6 +5254,19 @@
         "ES256",
         "ES384"
       ]
+    },
+    "JwtSignCacheConfig": {
+      "type": "object",
+      "properties": {
+        "maxEntries": {
+          "description": "Maximum number of signed tokens to keep in the cache. Defaults to 1024. Set to 0 to disable.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 1024
+        }
+      },
+      "additionalProperties": false
     },
     "OAuthTokenExchangeAuth": {
       "description": "Exchanges the incoming request's token for a backend access token at an OAuth 2.0 token\nendpoint, using RFC 8693 token exchange or an RFC 7523 JWT bearer grant. Responses are cached.",
@@ -7010,6 +7034,17 @@
           "description": "Response body returned when content is rejected.",
           "$ref": "#/$defs/Bytes",
           "default": "The request was rejected due to inappropriate content"
+        },
+        "bodyExpression": {
+          "description": "CEL expression that computes the response body. Mutually exclusive with `body`.\n`guardrails[0]` describes the guard that rejected.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Expression"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "status": {
           "description": "HTTP status code returned when content is rejected.",
@@ -15123,7 +15158,8 @@
         "perplexity",
         "typesafe",
         "nebius",
-        "coreweave"
+        "coreweave",
+        "workersai"
       ]
     },
     "LocalLLMProviderDefaults": {
@@ -16361,6 +16397,13 @@
           "description": "gateways attaches the UI and UI backend routes to named gateways. This can take the form of `<gateway-name>` or `<gateway-name>/<listener-name>` to attach to a specific listener within a gateway.\nWhen omitted and a gateway named `default` exists, the UI routes attach to it.",
           "$ref": "#/$defs/LocalGatewayRefs",
           "default": []
+        },
+        "hostnames": {
+          "description": "hostnames restricts which hostnames the UI is served on when attached to a gateway. Can include wildcards.\nIf unset, any hostname is served.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "policies": {
           "description": "policies defines route-level policies for the UI and required UI API routes.",

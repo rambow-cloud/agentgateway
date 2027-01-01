@@ -190,7 +190,7 @@ impl App {
 			&& req.method() == ::http::Method::POST
 			&& log.meter.is_none()
 		{
-			log.meter = Some(meter.capture(req.extensions(), true)?);
+			log.meter = Some(Box::new(meter.capture(req.extensions(), true)?));
 		}
 		log.request_snapshot = log
 			.cel

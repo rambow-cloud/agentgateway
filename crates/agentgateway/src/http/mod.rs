@@ -387,6 +387,14 @@ impl TryFrom<&str> for HeaderOrPseudo {
 	}
 }
 
+impl FromStr for HeaderOrPseudo {
+	type Err = ::http::header::InvalidHeaderName;
+
+	fn from_str(value: &str) -> Result<Self, Self::Err> {
+		Self::try_from(value)
+	}
+}
+
 impl Serialize for HeaderOrPseudo {
 	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
 	where
@@ -584,6 +592,14 @@ pub fn set_path_keep_query(uri: &mut uri::Parts, mut path: String) -> anyhow::Re
 	}
 	uri.path_and_query = Some(PathAndQuery::from_maybe_shared(path)?);
 	Ok(())
+}
+
+/// Renders `uri` with `path` in place of its path and query. `path` must be empty or start with `/`.
+pub(crate) fn uri_with_path(uri: &Uri, path: &str) -> String {
+	match (uri.scheme(), uri.authority()) {
+		(Some(scheme), Some(authority)) => format!("{scheme}://{authority}{path}"),
+		_ => path.to_string(),
+	}
 }
 
 /// Applies the configured rules in a fixed order, see [`PathNormalization`]

@@ -1,14 +1,14 @@
 use std::borrow::Cow;
 
 use agent_core::strng::Strng;
-use async_openai::error::WrappedError;
+use async_openai::error::{ApiError, WrappedError};
 use bytes::{BufMut, BytesMut};
 use serde::Serialize;
 
-use super::write::{finish_reason, write_service_tier};
+use super::write::{finish_reason, schema_enforcement_error, write_service_tier};
 use crate::conversion::generate_content::join_tool_call_id;
 use crate::conversion::ir::stream::{Ending, Event, Start, WriteEvents};
-use crate::conversion::ir::{self, Drops, ProviderError};
+use crate::conversion::ir::{self, Drops, ProviderError, StopReason};
 use crate::types::completions::typed::{FinishReason, FunctionType, Role, ServiceTier, Usage};
 
 pub struct StreamWriter {
@@ -52,12 +52,21 @@ impl WriteEvents for StreamWriter {
 				self.service_tier = write_service_tier(speed, service_tier);
 				return false;
 			},
+			Event::ServiceTier {
+				speed,
+				service_tier,
+			} => {
+				self.service_tier = write_service_tier(speed, service_tier);
+				return false;
+			},
 			Event::Text(text) => delta.content = Some(text),
 			Event::Refusal(text) => delta.refusal = Some(text),
 			// Chat Completions has no per-part terminators.
-			Event::TextDone | Event::ToolDone { .. } => return false,
+			Event::TextDone | Event::ReasoningDone | Event::ToolDone { .. } => return false,
 			Event::Reasoning(text) => delta.reasoning_content = Some(text),
-			Event::Signature(signature) => delta.reasoning_signature = Some(signature),
+			Event::Signature(signature) | Event::SignatureOnly(signature) => {
+				delta.reasoning_signature = Some(signature);
+			},
 			Event::RedactedReasoning(_) => {
 				drops.unsupported("redacted reasoning");
 				return false;
@@ -95,7 +104,10 @@ impl WriteEvents for StreamWriter {
 	/// If the provider sent no ending, send only `[DONE]`.
 	fn finish(&mut self, ending: Option<Ending>, usage: Option<ir::Usage>, drops: &mut Drops) {
 		if let Some(Ending { reason }) = ending {
-			let finish = reason.map(|reason| finish_reason(&reason, self.calls_tool, drops));
+			if reason == Some(StopReason::SchemaEnforcementFailed) {
+				return self.end_with_error(schema_enforcement_error());
+			}
+			let finish = reason.and_then(|reason| finish_reason(&reason, self.calls_tool, drops));
 			self.client_finish_reason = finish.as_ref().and_then(crate::types::serialize_str);
 			self.emit(
 				finish.map(|_| Delta::default()),
@@ -106,15 +118,8 @@ impl WriteEvents for StreamWriter {
 		self.output.extend_from_slice(DONE);
 	}
 
-	/// After model output, omit `[DONE]` so clients can detect the incomplete reply.
 	fn fail(&mut self, error: ProviderError, _usage: Option<ir::Usage>) {
-		let error = WrappedError {
-			error: error.into(),
-		};
-		write_event(&mut self.output, &error);
-		if !self.started {
-			self.output.extend_from_slice(DONE);
-		}
+		self.end_with_error(error.into());
 	}
 
 	fn started(&self) -> bool {
@@ -131,6 +136,14 @@ impl WriteEvents for StreamWriter {
 }
 
 impl StreamWriter {
+	/// After model output, omit `[DONE]` so clients can detect the incomplete reply.
+	fn end_with_error(&mut self, error: ApiError) {
+		write_event(&mut self.output, &WrappedError { error });
+		if !self.started {
+			self.output.extend_from_slice(DONE);
+		}
+	}
+
 	/// Only the first choice carries the assistant role.
 	fn emit(
 		&mut self,

@@ -552,6 +552,11 @@ impl LoggingFields {
 		}
 		self.has(k) || semconv::latest_attribute(k).is_some_and(|latest| self.has(latest))
 	}
+
+	/// Evaluates `standardAttributes.user`. Failed evaluations return `None`.
+	pub fn eval_user<'a>(&'a self, executor: &'a cel::Executor<'a>) -> Option<cel::Value<'a>> {
+		executor.eval(self.add.map.get("agentgateway.user")?).ok()
+	}
 }
 
 fn rename_otel_log_attributes<'a>(
@@ -1556,7 +1561,7 @@ pub struct RequestLog {
 	pub outgoing_span: Option<trc::TraceParent>,
 
 	pub model_discovery: bool,
-	pub(crate) meter: Option<crate::metering::Capture>,
+	pub(crate) meter: Option<Box<crate::metering::Capture>>,
 	pub llm_request: Option<llm::LLMRequest>,
 	pub llm_response: AsyncLog<llm::LLMInfo>,
 	pub original_model: Option<String>,
@@ -1565,7 +1570,7 @@ pub struct RequestLog {
 	pub mcp_guardrails: McpGuardrailsLog,
 	pub pending_budgets: Vec<crate::http::budget::MatchedBudgets>,
 	pub budget_settlements: Vec<crate::http::budget::BudgetSettlement>,
-	pub(crate) rls_settlement: Option<crate::http::budget::RlsSettlement>,
+	pub(crate) rls_settlement: Option<Box<crate::http::budget::RlsSettlement>>,
 	/// Slots taken by concurrency limits. The log lives until the response body is done, or until an
 	/// upgraded connection or CONNECT tunnel closes, so dropping it releases the slots.
 	pub concurrency_permits: Vec<crate::http::concurrencylimit::Permit>,

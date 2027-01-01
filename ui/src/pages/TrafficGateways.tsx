@@ -1,4 +1,4 @@
-import { Button, Checkbox, Input, Table, Tag } from 'antd';
+import { Button, Checkbox, Input, Tag } from 'antd';
 import { GitBranch, Network, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
@@ -7,8 +7,10 @@ import {
 	ConfigDiffSaveActions,
 	configDiffText
 } from '@/components/ConfigDiffDrawer';
+import { DataTable } from '@/components/DataTable';
 import { LostFieldsWarning, useMergedEdits } from '@/components/EditorContracts';
 import {
+	ConfirmDialog,
 	Drawer,
 	Dropdown,
 	EmptyState,
@@ -90,6 +92,7 @@ export function TrafficGatewaysPage() {
 		setLegacyDrawer(next, mode);
 	}
 	const [migrationOpen, setMigrationOpen] = useState(false);
+	const [deleting, setDeleting] = useState<{ gateway: string; listener?: number } | null>(null);
 	const gatewayMap = useMemo(
 		() => trafficGatewayMap(gatewayQuery.data?.resources),
 		[gatewayQuery.data]
@@ -144,8 +147,32 @@ export function TrafficGatewaysPage() {
 		);
 	}
 
-	function deleteGateway(name: string) {
-		deleteResource.mutate({ kind: 'traffic.gateway', id: name });
+	const deletingRow = useLoadedRow(
+		gatewayQuery.data?.resources,
+		'traffic.gateway',
+		deleting?.gateway
+	);
+
+	function confirmDelete() {
+		if (!deleting) return;
+		const done = { onSettled: () => setDeleting(null) };
+		const { gateway: name, listener } = deleting;
+		if (listener === undefined) {
+			deleteResource.mutate({ kind: 'traffic.gateway', id: name, row: deletingRow }, done);
+			return;
+		}
+		const gateway = structuredClone(gatewayMap[name]);
+		gateway.listeners = gateway.listeners?.filter((_, index) => index !== listener);
+		if (!gateway.listeners?.length) delete gateway.listeners;
+		upsertResource.mutate(
+			{
+				kind: 'traffic.gateway',
+				value: { name, ...cleanGateway(gateway) },
+				previousId: name,
+				row: deletingRow
+			},
+			done
+		);
 	}
 
 	function databaseGateway(name: string) {
@@ -166,7 +193,6 @@ export function TrafficGatewaysPage() {
 				kind: 'traffic.gateway',
 				value: { name: gatewayName, ...cleanGateway(gateway) },
 				previousId: gatewayName,
-				// Row actions save without opening a drawer.
 				row: editingRow?.id === gatewayName ? editingRow : undefined
 			},
 			{ onSuccess: closeDrawer }
@@ -177,7 +203,6 @@ export function TrafficGatewaysPage() {
 	const saveError =
 		update.error?.message ?? upsertResource.error?.message ?? deleteResource.error?.message ?? null;
 	const drawerError = update.error?.message ?? upsertResource.error?.message;
-	const saved = update.isSuccess || upsertResource.isSuccess || deleteResource.isSuccess;
 
 	return (
 		<div className="page-stack">
@@ -196,7 +221,6 @@ export function TrafficGatewaysPage() {
 					{saveError}
 				</StatusBanner>
 			) : null}
-			{saved ? <StatusBanner state="ok" title="Configuration saved" /> : null}
 			{showLegacyBindsWarning ? (
 				<StatusBanner
 					state="warn"
@@ -255,37 +279,42 @@ export function TrafficGatewaysPage() {
 										<Tag color={gatewayHasTls(gateway) ? 'success' : undefined}>
 											{gatewayHasTls(gateway) ? 'TLS' : 'Plain'}
 										</Tag>
-										{gateway.listeners?.length ? (
-											<Tooltip content="Add listener">
-												<Button
-													aria-label="Add listener"
-													icon={<Plus size={16} />}
-													disabled={hybrid && !databaseGateway(name)}
-													onClick={() => setDrawer(`listener:new:${name}`)}
-												/>
-											</Tooltip>
-										) : null}
-										<ReasonButton
-											aria-label="Edit gateway"
-											icon={<Pencil size={16} />}
-											disabled={hybrid && !databaseGateway(name)}
-											reason="File-owned gateways must be edited in raw configuration"
-											tooltip="Edit gateway"
-											onClick={() => setDrawer(name)}
-										/>
-										<ReasonButton
-											danger
-											aria-label="Delete gateway"
-											icon={<Trash2 size={16} />}
-											disabled={hybrid && !databaseGateway(name)}
-											reason="File-owned gateways cannot be deleted here"
-											tooltip="Delete gateway"
-											onClick={() => deleteGateway(name)}
-										/>
+										<div className="row-actions">
+											{gateway.listeners?.length ? (
+												<Tooltip content="Add listener">
+													<Button
+														type="text"
+														aria-label="Add listener"
+														icon={<Plus size={16} />}
+														disabled={hybrid && !databaseGateway(name)}
+														onClick={() => setDrawer(`listener:new:${name}`)}
+													/>
+												</Tooltip>
+											) : null}
+											<ReasonButton
+												type="text"
+												aria-label="Edit gateway"
+												icon={<Pencil size={16} />}
+												disabled={hybrid && !databaseGateway(name)}
+												reason="File-owned gateways must be edited in raw configuration"
+												tooltip="Edit gateway"
+												onClick={() => setDrawer(name)}
+											/>
+											<ReasonButton
+												type="text"
+												danger
+												aria-label="Delete gateway"
+												icon={<Trash2 size={16} />}
+												disabled={hybrid && !databaseGateway(name)}
+												reason="File-owned gateways cannot be deleted here"
+												tooltip="Delete gateway"
+												onClick={() => setDeleting({ gateway: name })}
+											/>
+										</div>
 									</div>
 								</div>
 								{gateway.listeners?.length ? (
-									<Table<TrafficGatewayListener>
+									<DataTable<TrafficGatewayListener>
 										size="middle"
 										rowKey={listener => gateway.listeners?.indexOf(listener) ?? 0}
 										dataSource={gateway.listeners}
@@ -295,7 +324,14 @@ export function TrafficGatewaysPage() {
 												title: 'Name',
 												key: 'name',
 												render: (_, listener, listenerIndex) => (
-													<strong>{gatewayListenerName(listener, listenerIndex)}</strong>
+													<button
+														type="button"
+														className="table-name"
+														disabled={hybrid && !databaseGateway(name)}
+														onClick={() => setDrawer(`listener:edit:${name}:${listenerIndex}`)}
+													>
+														{gatewayListenerName(listener, listenerIndex)}
+													</button>
 												)
 											},
 											{
@@ -335,6 +371,7 @@ export function TrafficGatewaysPage() {
 															}
 														>
 															<Button
+																type="text"
 																aria-label="Edit listener"
 																icon={<Pencil size={16} />}
 																disabled={hybrid && !databaseGateway(name)}
@@ -349,18 +386,13 @@ export function TrafficGatewaysPage() {
 															}
 														>
 															<Button
+																type="text"
 																danger
 																aria-label="Delete listener"
 																icon={<Trash2 size={16} />}
 																disabled={hybrid && !databaseGateway(name)}
 																onClick={() =>
-																	saveGatewayListeners(name, gateway => {
-																		if (!gateway.listeners) return;
-																		gateway.listeners = gateway.listeners.filter(
-																			(_, index) => index !== listenerIndex
-																		);
-																		if (gateway.listeners.length === 0) delete gateway.listeners;
-																	})
+																	setDeleting({ gateway: name, listener: listenerIndex })
 																}
 															/>
 														</Tooltip>
@@ -376,6 +408,35 @@ export function TrafficGatewaysPage() {
 				)}
 			</Panel>
 
+			{deleting ? (
+				<ConfirmDialog
+					title={deleting.listener === undefined ? 'Delete gateway?' : 'Delete listener?'}
+					destructive
+					confirmLabel={deleting.listener === undefined ? 'Delete gateway' : 'Delete listener'}
+					confirmDisabled={saving}
+					onCancel={() => setDeleting(null)}
+					onConfirm={confirmDelete}
+				>
+					{deleting.listener === undefined ? (
+						<p>
+							Delete <strong>{deleting.gateway}</strong>? The gateway stops listening on port{' '}
+							{gatewayPortLabel(gatewayMap[deleting.gateway] ?? {})}, and anything attached to it
+							becomes unreachable.
+						</p>
+					) : (
+						<p>
+							Delete listener{' '}
+							<strong>
+								{gatewayListenerName(
+									gatewayMap[deleting.gateway]?.listeners?.[deleting.listener] ?? {},
+									deleting.listener
+								)}
+							</strong>{' '}
+							from <strong>{deleting.gateway}</strong>? Traffic matching it is no longer accepted.
+						</p>
+					)}
+				</ConfirmDialog>
+			) : null}
 			{activeGateway ? (
 				<GatewayEditor
 					key={`${activeGateway.previousName ?? 'new'}:${drawer ?? ''}`}
