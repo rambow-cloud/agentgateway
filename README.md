@@ -49,7 +49,23 @@
 
 ## 企业版部署
 
-[中文部署与人员管理](deploy/enterprise/README.md) · [Gateway API 与 Operator](deploy/enterprise/KUBERNETES.md) · [压测与上线验收](deploy/enterprise/ACCEPTANCE.md)
+- **文档导航**：[快速安装与发布指南（推荐）](deploy/enterprise/INSTALL.md) · [Standalone 与人员目录部署](deploy/enterprise/README.md) · [Kubernetes Gateway API 与 Operator](deploy/enterprise/KUBERNETES.md) · [压测与上线验收](deploy/enterprise/ACCEPTANCE.md)
+- **核心能力**：Standalone / Kubernetes 共用管理界面、外部 OIDC 与细粒度 RBAC、组织/工作空间/SCIM 人员目录、虚拟密钥与多层预算、预算阈值告警（Webhook / Slack）与临时配额申请审批、Dashboard 慢路由与 Spend 成本分析及 CSV 导出。
+- **发布产物（基于 `dev` 分支，按日期版本与 `-rc.N` 标签发布）**：
+  - 容器镜像：`ghcr.io/rambow-cloud/{agentgateway,agentgateway-controller,agentgateway-enterprise}:<TAG>`
+  - OCI Helm Charts：`oci://ghcr.io/rambow-cloud/charts/{agentgateway-crds,agentgateway,agentgateway-enterprise,agentgateway-standalone}:<CHART_VERSION>`
+
+```bash
+# Kubernetes OCI Helm 快速安装示例（以 RC 版本为例，详见 deploy/enterprise/INSTALL.md）
+export REGISTRY=ghcr.io/rambow-cloud TAG=enterprise-v2026.12.31-rc.1 CHART_VERSION=2026.12.31-rc.1
+helm upgrade --install agw-crds "oci://${REGISTRY}/charts/agentgateway-crds" --version "$CHART_VERSION" -n agw-system --create-namespace --wait
+helm upgrade --install agw "oci://${REGISTRY}/charts/agentgateway" --version "$CHART_VERSION" -n agw-system --wait \
+  --set-string image.registry="$REGISTRY" --set-string image.tag="$TAG" \
+  --set-string controller.image.repository=agentgateway-controller \
+  --set-string proxy.image.repository=agentgateway
+helm upgrade --install access "oci://${REGISTRY}/charts/agentgateway-enterprise" --version "$CHART_VERSION" -n red --create-namespace --wait \
+  --set budgetDimensions.enabled=false --set-string image="${REGISTRY}/agentgateway-enterprise:${TAG}"
+```
 
 ## Key Features
 

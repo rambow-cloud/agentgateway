@@ -4,6 +4,7 @@
 
 | 目标 | 从这里开始 | 管理入口 |
 | --- | --- | --- |
+| 使用已发布镜像与 OCI Helm Chart 快速安装或打标签发布 | [快速安装与发布指南](INSTALL.md) | Standalone / Kubernetes 共用管理界面 |
 | 本机从零体验人员管理 | [本地环境](#本地环境) | http://localhost:4100/ui/access/directory |
 | 接入公司 IdP 和 PostgreSQL | [外部身份和数据库](#外部身份和数据库) | 公司域名下的 /ui/access/directory |
 | LDAP、AD 和多身份源登录 | [企业目录](DIRECTORY.md) | Dex 身份源选择页 |
